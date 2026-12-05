@@ -43,6 +43,9 @@ namespace vk
 		f64 period_ns = 1.;
 		std::unordered_map<const void*, total> totals;
 		u64 frames = 0, last_log = 0;
+		u64 span_ns = 0, gap_ns = 0;   // first draw start to last draw end; the biggest gap between two draws
+		const void* gap_next = nullptr; // the program drawn right after that gap
+		u32 gap_w = 0, gap_h = 0;
 
 		static uwp_gpu_profile& get()
 		{
@@ -102,8 +105,21 @@ namespace vk
 				std::vector<u64> ts(n * 2);
 				if (vkGetQueryPoolResults(dev, pools[cur], 0, n * 2, ts.size() * sizeof(u64), ts.data(), sizeof(u64), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
 				{
+					u64 first = ~0ull, last = 0, prev_end = 0;
 					for (u32 i = 0; i < n && i < recs[cur].size(); i++)
 					{
+						if (ts[i * 2 + 1] >= ts[i * 2])
+						{
+							first = std::min(first, ts[i * 2]);
+							last = std::max(last, ts[i * 2 + 1]);
+							if (prev_end && ts[i * 2] > prev_end)
+							{
+								const u64 gap = static_cast<u64>((ts[i * 2] - prev_end) * period_ns);
+								if (gap > gap_ns)
+									gap_ns = gap, gap_next = recs[cur][i].program, gap_w = recs[cur][i].width, gap_h = recs[cur][i].height;
+							}
+							prev_end = std::max(prev_end, ts[i * 2 + 1]);
+						}
 						if (ts[i * 2 + 1] < ts[i * 2])
 							continue;
 						auto& t = totals[recs[cur][i].program];
@@ -112,6 +128,8 @@ namespace vk
 						t.width = recs[cur][i].width;
 						t.height = recs[cur][i].height;
 					}
+					if (last > first)
+						span_ns += static_cast<u64>((last - first) * period_ns);
 					frames++;
 				}
 			}
@@ -130,7 +148,10 @@ namespace vk
 				for (usz i = 0; i < list.size() && i < 8; i++)
 					text += fmt::format(" | %p %.1f ms/frame %.1f draws/frame %ux%u", list[i].first, list[i].second.ns / 1e6 / frames,
 						static_cast<f64>(list[i].second.draws) / frames, list[i].second.width, list[i].second.height);
-				rsx_log.success("UWP GPU profile: %.1f ms of draws a frame over %llu frames, %u programs%s", all / 1e6 / frames, frames, list.size(), text);
+				rsx_log.success("UWP GPU profile: %.1f ms of draws a frame (first draw to last %.1f ms; biggest gap %.1f ms, then %p at %ux%u) over %llu frames, %u programs%s",
+					all / 1e6 / frames, span_ns / 1e6 / frames, gap_ns / 1e6, gap_next, gap_w, gap_h, frames, list.size(), text);
+				span_ns = gap_ns = 0;
+				gap_next = nullptr;
 				totals.clear();
 				frames = 0;
 				last_log = now;

@@ -34,6 +34,9 @@ namespace vk
 		};
 
 		static constexpr u32 c_max_draws = 4096;
+		static constexpr u32 c_max_cbs = 256;   // command buffers a frame (their own query range after the draws')
+		u32 cb_used[3]{};
+		u64 cb_ns = 0, cb_count = 0;
 		VkDevice dev = VK_NULL_HANDLE;
 		VkQueryPool pools[3]{};
 		u32 used[3]{};
@@ -64,7 +67,7 @@ namespace vk
 					period_ns = device.gpu().get_limits().timestampPeriod;
 					for (auto& pool : pools)
 					{
-						const VkQueryPoolCreateInfo info{ .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = c_max_draws * 2 };
+						const VkQueryPoolCreateInfo info{ .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = (c_max_draws + c_max_cbs) * 2 };
 						if (vkCreateQueryPool(dev, &info, nullptr, &pool) != VK_SUCCESS)
 							enabled = 0;
 					}
@@ -83,6 +86,22 @@ namespace vk
 			vkCmdResetQueryPool(cmd, pools[cur], index * 2, 2);
 			vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pools[cur], index * 2);
 			return static_cast<s32>(index);
+		}
+
+		// a whole command buffer: right after it begins / right before it ends (outside render passes)
+		s32 cb_begin(VkCommandBuffer cmd)
+		{
+			if (enabled != 1 || cb_used[cur] >= c_max_cbs)
+				return -1;
+			const u32 q = (c_max_draws + cb_used[cur]++) * 2;
+			vkCmdResetQueryPool(cmd, pools[cur], q, 2);
+			vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pools[cur], q);
+			return static_cast<s32>(q);
+		}
+		void cb_end(VkCommandBuffer cmd, s32 q)
+		{
+			if (q >= 0)
+				vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pools[cur], q + 1);
 		}
 
 		void end(VkCommandBuffer cmd, s32 index, const void* program, u32 width, u32 height)
@@ -133,6 +152,17 @@ namespace vk
 					frames++;
 				}
 			}
+			if (const u32 nc = cb_used[cur])
+			{
+				std::vector<u64> cts(nc * 2);
+				if (vkGetQueryPoolResults(dev, pools[cur], c_max_draws * 2, nc * 2, cts.size() * sizeof(u64), cts.data(), sizeof(u64), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+				{
+					for (u32 i = 0; i < nc; i++)
+						if (cts[i * 2 + 1] >= cts[i * 2])
+							cb_ns += static_cast<u64>((cts[i * 2 + 1] - cts[i * 2]) * period_ns), cb_count++;
+				}
+			}
+			cb_used[cur] = 0;
 			used[cur] = 0;
 			recs[cur].clear();
 
@@ -148,8 +178,9 @@ namespace vk
 				for (usz i = 0; i < list.size() && i < 8; i++)
 					text += fmt::format(" | %p %.1f ms/frame %.1f draws/frame %ux%u", list[i].first, list[i].second.ns / 1e6 / frames,
 						static_cast<f64>(list[i].second.draws) / frames, list[i].second.width, list[i].second.height);
-				rsx_log.success("UWP GPU profile: %.1f ms of draws a frame (first draw to last %.1f ms; biggest gap %.1f ms, then %p at %ux%u) over %llu frames, %u programs%s",
-					all / 1e6 / frames, span_ns / 1e6 / frames, gap_ns / 1e6, gap_next, gap_w, gap_h, frames, list.size(), text);
+				rsx_log.success("UWP GPU profile: command buffers %.1f ms a frame (%.1f of them), draws %.1f ms (first draw to last %.1f ms; biggest gap %.1f ms, then %p at %ux%u) over %llu frames, %u programs%s",
+					cb_ns / 1e6 / frames, static_cast<f64>(cb_count) / frames, all / 1e6 / frames, span_ns / 1e6 / frames, gap_ns / 1e6, gap_next, gap_w, gap_h, frames, list.size(), text);
+				cb_ns = cb_count = 0;
 				span_ns = gap_ns = 0;
 				gap_next = nullptr;
 				totals.clear();

@@ -1,3 +1,4 @@
+#include "../uwp_gpu_profile.h"
 #include "commands.h"
 #include "device.h"
 #include "shared.h"
@@ -107,6 +108,9 @@ namespace vk
 		begin_infos.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		begin_infos.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		CHECK_RESULT(vkBeginCommandBuffer(commands, &begin_infos));
+#ifdef RPCS3_UWP
+		m_uwp_gp = vk::uwp_gpu_profile::get().cb_begin(commands);   // test only (gpu_profile.txt)
+#endif
 		is_open = true;
 
 		clear_state_cache();
@@ -120,6 +124,10 @@ namespace vk
 			return;
 		}
 
+#ifdef RPCS3_UWP
+		vk::uwp_gpu_profile::get().cb_end(commands, m_uwp_gp);
+		m_uwp_gp = -1;
+#endif
 		CHECK_RESULT(vkEndCommandBuffer(commands));
 		is_open = false;
 	}

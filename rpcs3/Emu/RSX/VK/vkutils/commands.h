@@ -67,6 +67,7 @@ namespace vk
 		bool is_open = false;
 		bool is_pending = false;
 		fence* m_submit_fence = nullptr;
+		int m_uwp_gp = -1;   // RPCS3 for Game Vault: GPU profile query (test only)
 
 		command_pool* pool = nullptr;
 		VkCommandBuffer commands = nullptr;

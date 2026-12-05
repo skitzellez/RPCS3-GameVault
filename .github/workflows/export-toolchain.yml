@@ -1,0 +1,39 @@
+# Copyright (c) 2026 Skitzelles - part of Game Vault, https://github.com/skitzellez/xbox-game-vault
+# Hands the cached LLVM and FFmpeg builds (from build-gamevault.yml) over as artifacts, for building RPCS3 for Game Vault
+# on our own Linux machine (incremental builds) without the 2 h LLVM build.
+name: Export RPCS3 toolchain
+
+on:
+  workflow_dispatch:
+
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    env:
+      FFMPEG_TAG: n8.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+      - name: LLVM cache key
+        id: llvmkey
+        run: echo "sha=$(git -C 3rdparty/llvm/llvm rev-parse HEAD)-$(sha256sum uwp/toolchain/build-llvm.sh uwp/toolchain/toolchain-uwp.cmake uwp/toolchain/zig-cc uwp/toolchain/zig-c++ | sha256sum | cut -c1-16)" >> $GITHUB_OUTPUT
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/work/RPCS3-GameVault/llvm-install
+          key: llvm-${{ steps.llvmkey.outputs.sha }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/work/RPCS3-GameVault/ffmpeg-install
+          key: ffmpeg-${{ env.FFMPEG_TAG }}-${{ hashFiles('uwp/toolchain/build-ffmpeg.sh', 'uwp/toolchain/zig-cc-ffmpeg') }}
+          fail-on-cache-miss: true
+      - name: Pack
+        run: cd .. && tar cf - llvm-install ffmpeg-install | zstd -T0 -10 -o toolchain.tar.zst && ls -la toolchain.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpcs3-toolchain
+          path: /home/runner/work/RPCS3-GameVault/toolchain.tar.zst
+          retention-days: 7
+          compression-level: 0

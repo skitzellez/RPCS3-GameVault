@@ -242,10 +242,18 @@ void VKGSRender::queue_swap_request()
 	}
 	else
 	{
+#ifdef RPCS3_UWP
+		// RPCS3 for Game Vault: the Xbox swapchain (swapchain_UWP) never signals the acquire semaphore (its acquire
+		// only picks a free image) and never waits on the present one (its present orders the frame with a fence
+		// behind this submit). Waiting on a semaphore no one signals is not valid Vulkan; on Dozen it held each
+		// frame's work back 0.2-1 s (Just Cause 2: 25 ms of GPU work a frame, 1-3 fps, 2026-12-05). No semaphores.
+		close_and_submit_command_buffer();
+#else
 		close_and_submit_command_buffer(nullptr,
 			m_current_frame->acquire_signal_semaphore,
 			m_current_frame->present_wait_semaphore,
 			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+#endif
 	}
 
 	// Set up a present request for this frame as well

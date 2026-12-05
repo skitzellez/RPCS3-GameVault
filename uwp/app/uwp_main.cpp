@@ -1071,7 +1071,10 @@ namespace
 				{"BCAS20071", "Demon's Souls", "Core:\n  SPU Block Size: Safe\nVideo:\n  Write Color Buffers: true\n"},
 				// Ace Combat Assault Horizon: with Mega SPU blocks a SPURS kernel ran zeroed code ("Unknown STOP code: 0x0")
 				// in the first mission (Xbox 2026-12-04, BLUS30613 from a NAS); with Safe it flew on, 19-20 fps
-				{"BLUS30613", "Ace Combat Assault Horizon", "Core:\n  SPU Block Size: Safe\n"},
+				// + Write Color Buffers (2026-12-05, same save state compared): blocky black/white outlines around the
+				// clouds and the canopy and purple fringes on the jet are gone, at the same speed (~15 fps both)
+				{"BLUS30613", "Ace Combat Assault Horizon", "Core:\n  SPU Block Size: Safe\nVideo:\n  Write Color Buffers: true\n"},
+				{"BLES01280", "Ace Combat Assault Horizon", "Core:\n  SPU Block Size: Safe\nVideo:\n  Write Color Buffers: true\n"},
 				// Twisted Metal (2012): its own check (a trap at 0x675764) stopped the game at "Initializing online" or at
 				// the map load, about every second start (timing); with the internet on it also waited forever on its dead
 				// online servers. Traps skipped + internet off + no async memory manager (RPCS3 #19344, the game's

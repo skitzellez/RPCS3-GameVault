@@ -1,3 +1,4 @@
+#include "uwp_gpu_profile.h"
 #include "stdafx.h"
 #include "Utilities/File.h"
 #include <chrono>
@@ -1025,6 +1026,20 @@ void VKGSRender::emit_geometry(u32 sub_index)
 {
 	auto &draw_call = REGS(m_ctx)->current_draw_clause;
 	m_profiler.start();
+#ifdef RPCS3_UWP
+	// test only (gpu_profile.txt): this draw's GPU time, see uwp_gpu_profile.h
+	struct uwp_gp_guard
+	{
+		VKGSRender* r;
+		s32 index;
+		~uwp_gp_guard()
+		{
+			if (index >= 0)
+				vk::uwp_gpu_profile::get().end(*r->m_current_command_buffer, index, r->m_program,
+					r->m_draw_fbo ? r->m_draw_fbo->width() : 0, r->m_draw_fbo ? r->m_draw_fbo->height() : 0);
+		}
+	} uwp_gp{ this, vk::uwp_gpu_profile::get().begin(*m_device, *m_current_command_buffer) };
+#endif
 
 	const rsx::flags32_t vertex_state_mask = rsx::vertex_base_changed | rsx::vertex_arrays_changed;
 	const rsx::flags32_t state_flags = (sub_index == 0) ? rsx::vertex_arrays_changed : draw_call.execute_pipeline_dependencies(m_ctx);

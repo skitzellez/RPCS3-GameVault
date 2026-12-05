@@ -1,3 +1,4 @@
+#include "uwp_gpu_profile.h"
 #include "stdafx.h"
 #include "VKCommandStream.h"
 #include "VKGSRender.h"
@@ -157,6 +158,9 @@ bool VKGSRender::reinitialize_swapchain()
 
 void VKGSRender::present(vk::frame_context_t *ctx)
 {
+#ifdef RPCS3_UWP
+	vk::uwp_gpu_profile::get().frame();   // test only (gpu_profile.txt)
+#endif
 	ensure(ctx->present_image != umax);
 
 	// Partial CS flush

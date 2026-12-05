@@ -4302,6 +4302,17 @@ namespace uwp_frontend
 		reload_friends();
 	}
 
+	// test hook (press_now word "loadstate"): the newest save state of the running game, as the pause menu loads it
+	void load_state()
+	{
+		g_paused_by_menu = false;
+		g_host.run_on_main([]()
+		{
+			ui_log.notice("UI: loading the newest save state (test word)");
+			boot_current_game_savestate(false, 1);
+		});
+	}
+
 	void save_state()
 	{
 		g_host.run_on_main([]()

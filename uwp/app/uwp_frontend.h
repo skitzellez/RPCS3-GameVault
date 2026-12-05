@@ -233,6 +233,7 @@ namespace uwp_frontend
 	bool has_trophies(); // the running game has a trophy set
 	void open_trophies();
 	void open_friends(); // RPCN friends and requests (needs an account)
+	void load_state();   // test hook: the newest save state
 	void save_state();   // saves and goes on playing (or quits, with the Suspend setting)
 	bool has_save_states();
 	void open_load_state();

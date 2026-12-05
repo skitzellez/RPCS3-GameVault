@@ -433,7 +433,14 @@ rsx::flags32_t VKGSRender::load_texture_env()
 			depth_compare_mode = vk::get_compare_func(tex.zfunc(), true);
 		}
 
-		const f32 af_level = vk::max_aniso(tex.max_aniso());
+		f32 af_level = vk::max_aniso(tex.max_aniso());
+#ifdef RPCS3_UWP
+		// RPCS3 for Game Vault: the Anisotropic Filter Override is for the game's textures (ground, models). On the
+		// game's own render targets (soft-particle depth, half-size buffers) 16x made blocky black/white outlines
+		// around clouds and the canopy in Ace Combat Assault Horizon (2026-12-05, same save state compared).
+		if (g_cfg.video.anisotropic_level_override && sampler_state->upload_context != rsx::texture_upload_context::shader_read)
+			af_level = 1.f;
+#endif
 		const auto wrap_s = vk::vk_wrap_mode(tex.wrap_s());
 		const auto wrap_t = vk::vk_wrap_mode(tex.wrap_t());
 		const auto wrap_r = vk::vk_wrap_mode(tex.wrap_r());

@@ -20,6 +20,9 @@
 
 namespace vk
 {
+	void acquire_global_submit_lock();
+	void release_global_submit_lock();
+
 	struct uwp_gpu_profile
 	{
 		struct rec
@@ -50,6 +53,31 @@ namespace vk
 		const void* gap_next = nullptr; // the program drawn right after that gap
 		u32 gap_w = 0, gap_h = 0;
 
+		// Where the frame time goes between the CPU and the GPU (2026-12-05, Just Cause 2: 11 ms of GPU work a frame,
+		// yet the fence behind it took 0.3-1 s). GPU timestamps are put on the CPU clock with a probe: a command
+		// buffer holding only a timestamp, submitted and waited on; when it comes back within 2 ms (an idle queue,
+		// e.g. on the title screen) its timestamp is pinned to the middle of that wait.
+		static u64 qpc_us()
+		{
+			LARGE_INTEGER t, f;
+			QueryPerformanceCounter(&t);
+			QueryPerformanceFrequency(&f);
+			return static_cast<u64>(t.QuadPart) * 1000000 / static_cast<u64>(f.QuadPart);
+		}
+		u64 cb_cpu_end_us[3][c_max_cbs]{};   // CPU time each command buffer was closed (= submitted)
+		VkQueue queue = VK_NULL_HANDLE;
+		VkCommandPool probe_pool = VK_NULL_HANDLE;
+		VkCommandBuffer probe_cb = VK_NULL_HANDLE;
+		VkFence probe_fence = VK_NULL_HANDLE;
+		VkQueryPool probe_qp = VK_NULL_HANDLE;
+		u64 last_probe = 0;
+		bool calibrated = false;
+		u64 cal_gpu = 0, cal_cpu_us = 0, cal_err_us = 0, cal_at = 0;
+		u64 probe_n = 0, probe_sum_us = 0, probe_max_us = 0;
+		u64 lat_n = 0, lat_sum_us = 0, lat_max_us = 0;     // submit -> GPU starts the command buffer
+		u64 idle_sum_ns = 0, idle_max_ns = 0, idle_n = 0;  // GPU idle before a command buffer (end of the one before)
+		u64 prev_cb_end = 0;
+
 		static uwp_gpu_profile& get()
 		{
 			static uwp_gpu_profile p;
@@ -71,7 +99,18 @@ namespace vk
 						if (vkCreateQueryPool(dev, &info, nullptr, &pool) != VK_SUCCESS)
 							enabled = 0;
 					}
-					rsx_log.success("UWP GPU profile: %s (timestamp period %.2f ns)", enabled ? "on" : "could not make query pools", period_ns);
+					queue = device.get_graphics_queue();
+					const VkCommandPoolCreateInfo pinfo{ .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = device.get_graphics_queue_family() };
+					const VkQueryPoolCreateInfo qinfo{ .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 1 };
+					const VkFenceCreateInfo finfo{ .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+					if (vkCreateCommandPool(dev, &pinfo, nullptr, &probe_pool) == VK_SUCCESS)
+					{
+						const VkCommandBufferAllocateInfo ainfo{ .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = probe_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+						if (vkAllocateCommandBuffers(dev, &ainfo, &probe_cb) != VK_SUCCESS || vkCreateQueryPool(dev, &qinfo, nullptr, &probe_qp) != VK_SUCCESS ||
+							vkCreateFence(dev, &finfo, nullptr, &probe_fence) != VK_SUCCESS)
+							probe_cb = VK_NULL_HANDLE;
+					}
+					rsx_log.success("UWP GPU profile: %s (timestamp period %.2f ns, probe %s)", enabled ? "on" : "could not make query pools", period_ns, probe_cb ? "on" : "off");
 				}
 			}
 			return enabled == 1;
@@ -101,7 +140,10 @@ namespace vk
 		void cb_end(VkCommandBuffer cmd, s32 q)
 		{
 			if (q >= 0)
+			{
 				vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pools[cur], q + 1);
+				cb_cpu_end_us[cur][q / 2 - c_max_draws] = qpc_us();
+			}
 		}
 
 		void end(VkCommandBuffer cmd, s32 index, const void* program, u32 width, u32 height)
@@ -110,6 +152,50 @@ namespace vk
 				return;
 			vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pools[cur], index * 2 + 1);
 			recs[cur].push_back({ program, width, height });
+		}
+
+		// RSX thread, right after the frame's commands were submitted: a timestamp-only submit, waited on (blocks).
+		void probe()
+		{
+			if (!probe_cb)
+				return;
+			vkResetCommandBuffer(probe_cb, 0);
+			const VkCommandBufferBeginInfo binfo{ .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+			vkBeginCommandBuffer(probe_cb, &binfo);
+			vkCmdResetQueryPool(probe_cb, probe_qp, 0, 1);
+			vkCmdWriteTimestamp(probe_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, probe_qp, 0);
+			vkEndCommandBuffer(probe_cb);
+			vkResetFences(dev, 1, &probe_fence);
+			const VkSubmitInfo sinfo{ .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &probe_cb };
+			const u64 t0 = qpc_us();
+			acquire_global_submit_lock();
+			vkQueueSubmit(queue, 1, &sinfo, probe_fence);
+			release_global_submit_lock();
+			if (vkWaitForFences(dev, 1, &probe_fence, VK_TRUE, 3'000'000'000ull) != VK_SUCCESS)
+			{
+				rsx_log.error("UWP GPU profile: probe not back in 3 s");
+				return;
+			}
+			const u64 t1 = qpc_us();
+			u64 g = 0;
+			if (vkGetQueryPoolResults(dev, probe_qp, 0, 1, sizeof(g), &g, sizeof(u64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+				return;
+			probe_n++, probe_sum_us += t1 - t0, probe_max_us = std::max(probe_max_us, t1 - t0);
+			const u64 err = (t1 - t0) / 2;
+			if (!calibrated || err <= 1000 || (err <= cal_err_us && t1 - cal_at > 1'000'000))
+			{
+				if (!calibrated || err <= cal_err_us || t1 - cal_at > 20'000'000)
+				{
+					if (!calibrated)
+						rsx_log.success("UWP GPU profile: clock pinned (probe back in %.2f ms)", (t1 - t0) / 1000.);
+					calibrated = true, cal_gpu = g, cal_cpu_us = t0 + err, cal_err_us = err, cal_at = t1;
+				}
+			}
+		}
+
+		s64 gpu_to_cpu_us(u64 ts) const
+		{
+			return static_cast<s64>(cal_cpu_us) + static_cast<s64>((static_cast<f64>(ts) - static_cast<f64>(cal_gpu)) * period_ns / 1000.);
 		}
 
 		// once a frame: read the oldest frame's queries (two frames back, done by now), sum, log now and then
@@ -159,7 +245,21 @@ namespace vk
 				{
 					for (u32 i = 0; i < nc; i++)
 						if (cts[i * 2 + 1] >= cts[i * 2])
+						{
 							cb_ns += static_cast<u64>((cts[i * 2 + 1] - cts[i * 2]) * period_ns), cb_count++;
+							if (prev_cb_end && cts[i * 2] > prev_cb_end)
+							{
+								const u64 idle = static_cast<u64>((cts[i * 2] - prev_cb_end) * period_ns);
+								idle_sum_ns += idle, idle_max_ns = std::max(idle_max_ns, idle), idle_n++;
+							}
+							prev_cb_end = cts[i * 2 + 1];
+							if (calibrated && cb_cpu_end_us[cur][i])
+							{
+								const s64 lat = gpu_to_cpu_us(cts[i * 2]) - static_cast<s64>(cb_cpu_end_us[cur][i]);
+								const u64 l = lat > 0 ? static_cast<u64>(lat) : 0;
+								lat_n++, lat_sum_us += l, lat_max_us = std::max(lat_max_us, l);
+							}
+						}
 				}
 			}
 			cb_used[cur] = 0;
@@ -167,8 +267,17 @@ namespace vk
 			recs[cur].clear();
 
 			const u64 now = get_system_time();
+			if (now - last_probe >= 2'000'000)
+			{
+				last_probe = now;
+				probe();
+			}
 			if (frames && now - last_log >= 5'000'000)
 			{
+				rsx_log.success("UWP GPU timing: submit to GPU start avg %.1f ms max %.1f ms (%llu cbs, clock pin +-%.1f ms, %.0f s old) | GPU idle before a cb avg %.1f ms max %.1f ms | probe (empty submit after the frame) back in avg %.1f ms max %.1f ms (%llu)",
+					lat_n ? lat_sum_us / 1000. / lat_n : -1., lat_max_us / 1000., lat_n, cal_err_us / 1000., calibrated ? (qpc_us() - cal_at) / 1e6 : -1.,
+					idle_n ? idle_sum_ns / 1e6 / idle_n : -1., idle_max_ns / 1e6, probe_n ? probe_sum_us / 1000. / probe_n : -1., probe_max_us / 1000., probe_n);
+				lat_n = lat_sum_us = lat_max_us = idle_sum_ns = idle_max_ns = idle_n = probe_n = probe_sum_us = probe_max_us = 0;
 				std::vector<std::pair<const void*, total>> list(totals.begin(), totals.end());
 				std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
 				u64 all = 0;

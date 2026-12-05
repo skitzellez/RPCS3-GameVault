@@ -242,6 +242,23 @@ void VKGSRender::queue_swap_request()
 	}
 	else
 	{
+#ifdef RPCS3_UWP
+		// Test switch (LocalState/rpcs3/gv_nosems.txt, checked every 2 s): frame submit without the swapchain
+		// semaphores. swapchain_UWP never signals the acquire semaphore and never waits on the present one.
+		static bool s_nosems = false;
+		static u64 s_nosems_checked = 0;
+		if (const u64 now = get_system_time(); now - s_nosems_checked > 2'000'000)
+		{
+			s_nosems_checked = now;
+			const bool on = fs::is_file(fs::get_config_dir() + "gv_nosems.txt");
+			if (on != s_nosems)
+				rsx_log.success("UWP: frame submit %s the swapchain semaphores (gv_nosems.txt)", on ? "without" : "with");
+			s_nosems = on;
+		}
+		if (s_nosems)
+			close_and_submit_command_buffer();
+		else
+#endif
 		close_and_submit_command_buffer(nullptr,
 			m_current_frame->acquire_signal_semaphore,
 			m_current_frame->present_wait_semaphore,

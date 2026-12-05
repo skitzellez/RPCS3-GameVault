@@ -60,6 +60,29 @@ namespace vk
 		g_uwp_saver_phase = phase;
 	}
 
+	static void uwp_write_pipeline_cache(std::vector<u8> data, std::string path, u64 count, u64 start);
+
+	// Only the cache data (a few ms); the stop below writes it on a thread of its own
+	static std::vector<u8> uwp_get_pipeline_cache_data()
+	{
+		std::vector<u8> data;
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			usz size = 0;
+			if (vkGetPipelineCacheData(*g_render_device, g_pipeline_cache, &size, nullptr) != VK_SUCCESS || !size || size > 512ull << 20)
+				return {};
+			data.resize(size + (size >> 4));
+			size = data.size();
+			if (vkGetPipelineCacheData(*g_render_device, g_pipeline_cache, &size, data.data()) == VK_SUCCESS)
+			{
+				data.resize(size);
+				return data;
+			}
+			data.clear();
+		}
+		return data;
+	}
+
 	static void uwp_save_pipeline_cache()
 	{
 		const auto start = get_system_time();
@@ -95,12 +118,18 @@ namespace vk
 		if (data.empty())
 			return;
 
+		uwp_write_pipeline_cache(std::move(data), g_uwp_pipeline_cache_path, count, start);
+	}
+
+	// The file part of a save, on copies only (the device and the cache handle are not touched): it may run on a
+	// thread of its own after the renderer is gone.
+	static void uwp_write_pipeline_cache(std::vector<u8> data, std::string path, u64 count, u64 start)
+	{
 		// Timed apart: most saves take 0.1-0.3 s, but some took 7 s, 34 s (F1) and 254 s (Portal 2, with
 		// the cache on a USB drive), and a stop waits for a save that is running. On 0.1.35.0 one write
 		// took 969 s (GTA V, 11 MB) and a Portal 2 stop waited 173 s+ on one, so write and rename are timed
 		// apart too. From here on only local copies are used: a stop may leave this thread writing.
 		const auto got = get_system_time();
-		const std::string path = g_uwp_pipeline_cache_path;
 		const std::string tmp = path + ".tmp";
 		uwp_saver_set_phase(uwp_saver_writing);
 		const bool written = fs::write_file(tmp, fs::rewrite, data);
@@ -637,8 +666,22 @@ namespace vk
 
 			// Not again when the saver already wrote everything: the stop waits for this save. Not either
 			// while a write still hangs: this one would wait on the same drive.
+			// The data is taken now (the device goes away next), the file is written on a thread of its own: a stop
+			// that waited for the write took 64 s on 2026-12-05 (Ace Combat, 10 MB, 4261 new pipelines after a
+			// setting change) and RPCS3's stop watchdog called it a deadlock (fatal) at 60 s. The tmp file + rename
+			// keeps the old cache whole if the app ends first.
 			if (!left_running && g_pipeline_cache && g_uwp_pipelines_created != g_uwp_pipelines_saved)
-				uwp_save_pipeline_cache();
+			{
+				const u64 count = g_uwp_pipelines_created;
+				if (std::vector<u8> data = uwp_get_pipeline_cache_data(); !data.empty())
+				{
+					std::thread([data = std::move(data), path = g_uwp_pipeline_cache_path, count, start = get_system_time()]() mutable
+					{
+						uwp_write_pipeline_cache(std::move(data), std::move(path), count, start);
+					}).detach();
+					rsx_log.notice("UWP: the pipeline cache is written in the background (stop does not wait for the drive)");
+				}
+			}
 		}
 #endif
 

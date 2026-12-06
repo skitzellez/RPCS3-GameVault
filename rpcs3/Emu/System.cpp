@@ -1882,11 +1882,33 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				if (fs::file cfg_file{g_uwp_config_override_path})
 				{
 					const std::string text = cfg_file.to_string();
-					sys_log.always()("UWP: applying config override %s:\n%s", g_uwp_config_override_path, text);
 
-					if (!g_cfg.from_string(text))
+					// An empty override (or one with only blank lines and # comments) has nothing to apply.
+					// The YAML parser rejects an empty document, which logged "failed to apply config
+					// override" on every boot of consoles that keep an empty config_override.yml.
+					bool has_settings = false;
+					for (std::string_view rest = text; !rest.empty() && !has_settings;)
 					{
-						sys_log.error("UWP: failed to apply config override");
+						const usz eol = rest.find('\n');
+						const std::string_view line = rest.substr(0, eol);
+						rest = eol == umax ? std::string_view{} : rest.substr(eol + 1);
+
+						const usz first = line.find_first_not_of(" \t\r");
+						has_settings = first != umax && line[first] != '#';
+					}
+
+					if (!has_settings)
+					{
+						sys_log.notice("UWP: config override %s is empty, nothing to apply", g_uwp_config_override_path);
+					}
+					else
+					{
+						sys_log.always()("UWP: applying config override %s:\n%s", g_uwp_config_override_path, text);
+
+						if (!g_cfg.from_string(text))
+						{
+							sys_log.error("UWP: failed to apply config override");
+						}
 					}
 				}
 			}

@@ -1523,6 +1523,18 @@ namespace
 				Sleep(10);
 				run_autotest();
 
+				// Test runs (not for release): an empty LocalState/stop_now ends the running game, so a remote A/B run
+				// can start the next game from Game Vault without the pause menu (Device Portal can't stop RPCS3).
+				if (ticks % 100 == 0 && fs::is_file(g_local_dir + "stop_now"))
+				{
+					fs::remove_file(g_local_dir + "stop_now");
+					if (!Emu.IsStopped(true))
+					{
+						sys_log.always()("UWP: stop_now: ending the running game");
+						Emu.GracefulShutdown(false, true);
+					}
+				}
+
 				if (g_state == shell_state::booting || g_state == shell_state::running)
 				{
 					watch_app_memory(ticks);

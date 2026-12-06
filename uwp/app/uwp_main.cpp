@@ -1015,6 +1015,12 @@ namespace
 				// levels are pure white without Write Color Buffers (Xbox 2026-11-10, BLUS31040 from a NAS .iso).
 				{"BLUS31040", "Fuse", "Net:\n  Internet enabled: Disconnected\nVideo:\n  Write Color Buffers: true\n"},
 				{"BLJM60244", "Blur", "Core:\n  SPU Block Size: Safe\n  SPU loop detection: true\n  Max SPURS Threads: 4\nVideo:\n  Write Color Buffers: true\n"},
+				// RPCS3 for Game Vault: Need for Speed: Carbon hangs on the EA logo's last frame: it opens the video
+				// decoder for its intro movie (cellVdecOpen + StartSeq) and never gets a picture from RPCS3's HLE
+				// libvdec, so it waits forever (still flipping at 59 fps, no further file reads). On PC the
+				// RPCS3 forums get past the intros with libvdec.sprx as LLE, the same setting here.
+				{"BLUS30016", "Need for Speed: Carbon", "Core:\n  Libraries Control: [libvdec.sprx:lle]\n"},
+				{"BLES00020", "Need for Speed: Carbon", "Core:\n  Libraries Control: [libvdec.sprx:lle]\n"},
 			};
 
 			for (const auto& game : s_games)

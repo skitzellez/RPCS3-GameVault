@@ -13,6 +13,7 @@
 #include <winsock2.h>
 #include "winrt_min.h"
 #include "uwp_frontend.h"
+#include "uwp_netgame.h"
 #include "uwp_localized.h"
 #include "uwp_telemetry.h"
 #include "uwp_xaml.h"
@@ -1793,6 +1794,7 @@ namespace
 		bool have_frame = false;
 		bool frame_live = false; // a frame counts as live until it has gone a second without changing
 		ID3D11Texture2D* texture = nullptr;
+		bool black = true;       // the newest frame is (nearly) all black: a game still loading
 	};
 
 	game_frame update_game_frame(ID3D11Device* dev, ID3D11DeviceContext* ctx, shell_state st, bool new_game = false)
@@ -1837,9 +1839,17 @@ namespace
 			ctx->UpdateSubresource(frame_tex, 0, nullptr, shown_pixels.data(), c_display_width * 4, 0);
 
 		static auto last_new_frame = std::chrono::steady_clock::now();
+		static bool black = true;
 		if (upload)
+		{
 			last_new_frame = std::chrono::steady_clock::now();
-		return {have_frame, have_frame && std::chrono::steady_clock::now() - last_new_frame < std::chrono::seconds(1), frame_tex};
+			// About 2000 pixels spread over the frame (BGRA): any channel above 24 is a picture, not a black screen.
+			black = true;
+			const usz pixels = shown_pixels.size() / 4;
+			for (usz i = 0; i < pixels && black; i += 1021)
+				black = shown_pixels[i * 4] <= 24 && shown_pixels[i * 4 + 1] <= 24 && shown_pixels[i * 4 + 2] <= 24;
+		}
+		return {have_frame, have_frame && std::chrono::steady_clock::now() - last_new_frame < std::chrono::seconds(1), frame_tex, !have_frame || black};
 	}
 
 	// While a game boots without a frame (first boots compile PPU code for minutes), or while
@@ -2185,7 +2195,8 @@ namespace
 	} g_xaml_gfx;
 
 	// Written by the render thread, read by the XAML shell's tick.
-	atomic_t<bool> g_xaml_have_frame{false}, g_xaml_frame_live{false};
+	atomic_t<bool> g_xaml_have_frame{false}, g_xaml_frame_live{false}, g_xaml_frame_black{true};
+	bool g_ov_new_game = true; // fill_overlay_state: no game ran on the last tick (UI thread)
 
 	// A game that was started from the menu counts as booting until the emulator reports that it runs.
 	shell_state effective_state()
@@ -2268,6 +2279,7 @@ namespace
 			was_in_game = in_game;
 			g_xaml_have_frame = game.have_frame;
 			g_xaml_frame_live = game.frame_live;
+			g_xaml_frame_black = game.black;
 
 			if (game.have_frame)
 			{
@@ -2335,6 +2347,7 @@ namespace
 		if (!uwp_frontend::in_game() || (st != shell_state::booting && st != shell_state::running))
 		{
 			showing = false;
+			g_ov_new_game = true;
 			return;
 		}
 
@@ -2356,9 +2369,67 @@ namespace
 		// Over a picture, only when a compile has run 1.5 s (short on-demand compiles don't flash it).
 		const bool long_compile = compiling && now - compile_since >= std::chrono::milliseconds(1500);
 
-		if (frame_live || (have_frame && !long_compile) || (!compiling && (text.empty() || st == shell_state::running)))
+		// Game Vault (2026-12-07): two waits that showed nothing. The game is loading behind a black screen and nothing
+		// compiles (from the USB drive or the NAS: Soulcalibur IV from the NAS was black for 45 s; games flip black frames
+		// while they load, so "a frame" isn't "a picture"): "Loading the game" after 3 s of black, only until the game has
+		// shown 30 s of picture, so its own fades and loads later don't get it. RPCS3's shader screens aren't black and keep
+		// their progress. And a NAS read that hasn't been answered for 5 s, over the game too (a Journey Collector's Edition
+		// read waited 339 s with the picture frozen): "Waiting for the network drive". Both keep View + Menu, so a player can
+		// quit instead of closing the app.
+		static bool was_black = false;
+		static auto black_since = std::chrono::steady_clock::now();
+		static auto last_tick = std::chrono::steady_clock::now();
+		static u64 shown_ms = 0;
+		if (g_ov_new_game)
+		{
+			g_ov_new_game = false; // a game (re)started: count its picture time from 0
+			shown_ms = 0;
+			last_tick = now;
+			was_black = false;
+		}
+		const bool black_now = g_xaml_frame_black && !compiling && text.empty();
+		if (!g_xaml_frame_black && frame_live)
+			shown_ms += std::chrono::duration_cast<std::chrono::milliseconds>(now - last_tick).count();
+		last_tick = now;
+		if (black_now && !was_black)
+			black_since = now;
+		was_black = black_now;
+		const bool starting = black_now && shown_ms < 30000 && now - black_since >= std::chrono::seconds(3);
+		const u64 nas_wait_ms = uwp_netgame::read_wait_ms();
+		const bool nas_wait = nas_wait_ms >= 5000;
+
+		if (!nas_wait && !starting && (frame_live || (have_frame && !long_compile) || (!compiling && (text.empty() || st == shell_state::running))))
 		{
 			showing = false;
+			return;
+		}
+		if (nas_wait || starting)
+		{
+			if (!showing)
+			{
+				showing = true;
+				if (now - last_shown > std::chrono::seconds(10))
+					since = now;
+			}
+			last_shown = now;
+			const u64 secs = std::chrono::duration_cast<std::chrono::seconds>(now - black_since).count();
+			ov.loading = true;
+			ov.loading_over_game = have_frame && !starting; // the NAS wait over a frozen picture; nothing to see behind black
+			ov.loading_pausable = true;
+			ov.loading_done = 0;
+			ov.loading_total = 0;
+			if (nas_wait)
+			{
+				ov.loading_title = "Waiting for the network drive";
+				ov.loading_detail = fmt::format("The game is read from your NAS or PC, and it hasn't answered for %u s. The game goes on by itself "
+					"when it does; check the network if this takes long.\n\nTo quit the game, hold View + Menu.", nas_wait_ms / 1000);
+			}
+			else
+			{
+				ov.loading_title = "Loading the game";
+				ov.loading_detail = fmt::format("%u:%02u so far. The game is loading; a game on a NAS or a slow USB drive takes longer, most of all "
+					"the first time.\n\nTo quit the game, hold View + Menu.", secs / 60, secs % 60);
+			}
 			return;
 		}
 		// The elapsed time covers the whole compile (file by file, stage by stage, with short gaps between):

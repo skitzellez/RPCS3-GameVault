@@ -13,6 +13,7 @@
 #include "uwp_netgame.h"
 
 #include "Utilities/File.h"
+#include "Emu/Cell/timers.hpp"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -30,6 +31,10 @@ namespace uwp_netgame
 {
 	namespace
 	{
+		// When the network read under way started (get_system_time()), 0 when none: the "Waiting for the network drive"
+		// screen. One read runs at a time (read_at holds the share's mutex).
+		atomic_t<u64> s_read_since{0};
+
 		// libsmb2 (include/smb2/libsmb2.h): the few calls used; the library is loaded at run time
 		struct smb2_context;
 		struct smb2fh;
@@ -264,11 +269,17 @@ namespace uwp_netgame
 			bool read_at(const std::string& p, smb2fh** fh, u64* gen, u64 at, u8* buf, usz len)
 			{
 				std::lock_guard lock(m_mutex);
+				s_read_since = get_system_time();
+				struct read_done { ~read_done() { s_read_since = 0; } } done_on_return;
+				// How long the failed read took and libsmb2's reason: a Journey Collector's Edition install from the NAS sat
+				// 339 s on one read before it failed, though the connection's timeout is 15 s (2026-12-07, once).
+				u64 failed_us = 0;
+				std::string failed_why;
 				for (int attempt = 0; attempt < 2; attempt++)
 				{
 					if (attempt)
 					{
-						net_log.warning("read of %s at 0x%x failed, connecting again", p, at);
+						net_log.warning("read of %s at 0x%x failed after %u ms (%s), connecting again", p, at, failed_us / 1000, failed_why);
 						if (!connect_locked())
 							return false;
 					}
@@ -284,13 +295,19 @@ namespace uwp_netgame
 							continue;
 						}
 					}
+					const u64 t0 = get_system_time();
 					usz done = 0;
 					while (done < len)
 					{
 						const u32 n = static_cast<u32>(std::min<usz>(len - done, m_max_read));
 						const int got = m_api->pread(m_ctx, *fh, buf + done, n, at + done);
 						if (got <= 0)
+						{
+							failed_us = get_system_time() - t0;
+							const char* why = got < 0 ? m_api->get_error(m_ctx) : "end of file";
+							failed_why = why ? why : "?";
 							break;
+						}
 						done += static_cast<usz>(got);
 					}
 					if (done == len)
@@ -674,5 +691,12 @@ namespace uwp_netgame
 		const std::string result = leaf.empty() ? root : root + "/" + leaf;
 		net_log.notice("network game %s\\%s\\%s opened in %u ms -> %s", server, share, path, GetTickCount64() - start, result);
 		return result;
+	}
+
+	u64 read_wait_ms()
+	{
+		const u64 since = s_read_since;
+		const u64 now = get_system_time();
+		return since && now > since ? (now - since) / 1000 : 0;
 	}
 }

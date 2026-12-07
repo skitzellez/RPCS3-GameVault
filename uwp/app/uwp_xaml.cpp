@@ -583,6 +583,7 @@ namespace uwp_xaml
 			com<IInspectable> pending_focus;
 			int focus_tries = 0;
 			bool loading_shown = false, error_shown = false;
+			bool loading_pausable = false; // the loading screen is a wait the player may quit from (overlay_state)
 			std::string loading_title_shown, loading_detail_shown, error_shown_text;
 			// The menu logic's own screen (RPCN account) and text field.
 			bool screen_open = false;
@@ -1487,7 +1488,7 @@ namespace uwp_xaml
 			// ---- Pause menu ----
 			void open_pause()
 			{
-				if (pause_open || !uwp_frontend::in_game() || loading_shown || error_shown)
+				if (pause_open || !uwp_frontend::in_game() || (loading_shown && !loading_pausable) || error_shown)
 					return;
 				pause_open = true;
 				// Entries for what the game has.
@@ -1754,6 +1755,7 @@ namespace uwp_xaml
 				}
 
 				const bool loading = ov.loading && !ov.error;
+				loading_pausable = loading && ov.loading_pausable;
 				if (loading != loading_shown)
 				{
 					loading_shown = loading;

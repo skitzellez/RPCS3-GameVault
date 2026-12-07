@@ -27,6 +27,7 @@ namespace uwp_xaml
 		bool loading_over_game = false; // there is a game picture behind it: translucent backdrop
 		std::string loading_title, loading_detail;
 		u32 loading_done = 0, loading_total = 0; // total == 0: no progress bar value
+		bool loading_pausable = false;  // a wait (the game starting, the NAS): View + Menu still opens the pause menu
 		bool error = false;                       // fatal emulator error screen
 		std::string error_text;
 	};

@@ -868,7 +868,23 @@ namespace
 		g_emu_callbacks.get_audio_enumerator = [](u64) -> std::shared_ptr<audio_device_enumerator> { return std::make_shared<null_enumerator>(); };
 
 		// The RSX thread picks the backend (Vulkan or Null) from g_cfg.video.renderer itself.
-		g_emu_callbacks.init_gs_render = [](utils::serial* ar) { rsx::create_render_thread(ar); };
+		g_emu_callbacks.init_gs_render = [](utils::serial* ar)
+		{
+			// Game Vault (2026-12-07): the settings this game really runs with (global + built-in + custom config), in one
+			// "UWP:" line so it reaches the report log and the players' logs; RPCS3's own settings dump doesn't. Frame limit
+			// PS3 Native vs Auto alone moved J-Stars and RB2 between ~22 and 30-60 fps on one console.
+			sys_log.notice("UWP: settings: frame limit %s, vsync %s, vblank %s, clocks %s%%, SPU block %s, SPURS threads %s, "
+				"SPU loop detection %s, XFloat %s, preferred SPU threads %s, sleep timers %s, shaders %s, WCB %s, strict %s, "
+				"MT RSX %s, resolution %s%%, VRAM limit %s MB",
+				g_cfg.video.frame_limit.to_string(), g_cfg.video.vsync.to_string(), g_cfg.video.vblank_rate.to_string(),
+				g_cfg.core.clocks_scale.to_string(), g_cfg.core.spu_block_size.to_string(), g_cfg.core.max_spurs_threads.to_string(),
+				g_cfg.core.spu_loop_detection.to_string(), g_cfg.core.spu_xfloat_accuracy.to_string(),
+				g_cfg.core.preferred_spu_threads.to_string(), g_cfg.core.sleep_timers_accuracy.to_string(),
+				g_cfg.video.shadermode.to_string(), g_cfg.video.write_color_buffers.to_string(),
+				g_cfg.video.strict_rendering_mode.to_string(), g_cfg.video.multithreaded_rsx.to_string(),
+				g_cfg.video.resolution_scale_percent.to_string(), g_cfg.video.vk.vram_allocation_limit.to_string());
+			rsx::create_render_thread(ar);
+		};
 		g_emu_callbacks.close_gs_frame = []() {};
 		g_emu_callbacks.get_gs_frame = []() -> std::unique_ptr<GSFrameBase> { return std::make_unique<uwp_gs_frame>(); };
 		g_emu_callbacks.replace_gs_frame = []() -> std::unique_ptr<GSFrameBase> { return std::make_unique<uwp_gs_frame>(); };

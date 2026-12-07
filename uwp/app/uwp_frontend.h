@@ -144,6 +144,8 @@ namespace uwp_frontend
 	void get_snapshot(snapshot& out);
 	void clear_select_pending();
 	job_view get_job();
+	// Packages on a game's disc (PKGDIR, INSDIR, PS3_EXTRA), installed while it starts, on the install card. Blocks.
+	bool install_disc_packages(const std::vector<std::string>& pkgs, bool from_optical_drive);
 	std::optional<dialog_view> take_pending_dialog();
 
 	void request_rescan();

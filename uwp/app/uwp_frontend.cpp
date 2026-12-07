@@ -3432,6 +3432,87 @@ namespace uwp_frontend
 		return v;
 	}
 
+	bool install_disc_packages(const std::vector<std::string>& pkgs, bool from_optical_drive)
+	{
+		// Game Vault (2026-12-07): discs that carry packages (PS3_GAME/PKGDIR, INSDIR, PS3_EXTRA: Journey Collector's
+		// Edition, MLB 14 and 16, games with an update on the disc) install them when the game first starts. From the NAS
+		// that took over 10 minutes for Journey Collector's Edition with only "Starting the game..." on screen, so it looked
+		// hung; show it on the install card instead. And check the space first, as start_package_install does: a full drive
+		// is a fatal write error in the installer thread, which closes the app.
+		u64 need = 0;
+		for (const std::string& pkg : pkgs)
+		{
+			fs::stat_t st{};
+			if (fs::get_stat(pkg, st))
+				need += st.size;
+		}
+		fs::device_stat hdd{};
+		if (fs::statfs(rpcs3::utils::get_hdd0_dir(), hdd) && hdd.avail_free < need + (64u << 20))
+		{
+			ui_log.error("UWP: the disc's %u packages need about %u MB, only %u MB free", pkgs.size(), (need >> 20) + 64, hdd.avail_free >> 20);
+			post_modal("The USB drive is full", fmt::format("This game installs content from its disc the first time it starts: about %u MB, but only %u MB are free. Free some space and try again.",
+				(need >> 20) + 64, hdd.avail_free >> 20));
+			return false;
+		}
+
+		// Another install already owns the card (not expected while a game starts): install without it.
+		const bool card = !g_installing;
+		uwp_firmware::progress* prog = nullptr;
+		if (card)
+		{
+			g_job = std::make_unique<uwp_firmware::progress>();
+			g_job->total = 1000;
+			prog = g_job.get();
+			g_installing = true;
+		}
+
+		bool ok = true;
+		for (usz i = 0; i < pkgs.size() && ok; i++)
+		{
+			ui_log.success("UWP: installing disc package %u of %u: %s", i + 1, pkgs.size(), pkgs[i]);
+			if (card)
+			{
+				g_job_title = pkgs.size() > 1 ? fmt::format("Installing content from the disc (%u of %u)", i + 1, pkgs.size()) : std::string("Installing content from the disc");
+				set_status(g_job_title + "...", col_warn);
+			}
+
+			std::deque<package_reader> readers;
+			readers.emplace_back(pkgs[i]);
+			std::deque<std::string> bootables;
+			package_install_result result{};
+			named_thread worker("PKG Installer", [&]()
+			{
+				result = package_reader::extract_data(readers, bootables, from_optical_drive);
+			});
+			int logged = 0;
+			while (worker <= thread_state::aborting)
+			{
+				const int p = readers[0].get_progress(1000);
+				if (prog)
+					prog->done = static_cast<u32>((i * 1000 + p) / pkgs.size());
+				if (p / 100 > logged)
+				{
+					logged = p / 100;
+					ui_log.notice("UWP: disc package %u of %u: %u%%", i + 1, pkgs.size(), logged * 10);
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
+			worker();
+			if (result.error != package_install_result::error_type::no_error)
+			{
+				ui_log.error("UWP: could not install %s", pkgs[i]);
+				ok = false;
+			}
+		}
+
+		if (card)
+		{
+			g_installing = false;
+			set_status(ok ? "Starting the game..." : "The disc's content couldn't be installed", ok ? col_dim : col_err);
+		}
+		return ok;
+	}
+
 	std::optional<dialog_view> take_pending_dialog()
 	{
 		// Messages of the menu logic itself (the RPCN account screen), UI thread.

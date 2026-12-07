@@ -965,17 +965,10 @@ namespace
 		// Discs that carry packages (PS3_GAME/INSDIR, PKGDIR, PS3_EXTRA: MLB 14 and 16, games with an update on the
 		// disc) install them at first start, as on a PS3 and in desktop RPCS3. This used to say no, so such a disc
 		// stopped with "Game install failed" and RPCS3 fell back to its menu (nwostar 11-15).
+		// They show on the menu's install card (uwp_frontend::install_disc_packages).
 		g_emu_callbacks.on_install_pkgs = [](const std::vector<std::string>& pkgs, bool from_optical_drive)
 		{
-			for (const std::string& pkg : pkgs)
-			{
-				if (!rpcs3::utils::install_pkg(pkg, from_optical_drive))
-				{
-					sys_log.error("UWP: could not install %s", pkg);
-					return false;
-				}
-			}
-			return true;
+			return uwp_frontend::install_disc_packages(pkgs, from_optical_drive);
 		};
 		g_emu_callbacks.add_breakpoint = [](u32) {};
 		g_emu_callbacks.display_sleep_control_supported = []() { return false; };

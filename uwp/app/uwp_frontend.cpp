@@ -3005,8 +3005,16 @@ namespace uwp_frontend
 		}
 	}
 
-	bool boot(const std::string& path)
+	bool boot(const std::string& path_in)
 	{
+		// Game Vault: RPCS3 expects '/' paths, as desktop RPCS3 gets them from Qt. A Windows path (E:\RPCS3\dev_hdd0\
+		// game\NPJB00818\USRDIR\EBOOT.BIN from Game Vault's link or the menu) made the PPU cache folder
+		// "ppu-<hash>-E:\RPCS3\...\EBOOT.BIN", which Windows refuses: an installed game recompiled at every start
+		// (players' logs 11-23..12-06, 9 logs on 8 consoles). \\?\ long paths are left as they are.
+		std::string path = path_in;
+		if (!path.starts_with("\\\\?\\"))
+			std::replace(path.begin(), path.end(), '\\', '/');
+
 		if (!g_host.no_storage.empty())
 		{
 			ui_log.error("UWP: not booting '%s': %s", path, g_host.no_storage);

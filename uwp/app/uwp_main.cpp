@@ -16,6 +16,11 @@
 #include "uwp_localized.h"
 #include "uwp_telemetry.h"
 #include "uwp_xaml.h"
+#include "uwp_update.h"
+#include "rpcs3_version.h"
+
+#include <windows.h>
+#include <appmodel.h>
 
 #include "Emu/System.h"
 #include "Emu/system_config.h"
@@ -1174,6 +1179,21 @@ namespace
 			};
 
 			sys_log.always()("RPCS3 UWP shell starting");
+			{
+				// Game Vault (2026-12-07): which build this is, as a "UWP:" line so it reaches the report log. Players' logs
+				// carried only Game Vault's version (0 of 849 said which RPCS3 build ran), so a crash couldn't be matched to
+				// the fixes it had.
+				// The installed package's version (the build's own stays at the manifest's: the owner sets it when packing).
+				std::string package = "?";
+				alignas(8) unsigned char id[2048];
+				UINT32 size = sizeof(id);
+				if (GetCurrentPackageId(&size, id) == ERROR_SUCCESS)
+				{
+					const auto& v = reinterpret_cast<const PACKAGE_ID*>(id)->version;
+					package = fmt::format("%u.%u.%u.%u", v.Major, v.Minor, v.Build, v.Revision);
+				}
+				sys_log.always()("UWP: RPCS3 for Game Vault %s (built as %s), RPCS3 %s", package, uwp_update::app_version(), rpcs3::get_version_and_branch());
+			}
 			sys_log.always()("%s", utils::get_system_info());
 			log_app_memory("startup");
 			{

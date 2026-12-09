@@ -11,7 +11,7 @@ of emelin2004's RPCS3 for Xbox (UWP port of RPCS3, GPL-2.0). The technical side 
 
 | Branch | What it is |
 | --- | --- |
-| `contrib` | **Base for your work and target of your pull requests.** Starts at the released 0.1.35.1623 code. |
+| `contrib` | **Base for your work and target of your pull requests.** Kept at the latest released code (now 0.1.35.1683). |
 | `gamevault` | The owner's build branch (a push builds a release candidate). Do not push here. |
 | `gv-*` | The owner's work in progress. Don't build on them; don't redo what they do (see "In progress"). |
 | `main` | emelin2004's upstream port, merged in from time to time. Not where Game Vault work goes. |
@@ -56,7 +56,7 @@ descriptor heaps bigger than 2048 samplers crashed the Xbox driver (`umd12ddi_ar
 - Packing and signing: `uwp/package/pack_gamevault.ps1` is the owner's (it uses the Game Vault signing key, which
   never leaves the owner's PC - don't ask for it). To test on your own console, pack the artifact with `makeappx`
   and sign it with **your own** test certificate whose subject matches the manifest's `Publisher="CN=GamerDad"`.
-- Version: the owner sets it when packing (released: 0.1.35.1623). Don't change the version in the manifest.
+- Version: the owner sets it when packing (latest released: 0.1.35.1683). Don't change the version in the manifest.
 
 ## Testing on a console
 

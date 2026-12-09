@@ -457,7 +457,15 @@ namespace rsx
 				return true;
 			}
 
-			m_fifo_pos += 4;
+			// Step from the packet's last argument to the next header. If a method moved GET instead
+			// (invalid_method -> recover_fifo, or another set_get), the position already is the next
+			// header: stepping again would land one word inside the next packet and fail the
+			// m_next_cmd_entry check in fetch_u32 (Ridge Racer 7, Twisted Metal on Atomic FIFO).
+			if (m_fifo_pos != m_next_cmd_entry)
+			{
+				m_fifo_pos += 4;
+			}
+
 			return false;
 		}
 

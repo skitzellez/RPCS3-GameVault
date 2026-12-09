@@ -374,7 +374,6 @@ void VKVertexDecompilerThread::insertMainStart(std::stringstream& OS)
 	properties2.emulate_depth_clip_only = !g_uwp_rsx_flag_dir.empty() && properties2.emulate_depth_clip_only &&
 		fs::is_file(g_uwp_rsx_flag_dir + "gv_fp64");
 #endif
-	properties2.low_precision_tests = vk::is_NVIDIA(vk::get_driver_vendor());
 	properties2.require_explicit_invariance = (vk::is_NVIDIA(vk::get_driver_vendor()) && g_cfg.video.shader_precision != gpu_preset_level::low);
 	properties2.require_instanced_render = !!(m_prog.ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS);
 	properties2.emulate_depth_range = !!(m_prog.ctrl & RSX_SHADER_CONTROL_EMULATE_DEPTH_RANGE);

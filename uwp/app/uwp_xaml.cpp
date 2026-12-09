@@ -18,6 +18,7 @@
 #include <dxgi1_3.h>
 
 #include <atomic>
+#include <mutex>
 #include <deque>
 #include <optional>
 #include <unordered_map>
@@ -758,6 +759,18 @@ namespace uwp_xaml
 						uwp_frontend::save_state();
 					}});
 				});
+				on_click(L"PauseDeleteData", [this]()
+				{
+					show_dialog({"Delete game data?", "Removes the data this game installed on the drive, and its updates. Use it when the game says its data is corrupt, for example after an install was stopped. Your saves are kept. The game starts again and installs its data again.", "Delete", [this]()
+					{
+						pause_open = false;
+						set_visible(pause_layer, false);
+						uwp_frontend::screen_close();
+						update_gating();
+						pending_focus.reset();
+						uwp_frontend::delete_game_data();
+					}});
+				});
 				if (const auto stop = find_el<IButtonBase>(root, L"PauseStop"))
 				{
 					stop->add_Click(make_handler<routed_handler>([this](IInspectable*, IRoutedEventArgs*)
@@ -1493,6 +1506,7 @@ namespace uwp_xaml
 				// Entries for what the game has.
 				set_visible(find_el<IUIElement>(root, L"PauseTrophies"), uwp_frontend::has_trophies());
 				set_visible(find_el<IUIElement>(root, L"PauseLoadState"), uwp_frontend::has_save_states());
+				set_visible(find_el<IUIElement>(root, L"PauseDeleteData"), uwp_frontend::has_game_data());
 				show_pause_page(pause_page::main);
 				set_visible(pause_layer, true);
 				update_gating();
@@ -1815,6 +1829,7 @@ namespace uwp_xaml
 			// ---- Tick ----
 			void tick()
 			{
+				uwp_xaml::open_pending_link();
 				fit_game_picture();
 
 				if (uwp_frontend::model_ready())
@@ -2236,7 +2251,31 @@ namespace uwp_xaml
 		g_pause_requested = true;
 	}
 
+	// Game Vault 12-08: Launcher.LaunchUriAsync only works on the window's (XAML) thread; from the emulator thread,
+	// where a game's end is seen, it failed with 0x8000000e and Game Vault never came back. open_link queues the link
+	// and the UI timer (tick) opens it.
+	static std::mutex s_link_lock;
+	static std::string s_link_pending;
+	static void open_link_now(const std::string& url);
+
 	void open_link(const std::string& url)
+	{
+		std::lock_guard lock(s_link_lock);
+		s_link_pending = url;
+	}
+
+	void open_pending_link()
+	{
+		std::string url;
+		{
+			std::lock_guard lock(s_link_lock);
+			url = std::exchange(s_link_pending, {});
+		}
+		if (!url.empty())
+			open_link_now(url);
+	}
+
+	static void open_link_now(const std::string& url)
 	{
 		std::wstring wide(url.size() + 1, L'\0');
 		wide.resize(MultiByteToWideChar(CP_UTF8, 0, url.data(), static_cast<int>(url.size()), wide.data(), static_cast<int>(wide.size())));

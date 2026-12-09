@@ -1875,6 +1875,26 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				g_cfg.video.shadermode.set(shader_mode::async_recompiler);
 			}
 
+			// Game Vault: a game whose save state failed because its SPUs could not be paused (players' logs 12-01..12-03:
+			// Bleach, ICO, J-Stars, Dark Souls II, GTA San Andreas) is listed in gv_savestate_compat.txt by the failure
+			// below; from its next start it runs in RPCS3's Compatible Savestate Mode (SPU code that can be paused),
+			// so the player never has to find that setting. Other games keep the faster default.
+			if (!g_cfg.savestate.compatible_mode && !m_title_id.empty())
+			{
+				if (fs::file list{fs::get_config_dir() + "gv_savestate_compat.txt"})
+				{
+					for (const auto& line : fmt::split(list.to_string(), {"\n", "\r"}))
+					{
+						if (line == m_title_id)
+						{
+							sys_log.always()("UWP: %s: Compatible Savestate Mode on (a save state failed in this game before)", m_title_id);
+							g_cfg.savestate.compatible_mode.set(true);
+							break;
+						}
+					}
+				}
+			}
+
 			// Test runs: settings from LocalState/config_override.yml on top of every boot's config
 			// (YAML as in config.yml), for A/B runs in games without touching their own configs.
 			if (!g_uwp_config_override_path.empty())
@@ -3551,6 +3571,17 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 
 					if (!g_cfg.savestate.compatible_mode)
 					{
+#ifdef RPCS3_UWP
+						// Game Vault: remember the game; its next start turns Compatible Savestate Mode on (see the boot code)
+						if (const std::string id = GetTitleID(); !id.empty())
+						{
+							if (fs::file list{fs::get_config_dir() + "gv_savestate_compat.txt", fs::read + fs::write + fs::create + fs::append})
+							{
+								list.write(id + "\n");
+								sys_log.always()("UWP: %s listed for Compatible Savestate Mode from its next start", id);
+							}
+						}
+#endif
 						rsx::overlays::queue_message(localized_string_id::SAVESTATE_FAILED_DUE_TO_MISSING_SPU_SETTING);
 						sys_log.error("Enabling SPU Savestates-Compatible Mode in Advanced tab may fix this.");
 					}
@@ -4383,6 +4414,11 @@ game_boot_result Emulator::Restart(bool graceful, bool reset_path)
 
 		// Allow Boot (guarded by GracefulShutdown, which is the scope of this callback)
 		m_restrict_emu_state_change = 0;
+
+#ifdef RPCS3_UWP
+		if (auto before = std::exchange(uwp_before_restart_boot, nullptr))
+			before();
+#endif
 
 		// Reload with prior configs.
 		if (const auto error = Load(m_title_id); error != game_boot_result::no_errors)

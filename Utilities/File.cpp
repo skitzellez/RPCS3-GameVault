@@ -8,6 +8,10 @@
 #include <cstring>
 #include <map>
 #include <iostream>
+#include <atomic>
+#include <mutex>
+#include <set>
+#include <vector>
 
 #include "util/asm.hpp"
 #include "util/coro.hpp"
@@ -46,8 +50,214 @@ extern "C"
 	BOOL WINAPI MoveFileFromAppW(LPCWSTR, LPCWSTR);
 }
 
+// RPCS3 for Game Vault: how the last file open on this thread went (sys_fs logs slow ones):
+// microseconds in the app's own call and in the broker (0 = not asked)
+thread_local unsigned long long g_uwp_open_plain_us = 0, g_uwp_open_broker_us = 0;
+unsigned uwp_acl_counts(unsigned which);
+
 namespace
 {
+	unsigned long long uwp_now_us()
+	{
+		LARGE_INTEGER c, f;
+		QueryPerformanceCounter(&c);
+		QueryPerformanceFrequency(&f);
+		return static_cast<unsigned long long>(c.QuadPart / (f.QuadPart / 1000000));
+	}
+
+	// RPCS3 for Game Vault: on the games drive (NTFS) the app's own calls may not make files ("access denied"), so every
+	// new file went through the broker, ~0.35 s each on Xbox (Ar nosurge's first-start data install: thousands of
+	// files, 2026-12-04). The broker does hand out folder handles that may change permissions: the folder gets an
+	// inheritable "full access" entry for this app's package and user, once, and from then on the app's own call makes
+	// files there (and in new folders under it) at once. Only "allow" entries for this app are added; nothing else
+	// changes. The security functions are looked up at run time, so a device without one still starts the app.
+	std::atomic<unsigned> g_uwp_acl_dirs_ok{0}, g_uwp_acl_dirs_failed{0}, g_uwp_acl_fast_after{0};
+	// deletes: by the app's own call at once, after the folder was opened up, by the broker; the last refusal's error
+	std::atomic<unsigned> g_uwp_del_own{0}, g_uwp_del_after{0}, g_uwp_del_broker{0}, g_uwp_del_last_error{0};
+	// what the file code is doing right now (a busy screen's watchdog logs it when it takes long)
+	std::atomic<unsigned> g_uwp_fs_step{0};
+	std::mutex g_uwp_fs_step_lock;
+	std::wstring g_uwp_fs_step_path;
+	void uwp_step(unsigned step, LPCWSTR path)
+	{
+		g_uwp_fs_step = step;
+		std::lock_guard lg(g_uwp_fs_step_lock);
+		g_uwp_fs_step_path = path ? path : L"";
+	}
+
+	// folders the broker would not make (first few): error codes of the own call, the broker and the file-call way
+	std::mutex g_uwp_dir_note_lock;
+	std::string g_uwp_dir_notes;
+	void uwp_dir_note(LPCWSTR name, DWORD own, DWORD broker, DWORD file_way, bool made)
+	{
+		std::string n;
+		for (const wchar_t* w = name; *w; w++)
+			n += *w < 128 ? static_cast<char>(*w) : '?';
+		std::lock_guard lg(g_uwp_dir_note_lock);
+		g_uwp_dir_notes += fmt::format("[%s: own %u, broker %u, file way %s] ", n, own, broker, made ? std::string("made it") : fmt::format("error %u", file_way));
+	}
+
+	struct uwp_security_api
+	{
+		BOOL (WINAPI* get_kobj)(HANDLE, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, DWORD, LPDWORD) = nullptr;
+		BOOL (WINAPI* set_kobj)(HANDLE, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR) = nullptr;
+		BOOL (WINAPI* get_dacl)(PSECURITY_DESCRIPTOR, LPBOOL, PACL*, LPBOOL) = nullptr;
+		BOOL (WINAPI* init_acl)(PACL, DWORD, DWORD) = nullptr;
+		BOOL (WINAPI* add_allowed)(PACL, DWORD, DWORD, DWORD, PSID) = nullptr;
+		BOOL (WINAPI* get_ace)(PACL, DWORD, LPVOID*) = nullptr;
+		BOOL (WINAPI* add_ace)(PACL, DWORD, DWORD, LPVOID, DWORD) = nullptr;
+		BOOL (WINAPI* init_sd)(PSECURITY_DESCRIPTOR, DWORD) = nullptr;
+		BOOL (WINAPI* set_sd_dacl)(PSECURITY_DESCRIPTOR, BOOL, PACL, BOOL) = nullptr;
+		BOOL (WINAPI* token_info)(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID, DWORD, PDWORD) = nullptr;
+		DWORD (WINAPI* sid_len)(PSID) = nullptr;
+		BOOL (WINAPI* sid_equal)(PSID, PSID) = nullptr;
+		std::vector<unsigned char> user_buf, package_buf;
+		PSID sids[2]{};
+		unsigned count = 0;
+		bool ok = false;
+	};
+
+	const uwp_security_api& uwp_security()
+	{
+		static const uwp_security_api api = []()
+		{
+			uwp_security_api a;
+			const HMODULE m = GetModuleHandleW(L"kernelbase.dll");
+			if (!m)
+				return a;
+			const auto get = [m](auto& fn, const char* name) { fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(GetProcAddress(m, name)); return fn != nullptr; };
+			if (!get(a.get_kobj, "GetKernelObjectSecurity") || !get(a.set_kobj, "SetKernelObjectSecurity") || !get(a.get_dacl, "GetSecurityDescriptorDacl") ||
+				!get(a.init_acl, "InitializeAcl") || !get(a.add_allowed, "AddAccessAllowedAceEx") || !get(a.get_ace, "GetAce") || !get(a.add_ace, "AddAce") ||
+				!get(a.init_sd, "InitializeSecurityDescriptor") || !get(a.set_sd_dacl, "SetSecurityDescriptorDacl") || !get(a.token_info, "GetTokenInformation") ||
+				!get(a.sid_len, "GetLengthSid") || !get(a.sid_equal, "EqualSid"))
+				return a;
+			const HANDLE token = reinterpret_cast<HANDLE>(static_cast<LONG_PTR>(-4)); // GetCurrentProcessToken()
+			const auto query = [&](TOKEN_INFORMATION_CLASS cls, std::vector<unsigned char>& buf)
+			{
+				DWORD need = 0;
+				a.token_info(token, cls, nullptr, 0, &need);
+				if (!need)
+					return false;
+				buf.resize(need);
+				return a.token_info(token, cls, buf.data(), need, &need) != FALSE;
+			};
+			if (query(TokenUser, a.user_buf))
+				a.sids[a.count++] = reinterpret_cast<TOKEN_USER*>(a.user_buf.data())->User.Sid;
+			if (query(TokenAppContainerSid, a.package_buf))
+			{
+				if (const PSID p = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(a.package_buf.data())->TokenAppContainer)
+					a.sids[a.count++] = p;
+			}
+			a.ok = a.count > 0;
+			return a;
+		}();
+		return api;
+	}
+
+	// Adds the app's "full access" entries to the object's permissions (inherited by new files and folders when it is a folder)
+	bool uwp_grant_self(HANDLE h, bool folder)
+	{
+		const uwp_security_api& a = uwp_security();
+		if (!a.ok)
+			return false;
+		DWORD need = 0;
+		a.get_kobj(h, DACL_SECURITY_INFORMATION, nullptr, 0, &need);
+		if (!need)
+			return false;
+		std::vector<unsigned char> sd(need);
+		BOOL present = FALSE, defaulted = FALSE;
+		PACL old = nullptr;
+		if (!a.get_kobj(h, DACL_SECURITY_INFORMATION, sd.data(), need, &need) || !a.get_dacl(sd.data(), &present, &old, &defaulted) || !present || !old)
+			return false; // no list at all already lets everyone in
+
+		const DWORD inherit = folder ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : 0;
+		bool have[2]{};
+		for (DWORD i = 0; i < old->AceCount; i++)
+		{
+			LPVOID ace = nullptr;
+			if (!a.get_ace(old, i, &ace))
+				continue;
+			const auto* hdr = static_cast<ACE_HEADER*>(ace);
+			if (hdr->AceType != ACCESS_ALLOWED_ACE_TYPE || (hdr->AceFlags & INHERITED_ACE))
+				continue;
+			const auto* allowed = static_cast<ACCESS_ALLOWED_ACE*>(ace);
+			for (unsigned s = 0; s < a.count; s++)
+			{
+				if ((allowed->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS && (hdr->AceFlags & inherit) == inherit &&
+					a.sid_equal(const_cast<DWORD*>(&allowed->SidStart), a.sids[s]))
+					have[s] = true;
+			}
+		}
+		DWORD extra = 0;
+		for (unsigned s = 0; s < a.count; s++)
+			if (!have[s])
+				extra += sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + a.sid_len(a.sids[s]);
+		if (!extra)
+			return true;
+
+		std::vector<unsigned char> acl_buf((old->AclSize + extra + 3) & ~3u);
+		const PACL acl = reinterpret_cast<PACL>(acl_buf.data());
+		const DWORD rev = old->AclRevision > ACL_REVISION ? old->AclRevision : ACL_REVISION;
+		if (!a.init_acl(acl, static_cast<DWORD>(acl_buf.size()), rev))
+			return false;
+		for (unsigned s = 0; s < a.count; s++)
+			if (!have[s] && !a.add_allowed(acl, rev, inherit, FILE_ALL_ACCESS, a.sids[s]))
+				return false;
+		for (DWORD i = 0; i < old->AceCount; i++)
+		{
+			LPVOID ace = nullptr;
+			if (!a.get_ace(old, i, &ace) || !a.add_ace(acl, rev, MAXDWORD, ace, static_cast<ACE_HEADER*>(ace)->AceSize))
+				return false;
+		}
+		SECURITY_DESCRIPTOR desc{};
+		if (!a.init_sd(&desc, SECURITY_DESCRIPTOR_REVISION) || !a.set_sd_dacl(&desc, TRUE, acl, FALSE))
+			return false;
+		return a.set_kobj(h, DACL_SECURITY_INFORMATION, &desc) != FALSE;
+	}
+
+	// Once per folder and app start: the broker opens the folder of a path the app's own call was refused in, and the
+	// folder gets the app's entries. True when they were added (the caller then tries its own call again).
+	bool uwp_open_up_folder_of(LPCWSTR name)
+	{
+		std::wstring folder(name);
+		while (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/'))
+			folder.pop_back();
+		const size_t cut = folder.find_last_of(L"\\/");
+		if (cut == std::wstring::npos || cut < 2)
+			return false;
+		folder.resize(cut);
+		// RPCS3 hands Windows "\\?\E:\..." (to_wchar adds the long path prefix): look past it. Without this the
+		// open-up never ran (Xbox 2026-12-04: "folders opened up 0", every new file still ~0.3 s by the broker).
+		const size_t at = folder.rfind(L"\\\\?\\", 0) == 0 ? 4 : 0;
+		if (folder.size() == at + 2)
+			folder += L'\\'; // the drive root
+		if (folder.size() < at + 3 || folder[at + 1] != L':')
+			return false; // only drive paths (not UNC paths)
+
+		static std::mutex lock;
+		static std::set<std::wstring> tried;
+		{
+			std::lock_guard lg(lock);
+			if (!tried.insert(folder).second)
+				return false;
+		}
+		const DWORD saved = GetLastError();
+		bool done = false;
+		uwp_step(10, folder.c_str());
+		const HANDLE h = CreateFileFromAppW(folder.c_str(), READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+		if (h != INVALID_HANDLE_VALUE)
+		{
+			uwp_step(11, folder.c_str());
+			done = uwp_grant_self(h, true);
+			uwp_step(12, folder.c_str());
+			CloseHandle(h);
+		}
+		(done ? g_uwp_acl_dirs_ok : g_uwp_acl_dirs_failed)++;
+		SetLastError(saved);
+		return done;
+	}
+
 	bool uwp_access_denied()
 	{
 		return GetLastError() == ERROR_ACCESS_DENIED;
@@ -55,7 +265,10 @@ namespace
 
 	HANDLE uwp_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl)
 	{
+		const auto t0 = uwp_now_us();
 		const HANDLE h = ::CreateFileW(name, access, share, sa, disp, flags, tmpl);
+		g_uwp_open_plain_us = uwp_now_us() - t0;
+		g_uwp_open_broker_us = 0;
 		if (h != INVALID_HANDLE_VALUE)
 			return h;
 		// RPCS3 for Game Vault: making a file in a folder the broker made on the USB drive (a game data install that
@@ -65,7 +278,25 @@ namespace
 		const DWORD err = GetLastError();
 		const bool creating = disp == CREATE_NEW || disp == CREATE_ALWAYS || disp == OPEN_ALWAYS;
 		if (err == ERROR_ACCESS_DENIED || (creating && (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)))
-			return CreateFileFromAppW(name, access, share, sa, disp, flags, tmpl);
+		{
+			if (creating && uwp_open_up_folder_of(name))
+			{
+				const HANDLE again = ::CreateFileW(name, access, share, sa, disp, flags, tmpl);
+				if (again != INVALID_HANDLE_VALUE)
+				{
+					g_uwp_acl_fast_after++;
+					return again;
+				}
+			}
+			const auto t1 = uwp_now_us();
+			HANDLE hb = uwp_security().ok ? CreateFileFromAppW(name, access | READ_CONTROL | WRITE_DAC, share, sa, disp, flags, tmpl) : INVALID_HANDLE_VALUE;
+			if (hb != INVALID_HANDLE_VALUE)
+				uwp_grant_self(hb, (flags & FILE_FLAG_BACKUP_SEMANTICS) != 0);
+			else
+				hb = CreateFileFromAppW(name, access, share, sa, disp, flags, tmpl);
+			g_uwp_open_broker_us = uwp_now_us() - t1 + 1;
+			return hb;
+		}
 		SetLastError(err);
 		return h;
 	}
@@ -88,8 +319,37 @@ namespace
 		const DWORD err = GetLastError();
 		if (err == ERROR_ALREADY_EXISTS)
 			return FALSE;
+		if (uwp_open_up_folder_of(name) && ::CreateDirectoryW(name, sa))
+			return TRUE;
 		if (CreateDirectoryFromAppW(name, sa))
 			return TRUE;
+		const DWORD err_broker = GetLastError();
+		if (err_broker == ERROR_ALREADY_EXISTS)
+			return FALSE;
+		// RPCS3 for Game Vault: on some USB drives (Xbox 2026-12-04, games drive F:) the broker makes files but refuses
+		// folders, so game data installs stopped at "failed to create directory /dev_hdd0/game/_GDATA_...".
+		// The broker's file call makes a folder too when asked for one (backup + POSIX flags and the folder attribute).
+		const HANDLE h = CreateFileFromAppW(name, GENERIC_READ | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa, CREATE_NEW,
+			FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_POSIX_SEMANTICS | FILE_ATTRIBUTE_DIRECTORY, nullptr);
+		const DWORD err_file = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+		bool made = false;
+		if (h != INVALID_HANDLE_VALUE)
+		{
+			BY_HANDLE_FILE_INFORMATION info{};
+			made = GetFileInformationByHandle(h, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+			if (!made)
+			{
+				FILE_DISPOSITION_INFO del{TRUE}; // a plain file was made instead: take it away again
+				SetFileInformationByHandle(h, FileDispositionInfo, &del, sizeof(del));
+			}
+			CloseHandle(h);
+		}
+		static std::atomic<unsigned> logged{0};
+		if (logged++ < 8)
+			uwp_dir_note(name, err, err_broker, err_file, made);
+		if (made)
+			return TRUE;
+		SetLastError(err_broker);
 		return FALSE;
 	}
 
@@ -126,12 +386,36 @@ namespace
 
 	BOOL uwp_RemoveDirectoryW(LPCWSTR name)
 	{
-		return ::RemoveDirectoryW(name) || (uwp_access_denied() && RemoveDirectoryFromAppW(name));
+		uwp_step(3, name);
+		if (::RemoveDirectoryW(name))
+			return TRUE;
+		if (!uwp_access_denied())
+			return FALSE;
+		// FILE_DELETE_CHILD in the folder above lets the app's own call remove it
+		if (uwp_open_up_folder_of(name) && ::RemoveDirectoryW(name))
+			return TRUE;
+		return RemoveDirectoryFromAppW(name);
 	}
 
 	BOOL uwp_DeleteFile(LPCWSTR name)
 	{
-		return ::DeleteFileW(name) || (uwp_access_denied() && DeleteFileFromAppW(name));
+		uwp_step(1, name);
+		if (::DeleteFileW(name))
+		{
+			g_uwp_del_own++;
+			return TRUE;
+		}
+		if (!uwp_access_denied())
+			return FALSE;
+		if (uwp_open_up_folder_of(name) && ::DeleteFileW(name))
+		{
+			g_uwp_del_after++;
+			return TRUE;
+		}
+		g_uwp_del_last_error = GetLastError();
+		g_uwp_del_broker++;
+		uwp_step(2, name);
+		return DeleteFileFromAppW(name);
 	}
 
 	BOOL uwp_CopyFileW(LPCWSTR from, LPCWSTR to, BOOL fail_if_exists)
@@ -145,6 +429,10 @@ namespace
 			return TRUE;
 		if (!uwp_access_denied())
 			return FALSE;
+		const bool opened = uwp_open_up_folder_of(from);
+		if ((uwp_open_up_folder_of(to) || opened) && ::MoveFileExW(from, to, flags))
+			return TRUE;
+		SetLastError(ERROR_ACCESS_DENIED);
 		// The brokered move can't replace: remove the target first when asked to.
 		if (flags & MOVEFILE_REPLACE_EXISTING)
 			uwp_DeleteFile(to);
@@ -685,7 +973,14 @@ namespace fs
 
 		void sync() override
 		{
+#ifdef RPCS3_UWP
+			// RPCS3 for Game Vault: a flush that fails no longer ends the app. Ar nosurge's data install from a NAS to a USB
+			// drive died after 29 minutes on "The volume for a file has been externally altered" at a file's close (Xbox, 2026-12-04).
+			if (!FlushFileBuffers(m_handle))
+				g_tls_error = to_error(GetLastError());
+#else
 			ensure(FlushFileBuffers(m_handle)); // "file::sync"
+#endif
 		}
 
 		bool trunc(u64 length) override
@@ -785,14 +1080,25 @@ namespace fs
 				utils::memory_commit_lazy(data, size);
 #endif
 #ifdef RPCS3_UWP
-				// Name the file: a full drive otherwise ends the app as "Verification failed" with no path.
-				if (!WriteFile(m_handle, data, size, &nwritten, &ovl))
+				// A failed write no longer ends the app: it is tried 3 more times (a USB drive that drops out
+				// for a moment comes back), then the error goes to the caller (sys_fs_write tells the game
+				// "no space" and logs the guest path; GetFinalPathNameByHandle fails when the drive is gone).
+				BOOL ok = WriteFile(m_handle, data, size, &nwritten, &ovl);
+				for (int retry = 0; !ok && retry < 3; retry++)
+				{
+					Sleep(250);
+					nwritten = 0;
+					ok = WriteFile(m_handle, data, size, &nwritten, &ovl);
+				}
+
+				if (!ok)
 				{
 					const DWORD error = GetLastError();
-					wchar_t name[1024]{};
-					const DWORD len = GetFinalPathNameByHandleW(m_handle, name, 1023, FILE_NAME_NORMALIZED);
-					fmt::throw_exception("file::write of %u bytes at 0x%llx failed for '%s' (error=%s)", size, pos,
-						len && len < 1023 ? wchar_to_utf8(name) : std::string("?"), fmt::win_error{error, nullptr});
+					m_pos -= size;
+					g_tls_error = to_error(error);
+					if (g_tls_error == fs::error::unknown)
+						g_tls_error = fs::error::nospace;
+					return nwritten_sum;
 				}
 #else
 				ensure(WriteFile(m_handle, data, size, &nwritten, &ovl)); // "file::write"
@@ -1768,8 +2074,29 @@ bool fs::rename(const std::string& from, const std::string& to, bool overwrite)
 	}
 
 #ifdef _WIN32
-	const auto ws1 = to_wchar(from);
-	const auto ws2 = to_wchar(to);
+	// MoveFileExW fails with ERROR_INVALID_PARAMETER on some Windows builds if a directory path ends with a delimiter
+	const auto trim_delim = [](std::string_view path) -> std::string_view
+	{
+		const usz pos = path.find_last_not_of(delim);
+
+		// Keep the delimiter of a root path (e.g. "C:/")
+		if (pos == umax || (pos == 1 && path[1] == ':'))
+		{
+			return path;
+		}
+
+		return path.substr(0, pos + 1);
+	};
+
+	const std::string_view from_trim = trim_delim(from);
+	const std::string_view to_trim = trim_delim(to);
+
+	// Only strip the delimiters of an existing directory, so a path such as "file.txt/" still fails
+	const bool trim = (from_trim.size() != from.size() || to_trim.size() != to.size()) && is_dir(from);
+
+	// to_wchar() requires a null-terminated string
+	const auto ws1 = to_wchar(trim ? std::string(from_trim) : from);
+	const auto ws2 = to_wchar(trim ? std::string(to_trim) : to);
 
 	if (!MoveFileExW(ws1.get(), ws2.get(), overwrite ? MOVEFILE_REPLACE_EXISTING : 0))
 	{
@@ -2107,6 +2434,43 @@ void fs::sync(const std::string& path)
 {
 	fmt::throw_exception("Stream overflow.");
 }
+
+#ifdef RPCS3_UWP
+std::string uwp_fs_step_text()
+{
+	std::wstring p;
+	{
+		std::lock_guard lg(g_uwp_fs_step_lock);
+		p = g_uwp_fs_step_path;
+	}
+	std::string out = std::to_string(g_uwp_fs_step.load()) + " ";
+	for (wchar_t c : p)
+		out += c < 128 ? static_cast<char>(c) : '?';
+	return out;
+}
+
+std::string uwp_dir_notes()
+{
+	std::lock_guard lg(g_uwp_dir_note_lock);
+	return g_uwp_dir_notes;
+}
+
+unsigned uwp_acl_counts(unsigned which)
+{
+	switch (which)
+	{
+	case 0: return g_uwp_acl_dirs_ok;
+	case 1: return g_uwp_acl_dirs_failed;
+	case 2: return g_uwp_acl_fast_after;
+	case 3: return g_uwp_del_own;
+	case 4: return g_uwp_del_after;
+	case 5: return g_uwp_del_broker;
+	case 6: return g_uwp_del_last_error;
+	case 7: return uwp_security().count; // SIDs found (0 = permissions can't be added)
+	default: return 0;
+	}
+}
+#endif
 
 fs::file::file(const std::string& path, bs_t<open_mode> mode)
 {

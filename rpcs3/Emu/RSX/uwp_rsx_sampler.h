@@ -16,10 +16,25 @@ namespace rsx
 		uwp_phase_fifo = 1, uwp_phase_fifo_idle, uwp_phase_method, uwp_phase_flip, uwp_phase_local_task,
 		uwp_phase_zcull, uwp_phase_fifo_wait, uwp_phase_ext_pause, uwp_phase_semaphore, uwp_phase_frame_limit,
 		uwp_phase_submit, uwp_phase_query, uwp_phase_fence, uwp_phase_invalidate, uwp_phase_fifo_fetch, uwp_phase_fifo_spin,
+		// inside "local task": a CPU thread's flush request, the texture cache update, the guest write-back
+		uwp_phase_flush_request, uwp_phase_tex_update, uwp_phase_guest_flush,
 		uwp_phase_count
 	};
 
 	extern atomic_t<u32> g_uwp_rsx_where;
+
+	// Per-frame GPU work the texture cache adds (logged with "UWP perf"): new temporary copies of render targets,
+	// copies refreshed at each use (copy_image_dynamic), their pixels, and read-while-drawn (feedback) barriers
+	extern atomic_t<u64> g_uwp_tex_new_copies, g_uwp_tex_dyn_copies, g_uwp_tex_copy_px, g_uwp_fb_barriers;
+
+	// The semaphore an NV406E acquire is waiting on right now (0 = none) and the value it waits for.
+	extern atomic_t<u32> g_uwp_sema_wait_addr, g_uwp_sema_wait_value;
+
+	class thread;
+
+	// For the app's "no new frame" stall report: what the RSX thread is doing (phase, method, exact FIFO
+	// position, CPU time since the last call, any semaphore wait). Called from one thread only.
+	std::string uwp_rsx_stall_text(const thread* rsx);
 
 	// FIFO work counters, written by the RSX thread only (logged per slow frame and per 10 s).
 	struct uwp_fifo_counters

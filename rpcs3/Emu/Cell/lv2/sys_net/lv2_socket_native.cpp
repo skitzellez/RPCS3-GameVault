@@ -174,7 +174,19 @@ s32 lv2_socket_native::bind(const sys_net_sockaddr& addr)
 
 	sys_net.warning("[Native] Trying to bind %s:%d", native_addr.sin_addr, std::bit_cast<be_t<u16>, u16>(native_addr.sin_port));
 
-	if (::bind(native_socket, reinterpret_cast<struct sockaddr*>(&native_addr), native_addr_len) == 0)
+	int bind_res = ::bind(native_socket, reinterpret_cast<struct sockaddr*>(&native_addr), native_addr_len);
+#ifdef RPCS3_UWP
+	// The Xbox keeps some UDP ports for itself (1900, the UPnP/SSDP port). Twisted Metal binds 1900 at its
+	// "Initializing online" screen, gets EADDRINUSE six times and then stops itself on a trap (12-03).
+	// A UDP port that is taken goes to a free one instead, so the game goes on (LAN discovery on it just finds no one).
+	if (bind_res != 0 && type == SYS_NET_SOCK_DGRAM && native_addr.sin_port != 0 && WSAGetLastError() == WSAEADDRINUSE)
+	{
+		sys_net.warning("[Native] UWP: port %d is taken on this console, using a free port", std::bit_cast<be_t<u16>, u16>(native_addr.sin_port));
+		native_addr.sin_port = 0;
+		bind_res = ::bind(native_socket, reinterpret_cast<struct sockaddr*>(&native_addr), native_addr_len);
+	}
+#endif
+	if (bind_res == 0)
 	{
 		// Only UPNP port forward binds to 0.0.0.0
 		if (saddr == 0)

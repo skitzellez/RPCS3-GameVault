@@ -22,6 +22,14 @@ R"(
 	MRT3_DO(col3 = round_to_8bit(col3);)
 #endif
 
+// 32-bit exports to an fp16 surface. Clamp values to F16 to match RSX narrowing behavior.
+#if defined(_ENABLE_FP16_EXPORT_QUANTIZATION)
+	MRT0_DO(col0 = clamp16(col0);)
+	MRT1_DO(col1 = clamp16(col1);)
+	MRT2_DO(col2 = clamp16(col2);)
+	MRT3_DO(col3 = clamp16(col3);)
+#endif
+
 // Alpha Testing. This stage always runs even without a color output.
 #ifdef _ENABLE_ALPHA_TEST
 	// TODO: Verify that alpha test actually runs on quantized output!
@@ -63,6 +71,18 @@ R"(
 	MRT2_DO(col2 = _mrt_color_t(remap_ROP_output(col2, ROP_remap));)
 	MRT3_DO(col3 = _mrt_color_t(remap_ROP_output(col3, ROP_remap));)
 #endif // _ENABLE_ROP_CHANNEL_REMAPPING
+
+#ifdef UWP_LOGIC_INVERT_BIT
+	// Xbox port: D3D12 has no logic ops on UNORM targets. For INVERT the shader writes 1.0 and the
+	// pipeline blends it as src * (1 - dst), which gives 1 - dst = ~dst for 8-bit UNORM channels.
+	if (_test_bit(rop_control, UWP_LOGIC_INVERT_BIT))
+	{
+		MRT0_DO(col0 = _mrt_color_t(vec4(1.));)
+		MRT1_DO(col1 = _mrt_color_t(vec4(1.));)
+		MRT2_DO(col2 = _mrt_color_t(vec4(1.));)
+		MRT3_DO(col3 = _mrt_color_t(vec4(1.));)
+	}
+#endif
 
 	// Commit COLOR aspect
 	MRT0_DO(ocol0 = col0;)

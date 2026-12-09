@@ -6,22 +6,28 @@
 // network game starts). The share is an RPCS3 virtual device: every fs:: call on its paths comes here, so a game
 // folder (PS3_DISC.SFB, PS3_GAME/...) and a .iso (through RPCS3's own ISO reader on top) both work.
 //
-// Reads go through small caches of 1 MB pieces per file, so the game's many small reads don't each cost a network
-// round trip; a dropped connection (a PC that slept, Wi-Fi that blinked) is opened again once by itself.
+// Reads go through a cache of 1 MB pieces shared by every open of a file, so the game's many small reads don't each
+// cost a network round trip, even when it closes and opens the same file again between them; a dropped connection
+// (a PC that slept, Wi-Fi that blinked) is opened again once by itself.
 
 #include "stdafx.h"
 #include "uwp_netgame.h"
 
 #include "Utilities/File.h"
+#include "Emu/Cell/timers.hpp"
 
 #include <winsock2.h>
 #include <windows.h>
 #include <fcntl.h>
 
 #include <algorithm>
+#include <atomic>
+#include <future>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 LOG_CHANNEL(net_log, "NetGame");
@@ -215,12 +221,20 @@ namespace uwp_netgame
 			bool stat_full(const std::string& p, smb2_stat_64& st)
 			{
 				std::lock_guard lock(m_mutex);
-				if (m_ctx && m_api->stat(m_ctx, p.c_str(), &st) >= 0)
+				// the share is read-only while a game runs: a file's size and times are asked for once (a game that opens
+				// the same file again and again paid a network round trip for each open)
+				if (const auto it = m_stats.find(p); it != m_stats.end())
+				{
+					st = it->second;
 					return true;
+				}
+				bool ok = m_ctx && m_api->stat(m_ctx, p.c_str(), &st) >= 0;
 				// a name that isn't there fails too: once more on a fresh connection only when the connection is gone
-				if (!m_ctx && connect_locked() && m_api->stat(m_ctx, p.c_str(), &st) >= 0)
-					return true;
-				return false;
+				if (!ok && !m_ctx && connect_locked())
+					ok = m_api->stat(m_ctx, p.c_str(), &st) >= 0;
+				if (ok && m_stats.size() < 8192)
+					m_stats.emplace(p, st);
+				return ok;
 			}
 
 			bool stat(const std::string& path, fs::stat_t& info) override
@@ -276,6 +290,22 @@ namespace uwp_netgame
 						continue;
 					if (!*fh || *gen != m_generation)
 					{
+						*fh = nullptr;
+						// a handle this file had before it was closed, still open on this connection
+						for (usz i = m_parked.size(); i-- > 0;)
+						{
+							if (m_parked[i].gen == m_generation && m_parked[i].path == p)
+							{
+								*fh = m_parked[i].fh;
+								*gen = m_generation;
+								m_parked.erase(m_parked.begin() + i);
+								m_reopens_saved++;
+								break;
+							}
+						}
+					}
+					if (!*fh || *gen != m_generation)
+					{
 						*fh = m_api->open(m_ctx, p.c_str(), O_RDONLY);
 						*gen = m_generation;
 						if (!*fh)
@@ -285,25 +315,87 @@ namespace uwp_netgame
 						}
 					}
 					usz done = 0;
+					const u64 t0 = get_system_time();
 					while (done < len)
 					{
+						m_preads++;
 						const u32 n = static_cast<u32>(std::min<usz>(len - done, m_max_read));
 						const int got = m_api->pread(m_ctx, *fh, buf + done, n, at + done);
 						if (got <= 0)
 							break;
 						done += static_cast<usz>(got);
 					}
+					m_read_us += get_system_time() - t0;
+					m_read_bytes += done;
 					if (done == len)
 						return true;
 				}
 				return false;
 			}
 
-			void close(smb2fh* fh, u64 gen)
+			// A closed file keeps its handle for a while (the 8 newest), for when the game opens it again
+			void close(const std::string& p, smb2fh* fh, u64 gen)
 			{
 				std::lock_guard lock(m_mutex);
-				if (fh && m_ctx && gen == m_generation)
-					m_api->close(m_ctx, fh);
+				if (!fh || !m_ctx || gen != m_generation)
+					return;
+				m_parked.push_back({p, fh, gen});
+				if (m_parked.size() > 8)
+				{
+					m_api->close(m_ctx, m_parked.front().fh);
+					m_parked.erase(m_parked.begin());
+				}
+			}
+
+			// 1 MB pieces of the share's files, kept across opens (64 MB in all, the least recently used go first).
+			// Earth Defense Force 2025 opens its 67 MB map file again for every ~24 KB it reads (11-30): with a cache
+			// per open, each of those reads fetched a whole new 1 MB, and the mission took minutes to load.
+			using piece = std::shared_ptr<const std::vector<u8>>;
+			static constexpr u64 c_cache_bytes = 64ull << 20;
+
+			// whether a piece is kept, without counting it as a read from the cache
+			bool has_piece(const std::string& p, u64 chunk)
+			{
+				std::lock_guard lock(m_cache_mutex);
+				return m_pieces.contains(piece_key(p, chunk));
+			}
+
+			std::atomic<u64> m_read_ahead{0}; // pieces fetched ahead while the game was busy with the one before
+
+			piece cached_piece(const std::string& p, u64 chunk)
+			{
+				std::lock_guard lock(m_cache_mutex);
+				const auto it = m_pieces.find(piece_key(p, chunk));
+				if (it == m_pieces.end())
+					return {};
+				it->second.used = ++m_cache_clock;
+				m_hits++;
+				return it->second.data;
+			}
+
+			void keep_piece(const std::string& p, u64 chunk, piece data)
+			{
+				std::lock_guard lock(m_cache_mutex);
+				auto& e = m_pieces[piece_key(p, chunk)];
+				if (e.data)
+					m_cached -= e.data->size();
+				m_cached += data->size();
+				e.data = std::move(data);
+				e.used = ++m_cache_clock;
+				while (m_cached > c_cache_bytes && m_pieces.size() > 1)
+				{
+					auto oldest = m_pieces.begin();
+					for (auto it = m_pieces.begin(); it != m_pieces.end(); ++it)
+						if (it->second.used < oldest->second.used)
+							oldest = it;
+					m_cached -= oldest->second.data->size();
+					m_pieces.erase(oldest);
+				}
+				// how the cache does, now and then (pieces = 1 MB reads over the network)
+				if (++m_misses % 256 == 0)
+					net_log.success("NAS cache: %u pieces read (%u of them ahead), %u reads from the cache, %u reopens without a new handle, %u MB kept | network: %.1f MB/s while reading, %u requests of up to %u KB, %.1f ms each",
+						m_misses, m_read_ahead.load(), m_hits, m_reopens_saved, m_cached >> 20, m_read_us ? m_read_bytes / 1.048576 / m_read_us : 0.,
+						m_preads, m_max_read >> 10, m_preads ? m_read_us / 1000. / m_preads : 0.);
 			}
 
 			bool list(const std::string& p, std::vector<fs::dir_entry>& out)
@@ -359,6 +451,7 @@ namespace uwp_netgame
 				}
 				m_max_read = std::max<u32>(64 * 1024, std::min<u32>(m_api->get_max_read_size(m_ctx), 1u << 20));
 				m_generation++; // every file handle of the old connection is gone
+				m_parked.clear();
 				return true;
 			}
 
@@ -372,16 +465,41 @@ namespace uwp_netgame
 				m_ctx = nullptr;
 			}
 
+			static std::string piece_key(const std::string& p, u64 chunk)
+			{
+				return p + '#' + std::to_string(chunk);
+			}
+
+			struct parked
+			{
+				std::string path;
+				smb2fh* fh;
+				u64 gen;
+			};
+			struct cached
+			{
+				piece data;
+				u64 used = 0;
+			};
+
 			const smb2_api* m_api;
 			cred m_cred;
 			std::string m_base; // the game's folder (or the folder of the .iso) on the share, '\' separated
 			smb2_context* m_ctx = nullptr;
 			u32 m_max_read = 64 * 1024;
+			u64 m_preads = 0, m_read_us = 0, m_read_bytes = 0; // network reads: requests, time in them, bytes
 			u64 m_generation = 0;
 			std::mutex m_mutex;
+			std::unordered_map<std::string, smb2_stat_64> m_stats;
+			std::vector<parked> m_parked; // handles of closed files on the current connection
+			u64 m_reopens_saved = 0;
+			std::mutex m_cache_mutex;
+			std::unordered_map<std::string, cached> m_pieces;
+			u64 m_cached = 0, m_cache_clock = 0, m_hits = 0, m_misses = 0;
 		};
 
-		// One file of the share: its own handle and a few 1 MB cache pieces (an .iso gets more)
+		// One open file of the share: its own handle (taken over from an earlier open when there is one); the 1 MB
+		// pieces it reads go into the device's cache, shared with every other open of the same file
 		class nas_file final : public fs::file_base
 		{
 		public:
@@ -390,10 +508,14 @@ namespace uwp_netgame
 			nas_file(std::shared_ptr<nas_device> dev, std::string path, fs::stat_t st)
 				: m_dev(std::move(dev)), m_path(std::move(path)), m_stat(st)
 			{
-				m_slots.resize(st.size > (512ull << 20) ? 32 : 4);
 			}
 
-			~nas_file() override { m_dev->close(m_fh, m_gen); }
+			~nas_file() override
+			{
+				if (m_ahead.valid())
+					m_ahead.wait();
+				m_dev->close(m_path, m_fh, m_gen);
+			}
 
 			fs::stat_t get_stat() override { return m_stat; }
 			bool trunc(u64) override { fs::g_tls_error = fs::error::acces; return false; }
@@ -432,52 +554,67 @@ namespace uwp_netgame
 				{
 					const u64 at = offset + done;
 					const u64 chunk = at / c_chunk;
-					slot* s = fetch(chunk);
+					const nas_device::piece s = fetch(chunk);
 					if (!s)
 						break;
 					const usz in = static_cast<usz>(at - chunk * c_chunk);
-					const usz n = static_cast<usz>(std::min<u64>(count - done, s->data.size() - in));
+					const usz n = static_cast<usz>(std::min<u64>(count - done, s->size() - in));
 					if (!n)
 						break;
-					std::memcpy(out + done, s->data.data() + in, n);
+					std::memcpy(out + done, s->data() + in, n);
 					done += n;
 				}
 				return done;
 			}
 
 		private:
-			struct slot
+			nas_device::piece fetch(u64 chunk)
 			{
-				s64 chunk = -1;
-				u64 used = 0;
-				std::vector<u8> data;
-			};
-
-			slot* fetch(u64 chunk)
-			{
-				slot* pick = nullptr;
-				for (auto& s : m_slots)
+				if (m_last && m_last_chunk == chunk)
+					return m_last;
+				if (m_ahead.valid() && m_ahead_chunk == chunk)
+					m_ahead.wait(); // being fetched ahead: wait for it rather than asking the share twice
+				const bool in_order = chunk == 0 || (m_last && m_last_chunk + 1 == chunk);
+				nas_device::piece got = m_dev->cached_piece(m_path, chunk);
+				if (!got)
 				{
-					if (s.chunk == static_cast<s64>(chunk))
+					const u64 at = chunk * c_chunk;
+					const usz len = static_cast<usz>(std::min<u64>(c_chunk, m_stat.size - at));
+					auto data = std::make_shared<std::vector<u8>>(len);
+					if (!m_dev->read_at(m_path, &m_fh, &m_gen, at, data->data(), len))
 					{
-						s.used = ++m_clock;
-						return &s;
+						net_log.error("%s could not be read at 0x%x", m_path, at);
+						return {};
 					}
-					if (!pick || s.used < pick->used)
-						pick = &s; // the empty one, or the one read longest ago
+					got = std::move(data);
+					m_dev->keep_piece(m_path, chunk, got);
 				}
-				const u64 at = chunk * c_chunk;
-				const usz len = static_cast<usz>(std::min<u64>(c_chunk, m_stat.size - at));
-				pick->chunk = -1;
-				pick->data.resize(len);
-				if (!m_dev->read_at(m_path, &m_fh, &m_gen, at, pick->data.data(), len))
+				m_last = got;
+				m_last_chunk = chunk;
+				// RPCS3 for Game Vault: a file read in order gets its next piece fetched while the game works on this one
+				// (Ar nosurge's install, 12-04: the network sat idle while each piece was written to the USB drive, 6.5 of 11 min reading)
+				const u64 next = chunk + 1;
+				if (in_order && next * c_chunk < m_stat.size)
 				{
-					net_log.error("%s could not be read at 0x%x", m_path, at);
-					return nullptr;
+					if (m_ahead.valid())
+						m_ahead.wait();
+					if (!m_dev->has_piece(m_path, next))
+					{
+						m_ahead_chunk = next;
+						m_ahead = std::async(std::launch::async, [this, next]()
+						{
+							const u64 at = next * c_chunk;
+							const usz len = static_cast<usz>(std::min<u64>(c_chunk, m_stat.size - at));
+							auto data = std::make_shared<std::vector<u8>>(len);
+							if (m_dev->read_at(m_path, &m_fh, &m_gen, at, data->data(), len))
+							{
+								m_dev->m_read_ahead++;
+								m_dev->keep_piece(m_path, next, std::move(data));
+							}
+						});
+					}
 				}
-				pick->chunk = static_cast<s64>(chunk);
-				pick->used = ++m_clock;
-				return pick;
+				return got;
 			}
 
 			std::shared_ptr<nas_device> m_dev;
@@ -487,8 +624,10 @@ namespace uwp_netgame
 			smb2fh* m_fh = nullptr;
 			u64 m_gen = 0;
 			std::mutex m_mutex;
-			std::vector<slot> m_slots;
-			u64 m_clock = 0;
+			nas_device::piece m_last; // the piece read last, without the cache's lock
+			std::future<void> m_ahead; // the next piece, being fetched ahead
+			u64 m_ahead_chunk = ~0ull;
+			u64 m_last_chunk = 0;
 		};
 
 		class nas_dir final : public fs::dir_base

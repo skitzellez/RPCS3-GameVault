@@ -8,6 +8,7 @@
 #include "texture_cache_predictor.h"
 #include "texture_cache_helpers.h"
 #include "texture_cache_blit_helpers.h"
+#include "Emu/RSX/uwp_rsx_sampler.h"
 
 #include <unordered_map>
 
@@ -2391,7 +2392,13 @@ namespace rsx
 						continue;
 
 					if (desc.op == deferred_request_command::copy_image_dynamic)
+					{
+#ifdef RPCS3_UWP
+						rsx::g_uwp_tex_dyn_copies++;
+						rsx::g_uwp_tex_copy_px += u64{desc.width} * desc.height;
+#endif
 						update_image_contents(cmd, It->second.second, desc);
+					}
 
 					if (It->second.first.remap.encoded != desc.remap.encoded)
 					{
@@ -2405,6 +2412,10 @@ namespace rsx
 
 			std::lock_guard lock(m_cache_mutex);
 			image_view_type result = 0;
+#ifdef RPCS3_UWP
+			rsx::g_uwp_tex_new_copies++;
+			rsx::g_uwp_tex_copy_px += u64{desc.width} * desc.height;
+#endif
 
 			switch (desc.op)
 			{

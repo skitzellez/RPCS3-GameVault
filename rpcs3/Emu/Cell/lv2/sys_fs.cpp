@@ -1256,9 +1256,25 @@ lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s3
 		fmt::throw_exception("lv2_file::open_raw(): Invalid or unimplemented flags: %#o", flags);
 	}
 
+#ifdef RPCS3_UWP
+	const auto uwp_t0 = get_system_time();
+#endif
 	std::lock_guard lock(mp->mutex);
 
+#ifdef RPCS3_UWP
+	const auto uwp_t1 = get_system_time();
+#endif
 	fs::file file(local_path, open_mode);
+#ifdef RPCS3_UWP
+	{
+		extern thread_local unsigned long long g_uwp_open_plain_us, g_uwp_open_broker_us;
+		extern unsigned uwp_acl_counts(unsigned which);
+		const auto uwp_t2 = get_system_time();
+		if (uwp_t2 - uwp_t0 >= 50000)
+			sys_fs.success("UWP slow open: %u ms (lock %u, open %u: own call %u, broker %u) %s | folders opened up %u, failed %u, fast after %u", (uwp_t2 - uwp_t0) / 1000, (uwp_t1 - uwp_t0) / 1000,
+				(uwp_t2 - uwp_t1) / 1000, g_uwp_open_plain_us / 1000, g_uwp_open_broker_us / 1000, local_path, uwp_acl_counts(0), uwp_acl_counts(1), uwp_acl_counts(2));
+	}
+#endif
 
 	if (!file && open_mode == fs::read && fs::g_tls_error == fs::error::noent && mp.mp != &g_mp_sys_dev_hdd1)
 	{
@@ -1658,13 +1674,23 @@ error_code sys_fs_write(ppu_thread& ppu, u32 fd, vm::cptr<void> buf, u64 nbytes,
 		file->file.seek(0, fs::seek_end);
 	}
 
+	fs::g_tls_error = fs::error::ok;
 	const u64 written = file->op_write(buf, nbytes);
 	file->writes_total += written;
+	const fs::error write_error = fs::g_tls_error;
 
 	lock.unlock();
 	ppu.check_state();
 
 	*nwrite = written;
+
+	if (written < nbytes && write_error != fs::error::ok)
+	{
+		// UWP (Game Vault): the game hears "no space" instead of the app closing on a failed host write.
+		sys_fs.error("sys_fs_write(): only 0x%llx of 0x%llx bytes written to '%s' (host '%s'): %s", written, nbytes, file->name.data(), file->real_path, write_error);
+		return CELL_ENOSPC;
+	}
+
 	return CELL_OK;
 }
 
@@ -1695,7 +1721,14 @@ error_code sys_fs_close(ppu_thread& ppu, u32 fd)
 			return {CELL_EBADF, fd};
 		}
 
+#ifdef RPCS3_UWP
+		// RPCS3 for Game Vault: no flush at every close of a written file. On the Xbox games drive (USB) each one cost
+		// 20-60 ms, most of a data install's time per small file (Ar nosurge: ~7,000 files). Windows still writes the data;
+		// a game's own fsync (sys_fs_fsync) still flushes.
+		if (false)
+#else
 		if (!(file->mp.read_only && file->mp->flags & lv2_mp_flag::cache) && file->flags & CELL_FS_O_ACCMODE)
+#endif
 		{
 			// Special: Ensure temporary directory for gamedata writes will remain on disk before final gamedata commitment
 			file->file.sync(); // For cellGameContentPermit atomicity

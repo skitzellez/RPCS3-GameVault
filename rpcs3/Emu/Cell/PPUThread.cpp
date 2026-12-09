@@ -5233,6 +5233,18 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 
 		if (!fs::create_path(cache_path))
 		{
+#ifdef RPCS3_UWP
+			// Game Vault: the drive with the cache can go away while a game runs (a USB drive that dropped out: a player's
+			// Gundam Reborn stopped 15 min in, 12-02, when the game loaded one more module). Build that module's cache
+			// in the app's own folder instead of stopping the game.
+			const std::string fallback = fs::get_config_dir() + "cache_fallback/" + cache_path.substr(rpcs3::utils::get_cache_dir(info.path).size());
+			if (fs::create_path(fallback))
+			{
+				ppu_log.error("UWP: could not make the cache folder %s (%s); using %s", cache_path, fs::g_tls_error, fallback);
+				cache_path = fallback;
+			}
+			else
+#endif
 			fmt::throw_exception("Failed to create cache directory: %s (%s)", cache_path, fs::g_tls_error);
 		}
 	}

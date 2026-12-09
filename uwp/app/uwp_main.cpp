@@ -69,6 +69,7 @@
 #include <functional>
 #include <atomic>
 #include <map>
+#include <tuple>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -132,11 +133,14 @@ extern "C" void* uwp_lazy_lookup(const wchar_t* dll, const char* name); // uwp_l
 namespace rsx { extern u32 g_uwp_rsx_idle_sleep_us; extern bool g_uwp_fifo_partial_line, g_uwp_fifo_retry_cap; } // RSXFIFO.cpp
 namespace rsx { extern atomic_t<u64> g_uwp_mem_poll_at_us, g_uwp_mem_poll_max_us; } // RSXThread.cpp
 namespace vk { extern bool g_uwp_async_present_copy; } // VKCommandStream.cpp
+namespace vk { extern bool g_uwp_texture_dma_upload; } // VKTexture.cpp
 extern u64 g_uwp_usleep_spin_us; // lv2.cpp
 extern bool g_uwp_um_wait; // lv2.cpp
 extern u32 g_uwp_spu_llvm_workers; // SPUCommonRecompiler.cpp
+extern u32 g_uwp_spu_boot_seconds; // SPUCommonRecompiler.cpp
 extern std::string g_uwp_config_override_path; // System.cpp
 namespace pad { extern void (*g_uwp_open_pause_menu)(); } // pad_thread.cpp
+extern "C" HANDLE WINAPI CreateFileFromAppW(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 
 namespace
 {
@@ -354,14 +358,22 @@ namespace
 			}
 
 			fs::stat_t have{};
-			if (fs::get_stat(dst + entry.name, have) && !have.is_directory && have.mtime >= entry.mtime)
+			const bool there = fs::get_stat(dst + entry.name, have) && !have.is_directory;
+			if (there && have.mtime >= entry.mtime)
 				continue;
 
 			const std::string part = dst + entry.name + ".rpcs3part";
 			if (!fs::copy_file(src + entry.name, part, true) || !fs::rename(part, dst + entry.name, true))
 			{
-				sys_log.error("UWP: cannot copy %s%s to %s (%s)", src, entry.name, dst, fs::g_tls_error);
 				fs::remove_file(part);
+				// a file the drive already has, that an older install of the app wrote and this one may not replace
+				// (owner console 11-23: home/00000001/localusername): the drive's copy stays, the move goes on
+				if (there)
+				{
+					sys_log.warning("UWP: kept the drive's %s%s (could not replace it: %s)", dst, entry.name, fs::g_tls_error);
+					continue;
+				}
+				sys_log.error("UWP: cannot copy %s%s to %s (%s)", src, entry.name, dst, fs::g_tls_error);
 				return false;
 			}
 
@@ -403,8 +415,28 @@ namespace
 		bool use_home = !home.empty();
 		if (use_home && !fs::is_dir(home.substr(0, 3)))
 		{
-			note = fmt::format("dev_hdd0 is on %s, which is not connected", home);
-			use_home = false;
+			// The USB drive came back with another letter (F: -> E:; owner console 11-23: every game blocked with
+			// "Your games and saves are on F:" while they were on E:). The same folder on another drive is the same
+			// drive: the home follows it.
+			const std::string rest = home.substr(2);   // "/RPCS3/dev_hdd0/"
+			std::string moved;
+			for (char d = 'D'; d <= 'Z' && moved.empty(); d++)
+			{
+				const std::string there = std::string(1, d) + ":" + rest;
+				if (d != 'Q' && fs::is_dir(there))
+					moved = there;
+			}
+			if (!moved.empty())
+			{
+				note = fmt::format("dev_hdd0 was on %s, its drive is now %s", home, moved.substr(0, 2));
+				home = moved;
+				fs::write_file(home_file, fs::rewrite, home);
+			}
+			else
+			{
+				note = fmt::format("dev_hdd0 is on %s, which is not connected", home);
+				use_home = false;
+			}
 		}
 		else if (!use_home)
 		{
@@ -706,7 +738,17 @@ namespace
 			const logs::level lv{msg};
 			const std::string_view channel = msg->name ? msg->name : "";
 			const bool problem = lv <= logs::level::warning && lv != logs::level::success && lv != logs::level::always;
-			const bool keep = problem || text.starts_with("UWP:") || (channel == "SYS" && (text.starts_with("Serial:") ||
+			// The trackers (RPCS3 Spartan Test, PSYCHOsmurf): why a frame was late, sound running short, video memory,
+			// freezes. Notes in RPCS3.log; here too, so they reach the reports (the RSX samples at most 60 a run).
+			static std::atomic<u32> s_rsx_samples{0};
+			// Game Vault: the 10 s frame rate line ("UWP perf: 28.3 fps | RSX busy ...") every 30 s, so the reports show
+			// which games run slow for players (it reached only the telemetry server, which is off in Game Vault).
+			static std::atomic<u32> s_perf_lines{0};
+			const bool tracker = (text.starts_with("UWP perf:") && s_perf_lines++ % 3 == 0) ||
+				text.starts_with("UWP short stalls") || text.starts_with("UWP audio:") ||
+				text.starts_with("UWP VRAM") || text.starts_with("UWP stall:") ||
+				(text.starts_with("UWP RSX sampled") && s_rsx_samples++ < 60);
+			const bool keep = problem || tracker || text.starts_with("UWP:") || (channel == "SYS" && (text.starts_with("Serial:") ||
 				text.starts_with("Title:") || text.starts_with("Category:") || text.starts_with("Version:")));
 			if (!keep || (channel == "PAT" && lv == logs::level::fatal))
 				return;
@@ -1015,6 +1057,30 @@ namespace
 				// levels are pure white without Write Color Buffers (Xbox 2026-11-10, BLUS31040 from a NAS .iso).
 				{"BLUS31040", "Fuse", "Net:\n  Internet enabled: Disconnected\nVideo:\n  Write Color Buffers: true\n"},
 				{"BLJM60244", "Blur", "Core:\n  SPU Block Size: Safe\n  SPU loop detection: true\n  Max SPURS Threads: 4\nVideo:\n  Write Color Buffers: true\n"},
+				// Bleach: Soul Ignition: with 1536 MB its video memory sat at 1152 of the 1228 MB budget and frames
+				// froze for 0.7-1.4 s in present and texture upload; with 1024 on the same console 16.4 -> 1.8 slow
+				// frames a minute, 30 fps held (Spartan). Only this game: the rest need the 1536.
+				{"BCAS20186", "Bleach: Soul Ignition", "Video:\n  Vulkan:\n    VRAM allocation limit (MB): 1024\n"},
+				// Demon's Souls: with SPU blocks Mega (the app's default) a SPURS thread stopped on "Unknown STOP code 0x0"
+				// (3 consoles, 11-25..12-03), and without Write Color Buffers the 3D world is black (only the HUD shows).
+				// Safe + Write Color Buffers (the RPCS3 blog's settings): Xbox 2026-12-03, BLUS30443 from a NAS, tutorial
+				// drawn, 30 fps steady (the game's cap) for 3 min of play, no error.
+				{"BLUS30443", "Demon's Souls", "Core:\n  SPU Block Size: Safe\nVideo:\n  Write Color Buffers: true\n"},
+				{"BLES00932", "Demon's Souls", "Core:\n  SPU Block Size: Safe\nVideo:\n  Write Color Buffers: true\n"},
+				{"BCJS30022", "Demon's Souls", "Core:\n  SPU Block Size: Safe\nVideo:\n  Write Color Buffers: true\n"},
+				{"BCAS20071", "Demon's Souls", "Core:\n  SPU Block Size: Safe\nVideo:\n  Write Color Buffers: true\n"},
+				// Ace Combat Assault Horizon: with Mega SPU blocks a SPURS kernel ran zeroed code ("Unknown STOP code: 0x0")
+				// in the first mission (Xbox 2026-12-04, BLUS30613 from a NAS); with Safe it flew on, 19-20 fps
+				{"BLUS30613", "Ace Combat Assault Horizon", "Core:\n  SPU Block Size: Safe\n"},
+				// Twisted Metal (2012): its own check (a trap at 0x675764) stopped the game at "Initializing online" or at
+				// the map load, about every second start (timing); with the internet on it also waited forever on its dead
+				// online servers. Traps skipped + internet off + no async memory manager (RPCS3 #19344, the game's
+				// loading-screen timing bug): Xbox 2026-12-03, menus, Challenge match, 2 min play, no stop, ~7 fps.
+				// Driver Recovery Timeout 10 s (default 1 s): story event 1 waited over 1 s on an RSX semaphore the SPUs release
+				// (frames of 1 s), RSX gave up 13 times and then read a broken command buffer (RSXFIFO fetch_u32, stop at 9 min).
+				// Players' logs: 39 timeouts in 8 Twisted Metal runs, 3 stopped. Xbox 2026-12-04: same event 5 min, no stop, ~6.6 fps.
+				{"BCUS98106", "Twisted Metal", "Core:\n  Stub PPU Traps: 1\nVideo:\n  Disable Asynchronous Memory Manager: true\n  Driver Recovery Timeout: 10000000\nNet:\n  Internet enabled: Disconnected\n"},
+				{"BCES01084", "Twisted Metal", "Core:\n  Stub PPU Traps: 1\nVideo:\n  Disable Asynchronous Memory Manager: true\n  Driver Recovery Timeout: 10000000\nNet:\n  Internet enabled: Disconnected\n"},
 			};
 
 			for (const auto& game : s_games)
@@ -1250,6 +1316,12 @@ namespace
 				g_uwp_spu_llvm_workers = std::min<u32>(static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10)), 8);
 			}
 			sys_log.always()("UWP: SPU LLVM background compile workers: %s", g_uwp_spu_llvm_workers ? std::to_string(g_uwp_spu_llvm_workers) : std::string("RPCS3 default"));
+			// Seconds the SPU cache may be built for at game start (SPUCommonRecompiler.cpp); 0 = no limit.
+			if (fs::file f{g_local_dir + "spu_boot_seconds"})
+			{
+				g_uwp_spu_boot_seconds = std::min<u32>(static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10)), 3600);
+			}
+			sys_log.always()("UWP: SPU cache build at start: %s", g_uwp_spu_boot_seconds ? fmt::format("up to %u s", g_uwp_spu_boot_seconds) : std::string("no limit"));
 			// Desktop RPCS3 raises the system timer resolution (rpcs3.cpp); without it every short
 			// sleep and timeout of the emulated threads lasts a whole timer tick. Measured below
 			// before and after. An empty LocalState/default_timer file leaves it alone.
@@ -1315,12 +1387,20 @@ namespace
 			// (swapchain_uwp.hpp). An empty LocalState/sync_present_copy file keeps it on RSX.
 			vk::g_uwp_async_present_copy = !fs::is_file(g_local_dir + "sync_present_copy");
 			sys_log.always()("UWP: frame copy to the shell on %s", vk::g_uwp_async_present_copy ? "its own thread" : "the RSX thread");
+			// Large textures upload through the upload ring, not through DMA blocks that only grow (VKTexture.cpp).
+			// An empty LocalState/texture_dma_upload file brings back RPCS3's DMA-block ("zero-copy") uploads.
+			vk::g_uwp_texture_dma_upload = fs::is_file(g_local_dir + "texture_dma_upload");
+			sys_log.always()("UWP: texture uploads through %s", vk::g_uwp_texture_dma_upload ? "DMA blocks (RPCS3)" : "the upload ring");
 			// LLVM precompilation compiles every module in dev_flash (~580) before the XMB starts:
 			// 36+ minutes on the first boot on the Xbox. Without it only the modules that load get
 			// compiled (the rest when first used). An empty LocalState/precompile file turns it on.
 			g_cfg.core.llvm_precompilation.set(fs::is_file(g_local_dir + "precompile"));
-			// Measured on the Xbox XMB: Mega SPU blocks are safe and marginally faster.
-			g_cfg.core.spu_block_size.set(spu_block_size_type::mega);
+			// SPU block size: Safe, RPCS3's own default (it was Mega, measured only on the XMB). With Mega, Demon's Souls,
+			// Ace Combat Assault Horizon and Journey stopped on "Unknown STOP code 0x0", and 10 per-game Safe entries had
+			// piled up. 12-05 A/B on the Series X, warm caches: Twisted Metal 7.7 vs 7.6 fps, Dragon's Crown and Earth
+			// Defense Force 2025 59.9 both, no stops (PSYCHOsmurf / Spartan Test's finding). A game shown to need Mega
+			// can get it back with a built-in entry "Core:\n  SPU Block Size: Mega\n".
+			g_cfg.core.spu_block_size.set(spu_block_size_type::safe);
 			// The shader interpreter costs ~1.5 GB of the 5 GB and ~20 s of XMB load on the Xbox,
 			// with no fps gain; Relaxed ZCULL Sync breaks RSX pipelines on Dozen.
 			g_cfg.video.shadermode.set(shader_mode::async_recompiler);
@@ -1329,6 +1409,10 @@ namespace
 			// the texture and surface caches only start evicting long after the app is out of memory
 			// (Watch Dogs). Cap it; LocalState/vram_limit holds another size in MB (256-65536).
 			{
+				// 1536 for every game. 0.1.35.1630 used 1024 for all of them (Spartan, for Bleach Soul Ignition's
+				// freezes), and many games then stopped with "Unreachable ... mem_allocator_vma::alloc()": their
+				// surfaces and textures need 700-900 MB, over the 819 MB budget that 1024 leaves (players, 11-24).
+				// Bleach keeps 1024 through its built-in game settings (get_database_config).
 				u32 vram_mb = 1536;
 				if (fs::file f{g_local_dir + "vram_limit"})
 				{
@@ -1752,6 +1836,55 @@ namespace
 			serial = g_frame_serial;
 		}
 
+		// Spartan: short stalls (the J-Stars stutter: 60-300 ms frames with RSX idle, nothing logged). Once per stall,
+		// 80 ms in, each PPU thread's function (running or waiting) and the running SPU count are tallied; the tally
+		// goes to the log every 10 s, so the game function the frame waits on shows up without logging every stall.
+		static u64 s_frame_at = 0;
+		static bool s_sampled = false;
+		static std::map<std::string, u32> s_tally;
+		static u32 s_stalls = 0;
+		static u64 s_tally_at = 0;
+		// Host CPU time per PPU/SPU thread id at the last new frame, and the sums over the sampled stalls.
+		static std::unordered_map<u32, u64> s_cpu_at_frame;
+		static u64 s_cpu_main_us = 0, s_cpu_ppu_us = 0, s_cpu_spu_us = 0, s_cpu_span_us = 0;
+		const u64 now_us = get_system_time();
+		if (!s_tally_at)
+			s_tally_at = now_us;
+		if (now_us - s_tally_at >= 10'000'000)
+		{
+			if (s_stalls)
+			{
+				// Every entry, the ones that answer "what holds the frame" first: the main thread, threads running
+				// at the sample and the running SPU count; then the rest by count. (A cap of 14 cut exactly these.)
+				std::vector<std::tuple<int, u32, std::string>> top;
+				for (const auto& [k, n] : s_tally)
+				{
+					const bool key = k.find("main_thread") != umax || k.find("(RUN)") != umax || k.find("(SLOT)") != umax || k.find("(Q)") != umax || k.starts_with("SPUs running");
+					top.emplace_back(key ? 0 : 1, n, k);
+				}
+				std::sort(top.begin(), top.end(), [](const auto& a, const auto& b)
+				{
+					if (std::get<0>(a) != std::get<0>(b))
+						return std::get<0>(a) < std::get<0>(b);
+					if (std::get<1>(a) != std::get<1>(b))
+						return std::get<1>(a) > std::get<1>(b);
+					return std::get<2>(a) < std::get<2>(b);
+				});
+				std::string text;
+				for (usz i = 0; i < top.size(); i++)
+					fmt::append(text, "%s %s x%u", i ? ";" : "", std::get<2>(top[i]), std::get<1>(top[i]));
+				sys_log.notice("UWP short stalls: %u in 10 s (sampled 80 ms in):%s", s_stalls, text);
+				// Per stall, from the last frame to the sample: CPU time the game's threads got. Main thread near the
+				// span = it computes; near 0 while not blocked = no core for it; all threads near 8x span = Xbox full.
+				const f64 n = s_stalls;
+				sys_log.notice("UWP short stalls CPU: per stall %.0f ms since the last frame: main thread %.0f ms, all PPU threads %.0f ms, all SPU threads %.0f ms (%.1f host threads busy)",
+					s_cpu_span_us / n / 1000., s_cpu_main_us / n / 1000., s_cpu_ppu_us / n / 1000., s_cpu_spu_us / n / 1000.,
+					s_cpu_span_us ? static_cast<f64>(s_cpu_ppu_us + s_cpu_spu_us) / s_cpu_span_us : 0.);
+			}
+			s_tally.clear(), s_stalls = 0, s_tally_at = now_us;
+			s_cpu_main_us = s_cpu_ppu_us = s_cpu_spu_us = s_cpu_span_us = 0;
+		}
+
 		if (serial != last_serial || !last_change)
 		{
 			if (reports)
@@ -1759,11 +1892,61 @@ namespace
 			last_serial = serial;
 			last_change = ticks;
 			reports = 0;
+			s_frame_at = now_us, s_sampled = false;
+			s_cpu_at_frame.clear();
+			idm::select<named_thread<ppu_thread>>([&](u32 id, named_thread<ppu_thread>& ppu) { s_cpu_at_frame[id] = thread_ctrl::get_cpu_time_us(ppu); });
+			idm::select<named_thread<spu_thread>>([&](u32 id, named_thread<spu_thread>& spu) { s_cpu_at_frame[id] = thread_ctrl::get_cpu_time_us(spu); });
 			return;
 		}
 
+		if (!s_sampled && s_frame_at && now_us - s_frame_at >= 80'000)
+		{
+			s_sampled = true;
+			s_stalls++;
+			u32 spu_running = 0;
+			// The guest scheduler lets only g_cfg.core.ppu_threads (2) PPU threads run at once; the other ready ones
+			// wait for a slot (LV2 suspended). Tag: SLOT = holds one, Q = ready but waiting for one, w = blocked.
+			// CPU = host CPU time each thread got since the last frame: tells "computing" from "waiting" from
+			// "runnable but the Xbox gave it no core".
+			// The slot pointers are taken under the scheduler lock and then only compared (never dereferenced), so
+			// the idm walk below does not nest inside lv2_obj::g_mutex.
+			const ppu_thread* slot0 = nullptr;
+			const ppu_thread* slot1 = nullptr;
+			{
+				reader_lock lock(lv2_obj::g_mutex);
+				slot0 = lv2_obj::get_running_ppu(0);
+				slot1 = lv2_obj::get_running_ppu(1);
+			}
+			idm::select<named_thread<ppu_thread>>([&](u32 id, named_thread<ppu_thread>& ppu)
+			{
+				const char* func = ppu.current_function ? ppu.current_function : ppu.last_function;
+				const auto st = +ppu.state;
+				const ppu_thread* self = &ppu;
+				const char* tag = self == slot0 || self == slot1 ? "SLOT" : ppu.ack_suspend && (st & cpu_flag::suspend) ? "Q" : st & cpu_flag::wait ? "w" : "RUN";
+				const std::string name = ppu.get_name();
+				s_tally[fmt::format("%s:%s(%s)", name, func ? func : "-", tag)]++;
+				const u64 c = thread_ctrl::get_cpu_time_us(ppu);
+				const auto it = s_cpu_at_frame.find(id);
+				const u64 d = it != s_cpu_at_frame.end() && c >= it->second ? c - it->second : 0;
+				s_cpu_ppu_us += d;
+				if (name.ends_with("main_thread"))
+					s_cpu_main_us += d;
+			});
+			idm::select<named_thread<spu_thread>>([&](u32 id, named_thread<spu_thread>& spu)
+			{
+				spu_running += !(spu.state & cpu_flag::wait);
+				const u64 c = thread_ctrl::get_cpu_time_us(spu);
+				const auto it = s_cpu_at_frame.find(id);
+				s_cpu_spu_us += it != s_cpu_at_frame.end() && c >= it->second ? c - it->second : 0;
+			});
+			s_cpu_span_us += now_us - s_frame_at;
+			s_tally[fmt::format("SPUs running %u", spu_running)]++;
+		}
+
 		const u32 idle = ticks - last_change;
-		if (idle < 100 || idle % 100 != 0 || reports >= 20)
+		// Every second for 20 s, then every 30 s for 10 more minutes (All-Stars stayed frozen for 5 minutes and the
+		// reports had stopped at 20 s)
+		if (idle < 100 || idle % 100 != 0 || (reports >= 20 && (idle % 3000 != 0 || reports >= 40)))
 			return;
 
 		reports++;
@@ -1782,6 +1965,7 @@ namespace
 		{
 			fmt::append(out, "\n  RSX: get=0x%x put=0x%x last semaphore 0x%x (cmd at 0x%x)", +render->ctrl->get, +render->ctrl->put,
 				render->last_sema_addr, render->last_sema_cmd);
+			fmt::append(out, "\n  RSX: %s", rsx::uwp_rsx_stall_text(render));
 		}
 		sys_log.always()("%s", out);
 	}
@@ -2308,6 +2492,16 @@ namespace
 	// rules as show_loading_screen() of the software-drawn menu). UI thread, every tick.
 	void fill_overlay_state(uwp_xaml::overlay_state& ov)
 	{
+		if (uwp_frontend::deleting_game_data())
+		{
+			ov.loading = true;
+			ov.loading_over_game = false;
+			ov.loading_title = "Deleting game data";
+			ov.loading_detail = "The game starts again when it is done, and installs its data again.";
+			ov.loading_done = 0;
+			ov.loading_total = 0;
+			return;
+		}
 		if (g_hdd_moving)
 		{
 			ov.loading = true;
@@ -2473,4 +2667,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	source->Release();
 	app->Release();
 	return 0;
+}
+
+void uwp_run_main_queue_if_main_thread()
+{
+	if (g_main_thread_id && GetCurrentThreadId() == g_main_thread_id)
+		run_main_thread_queue();
 }

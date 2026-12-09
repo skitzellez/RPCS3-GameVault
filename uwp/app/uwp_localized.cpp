@@ -28,6 +28,12 @@ namespace
 
 std::string uwp_localized_string(localized_string_id id, const char* args)
 {
+	// Game Vault: the player can't reach RPCS3's Advanced tab; the app turns the mode on for this game itself
+	if (id == localized_string_id::SAVESTATE_FAILED_DUE_TO_MISSING_SPU_SETTING)
+	{
+		return "Save state failed in this game. It will work after you restart the game.";
+	}
+
 	const localized_entry entry = find_entry(id);
 	std::string result(entry.text);
 

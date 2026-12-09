@@ -223,6 +223,11 @@ namespace uwp_frontend
 	void stop_game();
 	// Pause menu: stops the game and boots it again.
 	void restart_game();
+	// Pause menu: a disc game's data on the HDD (dev_hdd0/game/<title ID>): after an install that was cut off
+	// the game says "Game data is corrupt" on every start. Delete stops the game, removes the folder, boots again.
+	bool has_game_data();
+	void delete_game_data();
+	bool deleting_game_data(); // the folder is being removed (the shell shows a busy screen)
 
 	// The rest of RPCS3's home menu, for the pause menu (UI thread). The lists open as screens (get_screen()).
 	bool has_trophies(); // the running game has a trophy set

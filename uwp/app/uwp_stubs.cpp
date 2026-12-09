@@ -5,11 +5,20 @@
 #include <functional>
 #include <thread>
 
-// Desktop RPCS3 pumps Qt events while waiting; the UWP shell has no Qt event loop.
+// Desktop RPCS3 pumps Qt events while waiting; the UWP shell has no Qt event loop, but the emulator thread
+// (the "main thread") has a task queue: it is run while waiting there. Without it a wait on the main thread for
+// a task queued to that same thread never ended: the pause menu's Restart game and Delete game data stopped the game
+// (Emulator::Restart -> GracefulShutdown waits for "stopped", which the final stop task sets) and the screen froze
+// for good (RPCS3 for Game Vault, Ar nosurge, 2026-12-04).
+void uwp_run_main_queue_if_main_thread(); // uwp_main.cpp
+
 void qt_events_aware_op(int repeat_duration_ms, std::function<bool()> wrapped_op)
 {
 	while (!wrapped_op())
 	{
+		uwp_run_main_queue_if_main_thread();
+		if (wrapped_op())
+			break;
 		std::this_thread::sleep_for(std::chrono::milliseconds(repeat_duration_ms ? repeat_duration_ms : 1));
 	}
 }

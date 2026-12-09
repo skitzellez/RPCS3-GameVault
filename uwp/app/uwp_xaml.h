@@ -19,6 +19,8 @@ namespace uwp_xaml
 {
 	// Game Vault: open a link (Windows.System.Launcher), e.g. back to Game Vault when a game it started ends.
 	void open_link(const std::string& url);
+	// the UI timer: opens a link open_link queued (Launcher works on the window's thread only)
+	void open_pending_link();
 
 	// What the shell wants shown over the menu; polled on every UI tick (UI thread).
 	struct overlay_state

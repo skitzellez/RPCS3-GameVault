@@ -219,6 +219,11 @@ public:
 	std::string hdd1;
 	std::function<void(u32)> init_mem_containers;
 	std::function<void()> after_kill_callback;
+#ifdef RPCS3_UWP
+	// RPCS3 for Game Vault: run once by Restart() after the game has fully stopped and before it boots again
+	// (the pause menu's Delete Game Data removes the game's HDD folder there, when no file of it is open)
+	std::function<void()> uwp_before_restart_boot;
+#endif
 
 	u32 m_boot_source_type = 0; // CELL_GAME_GAMETYPE_SYS
 

@@ -107,7 +107,7 @@ namespace vk
 
 			if (surface->is_depth_surface())
 			{
-				gcm_format = (surface->get_surface_depth_format() != rsx::surface_depth_format::z16) ? CELL_GCM_TEXTURE_DEPTH16 : CELL_GCM_TEXTURE_DEPTH24_D8;
+				gcm_format = (surface->get_surface_depth_format() == rsx::surface_depth_format::z16) ? CELL_GCM_TEXTURE_DEPTH16 : CELL_GCM_TEXTURE_DEPTH24_D8;
 				swap_bytes = true;
 			}
 			else
@@ -543,5 +543,10 @@ namespace vk
 		u64 get_temporary_memory_in_use() const;
 
 		bool is_overallocated() const;
+
+#ifdef RPCS3_UWP
+		// What holds the texture pool besides the cached textures: temporary copies in use and the reusable image pool
+		std::string uwp_temp_usage_summary();
+#endif
 	};
 }

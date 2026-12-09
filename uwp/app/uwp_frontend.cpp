@@ -20,6 +20,11 @@
 #include "uwp_textinput.h"
 
 #include "Emu/System.h"
+#include "Emu/Cell/timers.hpp"
+
+// Utilities/File.cpp (RPCS3 for Game Vault): how the games drive file calls went, for Delete game data
+unsigned uwp_acl_counts(unsigned which);
+std::string uwp_fs_step_text();
 #include "Emu/emu_callbacks.h"
 #include "Emu/system_config.h"
 #include "Emu/system_utils.hpp"
@@ -32,6 +37,8 @@
 #include "Emu/IdManager.h"
 #include "Emu/savestate_utils.hpp"
 #include "Emu/Cell/Modules/sceNpTrophy.h"
+
+namespace audio { void configure_audio(bool force_reset); } // Emu/Cell/Modules/cellAudio.cpp
 #include "Crypto/unpkg.h"
 #include "Utilities/Thread.h"
 #include "Utilities/File.h"
@@ -717,6 +724,14 @@ namespace uwp_frontend
 			std::string title, title_id = "?", version;
 			std::shared_ptr<icon_image> icon;
 			iso_archive archive(path);
+			// Game Vault: only PS3 discs. A PS2 / PS1 / PSP .iso on the same drive was listed by its file name and stopped
+			// with "Invalid file or folder" (players' logs 11-20..12-04: Madden NFL 2001, Ultimate Spider-Man, Harry Potter).
+			// An encrypted PS3 image without its key still opens here (only its files are scrambled), so it stays listed.
+			if (!archive.is_valid() || (!archive.exists("PS3_DISC.SFB") && !archive.exists("PS3_GAME")))
+			{
+				ui_log.notice("UWP: not a PS3 disc image, left out of the games list: %s", path);
+				return false;
+			}
 			if (archive.is_valid())
 			{
 				const psf::registry sfo = archive.open_psf("PS3_GAME/PARAM.SFO");
@@ -1090,6 +1105,14 @@ namespace uwp_frontend
 				save_settings();
 				return;
 			}
+			// Spartan: audio buffering, buffer length and time stretching apply to the running game, as in desktop
+			// RPCS3's settings dialog (cellAudio restarts its backend only when one of them changed). Before, they
+			// waited for the next boot (J-Stars: a longer buffer set mid-match did nothing).
+			if (node == &g_cfg.audio.enable_buffering || node == &g_cfg.audio.desired_buffer_duration ||
+				node == &g_cfg.audio.enable_time_stretching || node == &g_cfg.audio.time_stretching_threshold)
+			{
+				g_host.run_on_main([]() { audio::configure_audio(false); });
+			}
 			g_host.run_on_main([names = node_path(node), value = node->to_string()]()
 			{
 				persist_in_game_setting(names, value);
@@ -1178,7 +1201,8 @@ namespace uwp_frontend
 		}
 
 		// ---- Package (.pkg) install ----
-		void start_package_install(const std::string& path, const std::string& title)
+		// boot_after (a .pkg started from Game Vault): the game it installs starts right after, instead of a message
+		void start_package_install(const std::string& path, const std::string& title, bool boot_after = false)
 		{
 			if (!g_host.no_storage.empty())
 			{
@@ -1195,9 +1219,10 @@ namespace uwp_frontend
 			g_job_title = "Installing " + title;
 			set_status(g_job_title + "...", col_warn);
 
-			std::thread([path, title, prog = g_job.get()]()
+			std::thread([path, title, boot_after, prog = g_job.get()]()
 			{
 				std::string error;
+				std::deque<std::string> booted;   // what the package installed that can be started
 				std::deque<package_reader> readers;
 				readers.emplace_back(path);
 
@@ -1231,6 +1256,7 @@ namespace uwp_frontend
 						std::this_thread::sleep_for(std::chrono::milliseconds(50));
 					}
 					worker();
+					booted = bootables;
 
 					if (result.error == package_install_result::error_type::app_version)
 						error = fmt::format("This update is for version %s of the game, but version %s is installed. Install the game or the earlier updates first.",
@@ -1252,6 +1278,18 @@ namespace uwp_frontend
 				}
 
 				g_installing = false;
+				if (error.empty() && boot_after && !booted.empty())
+				{
+					ui_log.success("UI: installed package %s (%u licenses), starting %s", path, licenses, booted.front());
+					rescan();
+					const std::string target = booted.front();
+					g_host.run_on_main([target]()
+					{
+						if (Emu.IsStopped(true) && !boot(target))
+							g_in_game = false;
+					});
+					return;
+				}
 				if (error.empty())
 				{
 					ui_log.success("UI: installed package %s", path);
@@ -1863,7 +1901,7 @@ namespace uwp_frontend
 		std::vector<setting_item> make_settings()
 		{
 			return {
-				{"Resolution scale", &g_cfg.video.resolution_scale_percent, {"50", "75", "100", "150", "200", "300"}, "Internal rendering resolution in percent of 720p."},
+				{"Resolution scale", &g_cfg.video.resolution_scale_percent, {"25", "50", "75", "100", "150", "200", "300"}, "Internal rendering resolution in percent of 720p."},
 				{"Frame limit", &g_cfg.video.frame_limit, {}, "Auto follows the game's refresh rate."},
 				{"VSync", &g_cfg.video.vsync, {}, {}},
 				// No interpreter modes: on Dozen their preload builds ~6700 pipelines of ~2 s each before the game
@@ -2780,6 +2818,33 @@ namespace uwp_frontend
 		}
 		else
 			fs::write_file(last_game_file(), fs::rewrite, path); // (a network path isn't a game to reopen by itself)
+		// Game Vault 0.16.1.1323+: a PS3 package (.pkg, a PSN game) on a USB drive. Installed once (with the .rap
+		// licenses beside it), then started from the PS3 hard drive; the next time it starts straight away.
+		if (path.size() > 4 && fmt::to_upper(path.substr(path.size() - 4)) == ".PKG")
+		{
+			std::string tid;
+			if (fs::file f{path}; f && f.size() > 0x60)
+			{
+				char head[0x60]{};
+				f.read(head, sizeof(head));
+				const std::string content(head + 0x30, strnlen(head + 0x30, 0x30));   // UP0001-NPUB30001_00-...
+				if (std::memcmp(head, "\x7fPKG", 4) == 0 && content.size() >= 16)
+					tid = content.substr(7, 9);
+			}
+			const std::string hdd0 = g_host.no_storage.empty() ? rpcs3::utils::get_hdd0_dir() : std::string();
+			const std::string installed = hdd0 + "game/" + tid;
+			ui_log.notice("Game Vault: package '%s', title %s, installed: %s", path, tid, !tid.empty() && fs::is_file(installed + "/USRDIR/EBOOT.BIN"));
+			if (!tid.empty() && !hdd0.empty() && fs::is_file(installed + "/USRDIR/EBOOT.BIN"))
+			{
+				path = installed;   // installed before: start it
+			}
+			else
+			{
+				const std::string title = path.substr(path.find_last_of('/') + 1);
+				g_host.run_on_main([path, title]() { start_package_install(path, title, true); });
+				return;
+			}
+		}
 		set_status("Starting the game...", col_dim);
 		g_host.run_on_main([path]()
 		{
@@ -3015,6 +3080,22 @@ namespace uwp_frontend
 			return false;
 		}
 
+		// The drive was there when the app started, but it can be unplugged (or go to sleep) later. Emu.Init
+		// then stops with "Cannot use 'E:/RPCS3/dev_hdd1/' for Virtual File System because it does not exist",
+		// which reached the player as a crash. Check the PS3 drives again before every boot.
+		for (const std::string dir : {g_cfg_vfs.get(g_cfg_vfs.dev_hdd0), g_cfg_vfs.get(g_cfg_vfs.dev_hdd1)})
+		{
+			if (dir.empty() || fs::is_dir(dir) || fs::create_path(dir))
+				continue;
+
+			ui_log.error("UWP: not booting '%s': %s is not reachable (%s)", path, dir, fs::g_tls_error);
+			set_status("Connect the USB drive to play", col_err);
+			post_modal("USB drive not found",
+				fmt::format("The app can't reach %s. Your games and saves are on that drive.\n\n"
+					"Connect the drive again and restart the app.", dir.substr(0, 2)));
+			return false;
+		}
+
 		// In App mode the Xbox gives the app 1 GB instead of 5 GB, and every game dies at boot (out of video
 		// memory). A reinstall sets it back to App mode: LittleBigPlanet on 0.1.35.0 died 4 times in a row
 		// at 1.25 GB "of 1.000 GB" before the player switched it.
@@ -3058,7 +3139,26 @@ namespace uwp_frontend
 		{
 			ui_log.error("UWP: boot failed: %s", result);
 			set_status(fmt::format("Couldn't start it: %s", result), col_err);
-			post_modal("Couldn't start the game", fmt::format("RPCS3 reported: %s\n\nDetails are in RPCS3.log (LocalState/rpcs3).", result));
+			if (result == game_boot_result::disc_key_missing)
+			{
+				// Game Vault: an encrypted disc image (Redump .iso) needs its key next to it; say which files, by name.
+				const usz cut = path.find_last_of("/\\");
+				std::string stem = cut == umax ? path : path.substr(cut + 1);
+				if (const usz dot = stem.find_last_of('.'); dot != umax && dot > 0)
+					stem.resize(dot);
+				post_modal("Couldn't start the game", fmt::format("This PS3 disc image is encrypted, and its key file is missing.\n\n"
+					"Put %s.dkey or %s.ird next to it, or use a decrypted copy.", stem, stem));
+				return false;
+			}
+			// Game Vault: what to do, for the stops players hit most (players' logs 11-20..12-04)
+			std::string hint;
+			if (result == game_boot_result::invalid_file_or_folder)
+				hint = "Its files could not be read. They may still be encrypted or damaged, or it may not be a PS3 game. Use a decrypted PS3 copy.\n\n";
+			else if (result == game_boot_result::decryption_error)
+				hint = "A PlayStation Network game needs its license file (.rap). Put it next to the .pkg and install the game again, or copy it into RPCS3\\dev_hdd0\\home\\00000001\\exdata on the games drive.\n\n";
+			else if (result == game_boot_result::install_failed)
+				hint = "The package could not be installed. It may be incomplete or damaged: download it again.\n\n";
+			post_modal("Couldn't start the game", fmt::format("RPCS3 reported: %s\n\n%sDetails are in RPCS3.log (LocalState/rpcs3).", result, hint));
 			return false;
 		}
 
@@ -3066,8 +3166,12 @@ namespace uwp_frontend
 		return true;
 	}
 
+	// a pause menu restart (Restart game, Delete game data) is under way: its stop is not the game ending
+	static atomic_t<bool> s_restarting{false};
+
 	void on_emulation_started()
 	{
+		s_restarting = false;
 		g_in_game = true;
 	}
 
@@ -3084,8 +3188,8 @@ namespace uwp_frontend
 		// next boot save all of g_cfg to config.yml, so they would become every game's settings: read the file again.
 		g_host.run_on_main([]()
 		{
-			if (!Emu.IsStopped(true))
-				return; // a restart booted the game again
+			if (!Emu.IsStopped(true) || s_restarting)
+				return; // a restart booted the game again (or is about to)
 			// a game Game Vault started: back to Game Vault (the app stays in the background for the next one)
 			if (!g_back_link.empty())
 			{
@@ -3282,7 +3386,7 @@ namespace uwp_frontend
 
 			// Changing these in a running game rebuilds every render target (sync_scaling_config), and on the Xbox the next
 			// frame's D3D12 command list then fails to close (E_INVALIDARG, "Out of host memory"). They apply at the next boot.
-			add("Video", "Resolution scale", &g_cfg.video.resolution_scale_percent, {"50", "75", "100", "125", "150", "200", "250", "300"}, "Internal rendering resolution in percent of 720p. Applies when the game restarts (Restart game).", "%");
+			add("Video", "Resolution scale", &g_cfg.video.resolution_scale_percent, {"25", "50", "75", "100", "125", "150", "200", "250", "300"}, "Internal rendering resolution in percent of 720p. Applies when the game restarts (Restart game).", "%");
 			out.back().on_restart = true;
 			add("Video", "Resolution scale threshold", &g_cfg.video.min_scalable_dimension, {"1", "16", "32", "64", "128", "256", "512"}, "Smaller render targets are not scaled. Applies when the game restarts (Restart game).", " px");
 			out.back().on_restart = true;
@@ -4104,6 +4208,38 @@ namespace uwp_frontend
 			list->Release();
 		}
 
+		// Game Vault 12-08 (bizzle6791 10-28: one combo back to Game Vault in every emulator): Menu + LB + RB without View,
+		// held 2 s, stops the game; its end goes back to Game Vault (on_emulation_stopped). Test: LocalState/rpcs3/gv_leave.txt
+		{
+			static std::chrono::steady_clock::time_point quick_since{};
+			static bool quick_fired = false;
+			static u32 quick_poll = 0;
+			const u32 quick = gp_menu | gp_lb | gp_rb;
+			bool test = false;
+			if (++quick_poll % 30 == 0 && fs::is_file(fs::get_config_dir() + "gv_leave.txt"))
+			{
+				fs::remove_file(fs::get_config_dir() + "gv_leave.txt");
+				test = true;
+			}
+			const auto now_q = std::chrono::steady_clock::now();
+			if ((raw & quick) == quick && !(raw & gp_view))
+			{
+				if (quick_since == std::chrono::steady_clock::time_point{})
+					quick_since = now_q;
+			}
+			else
+			{
+				quick_since = {};
+				quick_fired = false;
+			}
+			if (test || (!quick_fired && quick_since != std::chrono::steady_clock::time_point{} && now_q - quick_since > std::chrono::milliseconds(2000)))
+			{
+				quick_fired = true;
+				ui_log.notice("UI: Menu + LB + RB held%s, back to Game Vault", test ? " (gv_leave.txt)" : "");
+				g_host.run_on_main([]() { Emu.GracefulShutdown(false, true); });
+				return false;
+			}
+		}
 		if ((raw & (gp_view | gp_menu)) != (gp_view | gp_menu))
 		{
 			since = {};
@@ -4202,7 +4338,12 @@ namespace uwp_frontend
 	{
 		g_host.run_on_main([]()
 		{
-			g_paused_by_menu = false;
+			// Game Vault: run the game again before saving, as RPCS3's home menu does when it closes. A save
+			// state waits up to ~2 s for every SPU to reach a point it can be saved at; a paused SPU never gets
+			// there, so the save failed ("failed to lock SPU threads", players 11-23..11-30) and the game then
+			// stayed paused for good, because this menu's pause flag was already cleared (looked frozen).
+			if (g_paused_by_menu.exchange(false))
+				Emu.Resume();
 			const bool suspend = g_cfg.savestate.suspend_emu.get();
 			ui_log.notice("UI: save state from the pause menu (%s)", suspend ? "and quit" : "and go on");
 			// As RPCS3's home menu does it: save, then boot the state again and go on playing.
@@ -4232,6 +4373,77 @@ namespace uwp_frontend
 		g_user_asked_for_screenshot = true;
 	}
 
+	// The running disc game's folder in dev_hdd0/game (its installed data and updates), or "" when there is
+	// none or the game itself was booted from it (a PSN game: deleting would remove the game)
+	static std::string game_data_dir()
+	{
+		const std::string id = Emu.GetTitleID();
+		if (id.size() != 9)
+			return {};
+		const std::string dir = rpcs3::utils::get_hdd0_dir() + "game/" + id;
+		const auto norm = [](std::string s)
+		{
+			for (char& c : s)
+				c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			return s;
+		};
+		const std::string ndir = norm(dir) + "/";
+		if (norm(Emu.GetBoot()).starts_with(ndir) || norm(Emu.GetLastBoot()).starts_with(ndir))
+			return {};
+		return fs::is_dir(dir) ? dir : std::string{};
+	}
+
+	static atomic_t<bool> s_deleting_game_data{false};
+
+	bool deleting_game_data()
+	{
+		return s_deleting_game_data;
+	}
+
+	bool has_game_data()
+	{
+		return g_in_game && !game_data_dir().empty();
+	}
+
+	void delete_game_data()
+	{
+		g_host.run_on_main([]()
+		{
+			const std::string dir = game_data_dir();
+			if (dir.empty())
+				return;
+			g_paused_by_menu = false;
+			ui_log.success("UI: deleting the game data in %s from the pause menu, then booting the game again", dir);
+			Emu.uwp_before_restart_boot = [dir]()
+			{
+				s_deleting_game_data = true;
+				const u64 t0 = get_system_time();
+				// every 5 s while it runs: what the file code is doing (steps in Utilities/File.cpp uwp_step)
+				std::thread([t0]()
+				{
+					while (s_deleting_game_data)
+					{
+						std::this_thread::sleep_for(std::chrono::seconds(5));
+						if (!s_deleting_game_data)
+							break;
+						ui_log.success("UI: deleting for %.0f s: step %s | own %u, after opening up %u, broker %u, folders opened up %u, failed %u, SIDs %u", (get_system_time() - t0) / 1e6,
+							uwp_fs_step_text(), uwp_acl_counts(3), uwp_acl_counts(4), uwp_acl_counts(5), uwp_acl_counts(0), uwp_acl_counts(1), uwp_acl_counts(7));
+					}
+				}).detach();
+				const bool removed = fs::remove_all(dir, true);
+				s_deleting_game_data = false;
+				ui_log.success("UI: deleting took %.1f s: files by own call %u, after the folder was opened up %u, by the broker %u (last refusal %u); folders opened up %u, failed %u; app SIDs %u", (get_system_time() - t0) / 1e6, uwp_acl_counts(3), uwp_acl_counts(4), uwp_acl_counts(5), uwp_acl_counts(6), uwp_acl_counts(0), uwp_acl_counts(1), uwp_acl_counts(7));
+				if (removed)
+					ui_log.success("UI: game data deleted (%s)", dir);
+				else
+					ui_log.error("UI: could not delete all of %s: %s", dir, fs::g_tls_error);
+			};
+			s_restarting = true;
+			Emu.SetContinuousMode(true);
+			Emu.Restart(true);
+		});
+	}
+
 	void restart_game()
 	{
 		g_host.run_on_main([]()
@@ -4239,6 +4451,7 @@ namespace uwp_frontend
 			g_paused_by_menu = false;
 			ui_log.notice("UI: restarting the game from the pause menu");
 			// As RPCS3's home menu does it: keep the game screen up across the stop and the new boot.
+			s_restarting = true;
 			Emu.SetContinuousMode(true);
 			Emu.Restart(true);
 		});

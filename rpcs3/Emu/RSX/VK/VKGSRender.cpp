@@ -350,6 +350,11 @@ namespace vk
 				for (uint index = 0; index < num_draw_buffers; ++index)
 					properties.state.enable_blend(index, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD);
 				break;
+			case rsx::logic_op::logic_invert:
+				// The fragment shader writes 1.0 (UWP_LOGIC_INVERT_BIT), so src * (1 - dst) = 1 - dst = ~dst
+				for (uint index = 0; index < num_draw_buffers; ++index)
+					properties.state.enable_blend(index, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD);
+				break;
 			default:
 				if (static atomic_t<bool> s_logged = false; !s_logged.exchange(true))
 					rsx_log.todo("UWP: logic op 0x%x drawn without it (D3D12 has logic ops for UINT targets only)", static_cast<u32>(blend.logic_operation));
@@ -513,9 +518,7 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 		return;
 	}
 
-	bool gpu_found = false;
-	std::string adapter_name = g_cfg.video.vk.adapter;
-
+	const std::string adapter_name = g_cfg.video.vk.adapter;
 	display_handle_t display = m_frame->handle();
 
 #ifdef HAVE_X11
@@ -528,20 +531,19 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	}, display);
 #endif
 
-	for (auto &gpu : gpus)
+	auto selected_gpu = adapter_name.empty()
+		? gpus.end()
+		: std::ranges::find(gpus, adapter_name, FN(x.get_name()));
+
+	if (selected_gpu == gpus.end())
 	{
-		if (gpu.get_name() == adapter_name)
-		{
-			m_swapchain.reset(m_instance.create_swapchain(display, gpu));
-			gpu_found = true;
-			break;
-		}
+		selected_gpu = gpus.begin();
+		g_cfg.video.vk.adapter.set(selected_gpu->get_name());
+		rsx_log.warning("Configured GPU '%s' not found. Falling back to '%s'", adapter_name, selected_gpu->get_name());
 	}
 
-	if (!gpu_found || adapter_name.empty())
-	{
-		m_swapchain.reset(m_instance.create_swapchain(display, gpus[0]));
-	}
+	ensure(selected_gpu != gpus.end());
+	m_swapchain.reset(m_instance.create_swapchain(display, *selected_gpu));
 
 	if (!m_swapchain)
 	{
@@ -1002,9 +1004,34 @@ std::string VKGSRender::configured_logical_id() const
 
 	// An empty adapter selects the default GPU, which is the one in use
 	const std::string adapter = g_cfg.video.vk.adapter.to_string();
-	return adapter.empty()
-		? logical_id()
-		: "Vulkan | " + adapter;
+	if (adapter.empty())
+	{
+		// Default config. Return running config.
+		return logical_id();
+	}
+
+	const std::string configured_id = "Vulkan | " + adapter;
+	if (!m_device) [[ unlikely ]]
+	{
+		return configured_id;
+	}
+
+	const auto current_gpu = m_device->gpu().get_name();
+	if (adapter == current_gpu) [[ likely ]]
+	{
+		return configured_id;
+	}
+
+	// Adapter name does not match what we are currently running. Check if the selected GPU name is actually legit
+	if (!m_instance.is_gpu(adapter))
+	{
+		// Invalid config. Return running config
+		g_cfg.video.vk.adapter.set(current_gpu);
+		return logical_id();
+	}
+
+	// Real configuration change happened.
+	return configured_id;
 }
 
 bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_writing)
@@ -1255,6 +1282,90 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 
 	return any_cache_relieved;
 }
+
+#ifdef RPCS3_UWP
+// The Xbox build caps video memory far below what Dozen reports (1.5 GB by default, it comes out of
+// the app's 5 GB). A game that uploads textures quickly can go from a third of that to all of it in
+// under a second (Blitz: The League II). The allocation that fails then usually comes from inside
+// the texture cache, where evict_unused cannot take the cache lock, and the game ends. So when the
+// cap is close and the texture cache is over its quota, run the same eviction here, on a frame
+// boundary, where nothing holds the lock.
+void VKGSRender::uwp_trim_texture_cache()
+{
+	const auto resources = res();
+	if (!resources || vk::is_uninterruptible())
+	{
+		return;
+	}
+
+	static u64 s_next_check = 0;
+	const u64 now = get_system_time();
+	if (now < s_next_check)
+	{
+		return;
+	}
+
+	// Every memory type counts: on the Xbox textures go to type 2, and type 0 alone (device_local) never got
+	// near the trigger: none of the 0.1.35.24 logs shows it running. The trigger is VMA's budget (819 MB under the 1024 MB cap): Bleach Soul
+	// Ignition lost the device past it at 868 MB, RB2 and J-Stars run below it at up to 737 MB.
+	const auto mem_info = m_device->get_memory_mapping();
+	const u64 used = vk::vmm_get_total_application_memory_usage();
+	const u64 budget = vk::get_current_mem_allocator()->get_budget_bytes();
+	const u64 limit = budget && budget < mem_info.device_local_total_bytes ? budget : (mem_info.device_local_total_bytes / 100) * 85;
+	if (!limit || used < limit)
+	{
+		return;
+	}
+
+	if (!resources->texture_cache.is_overallocated())
+	{
+		// Something else fills the memory; look again in a second
+		s_next_check = now + 1'000'000;
+		return;
+	}
+
+	// Hard sync first, as on_vram_exhausted does, so nothing in flight still uses the textures
+	flush_command_queue(true, true);
+	g_fxo->get<vk::driver_manager_thread>().drain();
+
+	// Keep the textures that are bound right now
+	std::set<u32> exclusion_list;
+	auto scan_array = [&](const auto& texture_array)
+	{
+		for (auto i = 0ull; i < texture_array.size(); ++i)
+		{
+			const auto& tex = texture_array[i];
+			const auto addr = rsx::get_address(m_ctx, tex.offset(), tex.location());
+			exclusion_list.insert(addr);
+		}
+	};
+
+	scan_array(REGS(m_ctx)->fragment_textures);
+	scan_array(REGS(m_ctx)->vertex_textures);
+
+	bool relieved = false;
+	{
+		// Hold the secondary lock guard to prevent threads from trying to touch access violation handler stuff
+		std::lock_guard lock(m_secondary_cb_guard);
+		relieved = resources->texture_cache.evict_unused(exclusion_list);
+	}
+
+	relieved |= resources->texture_cache.handle_memory_pressure(rsx::problem_severity::severe);
+
+	if (relieved)
+	{
+		m_samplers_dirty.store(true);
+	}
+
+	const auto [pending, scopes] = vk::get_resource_manager()->uwp_pending_disposables();
+	rsx_log.warning("UWP: video memory at %lluM, over the %lluM limit, trimmed the texture cache on the frame boundary (%s) | pools MB: %s | texture cache %llu MB, %s | %u disposed not yet freed (%u scopes)",
+		used >> 20, limit >> 20, relieved ? "textures evicted" : "nothing to evict", vk::vmm_get_usage_summary(),
+		resources->texture_cache.get_texture_memory_in_use() >> 20, resources->texture_cache.uwp_temp_usage_summary(), pending, scopes);
+
+	// Evicting costs a hard sync and re-uploads. Don't repeat it every frame if it doesn't help.
+	s_next_check = now + (relieved ? 1'000'000 : 10'000'000);
+}
+#endif
 
 void VKGSRender::on_descriptor_pool_fragmentation(bool is_fatal)
 {
@@ -1902,6 +2013,9 @@ bool VKGSRender::on_local_task(rsx::FIFO::state state)
 	{
 		if (m_flush_queue_mutex.try_lock())
 		{
+#ifdef RPCS3_UWP
+			rsx::uwp_rsx_scope uwp_scope(rsx::uwp_phase_flush_request);
+#endif
 			// TODO: Determine if a hard sync is necessary
 			// Pipeline barriers later may do a better job synchronizing than wholly stalling the pipeline
 			flush_command_queue();
@@ -1919,6 +2033,9 @@ bool VKGSRender::on_local_task(rsx::FIFO::state state)
 			//Only call when there are no waiters
 			if (const auto resources = res())
 			{
+#ifdef RPCS3_UWP
+				rsx::uwp_rsx_scope uwp_scope(rsx::uwp_phase_tex_update);
+#endif
 				resources->texture_cache.do_update();
 			}
 			m_ctx->graphics_state.clear(rsx::pipeline_state::framebuffer_reads_dirty);
@@ -2212,7 +2329,7 @@ void VKGSRender::load_program_env()
 			auto buf = m_fragment_constants_ring_info.map(m_fragment_constants_dynamic_offset, fragment_constants_size);
 
 			m_prog_buffer->fill_fragment_constants_buffer({ reinterpret_cast<float*>(buf), fragment_constants_size },
-				*ensure(m_fragment_prog), m_ctx->program.fragment_program, true);
+				*ensure(m_fragment_prog), m_ctx->program.fragment_program, false);
 
 			m_fragment_constants_ring_info.unmap();
 

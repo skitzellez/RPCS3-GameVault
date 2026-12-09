@@ -2,6 +2,7 @@
 #include "VKFramebuffer.h"
 #include "VKRenderTargets.h"
 #include "VKResourceManager.h"
+#include "Emu/RSX/uwp_rsx_sampler.h"
 #include "Emu/RSX/rsx_methods.h"
 #include "Emu/RSX/RSXThread.h"
 
@@ -863,6 +864,9 @@ namespace vk
 
 	void render_target::texture_barrier(vk::command_buffer& cmd)
 	{
+#ifdef RPCS3_UWP
+		rsx::g_uwp_fb_barriers++;
+#endif
 		const auto is_framebuffer_read_only = is_depth_surface() && !REGS(ctx)->depth_write_enabled();
 		const auto supports_fbo_loops = cmd.get_command_pool().get_owner().get_framebuffer_loops_support();
 		const auto optimal_layout = supports_fbo_loops ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT

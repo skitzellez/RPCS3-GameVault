@@ -6,6 +6,8 @@
 #include "Emu/system_config.h"
 
 #include "util/sysinfo.hpp"
+#include "Utilities/StrUtil.h"
+#include <cstdio>
 
 #include "Emu/Cell/timers.hpp"
 
@@ -153,6 +155,11 @@ namespace vk
 		{
 			for (auto&& job : m_work_queue.pop_all())
 			{
+				if (thread_ctrl::state() == thread_state::aborting)
+				{
+					break;
+				}
+
 				if (!job.is_graphics_job)
 				{
 					auto compiled = int_compile_compute_pipe(job.compute_data, job.inputs, job.flags);
@@ -467,8 +474,29 @@ namespace vk
 			VkPipelineCacheCreateInfo drv_cache_info{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
 #ifdef RPCS3_UWP
 			std::vector<u8> initial;
-			if (fs::file f{g_uwp_pipeline_cache_path}; !g_uwp_pipeline_cache_path.empty() && f)
-				initial = f.to_vector<u8>();
+			// A cache file that can't be read (a player's PES 2009, 12-03: "Incorrect function" from the drive) used to
+			// stop the game before its first frame: it is skipped and the game starts with an empty cache.
+			// Plain C stdio here: RPCS3's fs::file stops the program on a read error, and this file has no exceptions.
+			if (!g_uwp_pipeline_cache_path.empty())
+			{
+				if (std::FILE* cf = _wfopen(utf8_to_wchar(g_uwp_pipeline_cache_path).c_str(), L"rb"))
+				{
+					if (std::fseek(cf, 0, SEEK_END) == 0)
+					{
+						const long len = std::ftell(cf);
+						if (len > 0 && std::fseek(cf, 0, SEEK_SET) == 0)
+						{
+							initial.resize(static_cast<usz>(len));
+							if (std::fread(initial.data(), 1, initial.size(), cf) != initial.size())
+							{
+								rsx_log.error("UWP: could not read the saved pipeline cache %s, starting empty", g_uwp_pipeline_cache_path);
+								initial.clear();
+							}
+						}
+					}
+					std::fclose(cf);
+				}
+			}
 			drv_cache_info.initialDataSize = initial.size();
 			drv_cache_info.pInitialData = initial.data();
 
@@ -487,7 +515,10 @@ namespace vk
 				g_uwp_pipelines_saved = g_uwp_pipelines_created.load();
 				uwp_saver_set_phase(uwp_saver_waiting);
 
-				// Save 10 s after the last new pipeline, or every minute while they keep coming
+				// Spartan: every save rewrites the whole file (28-39 MB for J-Stars Victory VS+), usually on the
+				// USB stick the game's ISO is read from; there one save took 4 s to 13 min. So save at most every
+				// 5 minutes, after 10 s without a new pipeline, or every 10 minutes while they keep coming
+				// (emelin: 10 s / every minute). The save at stop below is unchanged.
 				g_uwp_cache_saver = std::make_unique<named_thread<std::function<void()>>>("VK Pipeline Cache Saver", []()
 				{
 					u64 saved = g_uwp_pipelines_created, seen = saved, last_save = get_system_time();
@@ -511,7 +542,8 @@ namespace vk
 						const bool quiet = now_count == seen;
 						seen = now_count;
 
-						if (now_count != saved && (quiet || get_system_time() - last_save >= 60'000'000))
+						const u64 since_save = get_system_time() - last_save;
+						if (now_count != saved && ((quiet && since_save >= 300'000'000) || since_save >= 600'000'000))
 						{
 							uwp_save_pipeline_cache();
 							uwp_saver_set_phase(uwp_saver_waiting);
@@ -560,6 +592,15 @@ namespace vk
 
 	void destroy_pipe_compiler()
 	{
+		if (g_pipe_compilers)
+		{
+			// Abort all workers first, otherwise each worker is only aborted when it is joined, while the others keep compiling.
+			for (auto& thread : *g_pipe_compilers)
+			{
+				thread = thread_state::aborting;
+			}
+		}
+
 		g_pipe_compilers.reset();
 
 #ifdef RPCS3_UWP

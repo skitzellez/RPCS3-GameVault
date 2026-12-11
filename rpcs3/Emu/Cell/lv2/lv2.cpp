@@ -2175,6 +2175,15 @@ atomic_t<u64> g_uwp_usleep_timer_us{0};
 
 // Sleep about `us` microseconds on this thread's high-resolution timer; false if there is none (uwp_main.cpp)
 bool uwp_hires_sleep(u64 us);
+// Game Vault 12-11 night: the Xbox timer ticks every 1 ms (its finest), so a timer sleep ends up to ~1 ms late.
+// g_uwp_hires_slack_us is that measured lateness: the timer sleeps all but the slack, the rest is spun.
+// 30 when the timer is truly precise; 0 = timer not used.
+u64 g_uwp_hires_slack_us = 0;
+// Test switch (LocalState/usleep_host_under): guest usleeps shorter than this many us wait on the OS
+// (cheap, ends ~1-2 ms late) instead of spinning. They are mostly polling loops. 0 = off.
+u64 g_uwp_usleep_host_under = 0;
+// Guest usleep lengths for the perf line: <=100, <=500, <=1000, <=2000, more (us)
+atomic_t<u64> g_uwp_usleep_hist[5]{};
 #endif
 
 bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep)
@@ -2207,6 +2216,15 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 
 	// Clamp
 	usec = std::min<u64>(usec, max_timeout);
+
+#ifdef RPCS3_UWP
+	bool uwp_host_wait = false;
+	if (is_usleep)
+	{
+		g_uwp_usleep_hist[usec <= 100 ? 0 : usec <= 500 ? 1 : usec <= 1000 ? 2 : usec <= 2000 ? 3 : 4]++;
+		uwp_host_wait = usec < g_uwp_usleep_host_under;
+	}
+#endif
 
 	u64 passed = 0;
 
@@ -2255,7 +2273,11 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 #endif
 		// TODO: Tune for other non windows operating sytems
 
+#ifdef RPCS3_UWP
+		if (uwp_host_wait || g_cfg.core.sleep_timers_accuracy < (is_usleep ? sleep_timers_accuracy_level::_usleep : sleep_timers_accuracy_level::_all_timers))
+#else
 		if (g_cfg.core.sleep_timers_accuracy < (is_usleep ? sleep_timers_accuracy_level::_usleep : sleep_timers_accuracy_level::_all_timers))
+#endif
 		{
 			wait_for(remaining);
 		}
@@ -2264,9 +2286,9 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 #ifdef RPCS3_UWP
 			// Sleep on the precise timer in pieces of at most 1 ms (the loop re-checks the thread's state
 			// between them, so pause/stop still answer quickly); the last ~30 us is left to the loop below.
-			if (g_uwp_hires_sleep && remaining > 40)
+			if (g_uwp_hires_sleep && g_uwp_hires_slack_us && remaining > g_uwp_hires_slack_us + 10)
 			{
-				const u64 piece = std::min<u64>(remaining - 30, 1000);
+				const u64 piece = std::min<u64>(remaining - g_uwp_hires_slack_us, 2000);
 				const u64 t0 = get_system_time();
 
 				if (uwp_hires_sleep(piece))

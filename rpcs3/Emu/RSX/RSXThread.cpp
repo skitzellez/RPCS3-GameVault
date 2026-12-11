@@ -63,6 +63,7 @@ rsx::frame_capture_data frame_capture;
 extern CellGcmOffsetTable offsetTable;
 #ifdef RPCS3_UWP
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
+extern atomic_t<u64> g_uwp_usleep_hist[5]; // lv2.cpp
 extern atomic_t<u64> g_uwp_user_cmd_timeouts; // sys_rsx.cpp
 #endif
 extern thread_local std::string(*g_tls_log_prefix)();
@@ -2641,8 +2642,13 @@ namespace rsx
 					const u64 sp = g_uwp_usleep_spun_us.load(), tm = g_uwp_usleep_timer_us.load();
 					static u64 s_uct = 0;
 					const u64 uct = g_uwp_user_cmd_timeouts.load();
-					rsx_log.notice("UWP usleep: spun %.0f%% of a core, slept on precise timer %.0f%% | user command waits cut short: %u",
-						busy(sp - s_spun), busy(tm - s_timer), uct - s_uct);
+					static u64 s_hist[5]{};
+					u64 h[5];
+					for (int i = 0; i < 5; i++) { h[i] = g_uwp_usleep_hist[i].load(); }
+					rsx_log.notice("UWP usleep: spun %.0f%% of a core, slept on precise timer %.0f%% | user command waits cut short: %u | usleeps/s <=100us %u, <=500 %u, <=1000 %u, <=2000 %u, more %u",
+						busy(sp - s_spun), busy(tm - s_timer), uct - s_uct,
+						(h[0] - s_hist[0]) / 10, (h[1] - s_hist[1]) / 10, (h[2] - s_hist[2]) / 10, (h[3] - s_hist[3]) / 10, (h[4] - s_hist[4]) / 10);
+					for (int i = 0; i < 5; i++) { s_hist[i] = h[i]; }
 					s_uct = uct;
 					s_spun = sp, s_timer = tm;
 				}

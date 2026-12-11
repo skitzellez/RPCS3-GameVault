@@ -140,6 +140,7 @@ extern bool g_uwp_hires_sleep; // lv2.cpp
 extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
 namespace vk { extern bool g_uwp_gfx_msaa_allowed; } // vkutils/device.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
+extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under; // lv2.cpp
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -1402,17 +1403,30 @@ namespace
 				g_uwp_user_cmd_wait_ms = std::clamp<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 1, 1000);
 			}
 			sys_log.always()("UWP: RSX wait before a user command: up to %u ms", g_uwp_user_cmd_wait_ms);
-			// Precise timer for guest usleep (lv2.cpp): 20 sleeps of 500 us; used only if they average under 800 us.
+			// Timer for guest usleep (lv2.cpp): 30 sleeps of 500 us. The worst lateness (+100 us) becomes the slack the
+			// timer leaves to spinning; used if under 1.5 ms. On the Xbox (1 ms ticks) a 1.5 ms usleep then sleeps ~0.4 ms
+			// and spins the rest, instead of spinning all of it. LocalState/no_hires_timer: spin as before.
 			{
-				const u64 t0 = get_system_time();
 				bool ok = true;
-				for (int i = 0; i < 20 && ok; i++)
+				u64 worst = 0, total = 0;
+				for (int i = 0; i < 30 && ok; i++)
+				{
+					const u64 t0 = get_system_time();
 					ok = uwp_hires_sleep(500);
-				const f64 avg = (get_system_time() - t0) / 20.;
-				g_uwp_hires_sleep = ok && avg < 800. && !fs::is_file(g_local_dir + "no_hires_timer");
-				sys_log.always()("UWP: precise timer: %s; 500 us took %.0f us -> guest usleep %s", ok ? "yes" : "no", ok ? avg : 0.,
-					g_uwp_hires_sleep ? "sleeps on it" : "spins as before");
+					const u64 late = get_system_time() - t0 > 500 ? get_system_time() - t0 - 500 : 0;
+					worst = std::max(worst, late);
+					total += late;
+				}
+				g_uwp_hires_sleep = ok && worst < 1400 && !fs::is_file(g_local_dir + "no_hires_timer");
+				g_uwp_hires_slack_us = g_uwp_hires_sleep ? std::max<u64>(worst + 100, 30) : 0;
+				sys_log.always()("UWP: precise timer: %s; 500 us sleeps late by %.0f us average, %u worst -> guest usleep %s", ok ? "yes" : "no",
+					total / 30., worst, g_uwp_hires_sleep ? fmt::format("sleeps on it, spins the last %u us", g_uwp_hires_slack_us) : std::string("spins as before"));
 			}
+			if (fs::file f{g_local_dir + "usleep_host_under"})
+			{
+				g_uwp_usleep_host_under = std::min<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 100000);
+			}
+			sys_log.always()("UWP: guest usleeps under %u us wait on the OS", g_uwp_usleep_host_under);
 			// Off by default: on .51 CreatePipelineLibrary removed the D3D12 device on the Xbox.
 			g_uwp_pso_library = fs::is_file(g_local_dir + "pso_library") && !fs::is_file(g_local_dir + "no_pso_library");
 			sys_log.always()("UWP: D3D12 PSO library: %s", g_uwp_pso_library ? "on" : "off");

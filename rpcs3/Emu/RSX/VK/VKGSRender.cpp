@@ -1076,12 +1076,21 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 				const u64 now = get_system_time();
 				u64 bytes = 0;
 				u32 ctx = 0;
-				for (const auto* sec : r.sections_to_flush) { bytes += sec->get_section_size(); ctx |= static_cast<u32>(sec->get_context()); }
+				for (auto* sec : r.sections_to_flush) { bytes += sec->get_section_size(); ctx |= static_cast<u32>(sec->get_context()); }
 				rsx::g_uwp_flushes++;
 				rsx::g_uwp_flush_bytes += bytes;
 				rsx::g_uwp_flush_us += now - t0;
 				rsx::g_uwp_flush_wait_us += served ? served - t0 : 0;
 				static atomic_t<u32> s_logged = 0;
+				if (s_logged < 12)
+				{
+					for (auto* sec : r.sections_to_flush)
+					{
+						rsx_log.warning("UWP copy-back section: 0x%x-0x%x, predictor tracked %d, confidence %u",
+							sec->get_section_range().start, sec->get_section_range().end, sec->tracked_by_predictor(),
+							sec->tracked_by_predictor() ? sec->get_predictor_entry().get_confidence() : 0u);
+					}
+				}
 				if (s_logged++ < 12)
 					rsx_log.warning("UWP copy-back: %s 0x%x, %u sections, %u KB, kind 0x%x (2 blit src, 4 blit dst, 8 render target, 16 dma), %u us (RSX answered after %u us)",
 						wr ? "write" : "read", addr, ::size32(r.sections_to_flush), static_cast<u32>(bytes / 1024), ctx, static_cast<u32>(now - t0), static_cast<u32>(served ? served - t0 : 0));
@@ -2799,6 +2808,14 @@ bool VKGSRender::on_framebuffer_bound(const rsx::framebuffer_layout& layout)
 		// the predictor expects the read, so the later fault only waits for a copy already done. LocalState/no_rt_readahead.
 		else if (m_ctx->fb.surface_info[i].pitch && vk::g_uwp_rt_readahead)
 		{
+			static std::vector<u32> s_rt_seen;
+			if (const auto rr = m_ctx->fb.surface_info[i].get_memory_range(); s_rt_seen.size() < 40 && rr.length() > 0x100000 &&
+				std::find(s_rt_seen.begin(), s_rt_seen.end(), rr.start) == s_rt_seen.end())
+			{
+				s_rt_seen.push_back(rr.start);
+				rsx_log.warning("UWP read-ahead check: color %u at 0x%x-0x%x (%ux%u pitch %u)", i, rr.start, rr.end,
+					m_ctx->fb.surface_info[i].width, m_ctx->fb.surface_info[i].height, m_ctx->fb.surface_info[i].pitch);
+			}
 			if (res()->texture_cache.flush_if_cache_miss_likely(*m_current_command_buffer, m_ctx->fb.surface_info[i].get_memory_range()))
 				rsx::g_uwp_rt_readaheads++;
 		}

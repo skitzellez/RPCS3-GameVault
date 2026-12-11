@@ -138,6 +138,7 @@ extern u64 g_uwp_usleep_spin_us; // lv2.cpp
 extern bool g_uwp_um_wait; // lv2.cpp
 extern bool g_uwp_hires_sleep; // lv2.cpp
 extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
+namespace vk { extern bool g_uwp_gfx_msaa_allowed; } // vkutils/device.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -1393,6 +1394,8 @@ namespace
 				g_uwp_usleep_spin_us = std::clamp<u64>(v, 1, 5000);
 			}
 			sys_log.always()("UWP: usleep spin: last %u us", g_uwp_usleep_spin_us);
+			// Color MSAA through draw passes on Dozen (VKResolveHelper.h); an empty LocalState/no_gfx_msaa turns MSAA off as before
+			vk::g_uwp_gfx_msaa_allowed = !fs::is_file(g_local_dir + "no_gfx_msaa");
 			// RSX wait before a user command event (sys_rsx.cpp): ms, default 20; 1000 = RPCS3's
 			if (fs::file f{g_local_dir + "user_cmd_wait_ms"})
 			{

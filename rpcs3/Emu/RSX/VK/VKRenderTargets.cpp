@@ -328,6 +328,10 @@ namespace vk
 
 			VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 			usage |= (this->info.usage & (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
+#ifdef RPCS3_UWP
+			if (vk::g_uwp_gfx_msaa && !is_depth_surface())
+				usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; // target of the draw-pass resolve
+#endif
 
 			resolve_surface.reset(new vk::drawable_surface_t(
 				*g_render_device,
@@ -359,7 +363,17 @@ namespace vk
 		// NOTE: This surface can only be in the ATTACHMENT_OPTIMAL layout
 		// The resolve surface can be in any type of access, but we have to assume it is likely in read-only mode like shader read-only
 
-		if (!is_depth_surface()) [[likely]]
+#ifdef RPCS3_UWP
+		const bool gfx = vk::g_uwp_gfx_msaa && !is_depth_surface();
+#else
+		constexpr bool gfx = false;
+#endif
+		if (gfx)
+		{
+			this->push_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+			resolve_surface->change_layout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+		}
+		else if (!is_depth_surface()) [[likely]]
 		{
 			// This is the source; finish writing before reading
 			vk::insert_image_memory_barrier(
@@ -392,7 +406,12 @@ namespace vk
 
 		vk::resolve_image(cmd, resolve_surface.get(), this);
 
-		if (!is_depth_surface()) [[likely]]
+		if (gfx)
+		{
+			this->pop_layout(cmd);
+			resolve_surface->change_layout(cmd, VK_IMAGE_LAYOUT_GENERAL);
+		}
+		else if (!is_depth_surface()) [[likely]]
 		{
 			vk::insert_image_memory_barrier(
 				cmd, this->value,
@@ -430,7 +449,17 @@ namespace vk
 		ensure(!(msaa_flags & rsx::surface_state_flags::require_resolve));
 		VkImageSubresourceRange range = { aspect(), 0, 1, 0, 1 };
 
-		if (!is_depth_surface()) [[likely]]
+#ifdef RPCS3_UWP
+		const bool gfx = vk::g_uwp_gfx_msaa && !is_depth_surface();
+#else
+		constexpr bool gfx = false;
+#endif
+		if (gfx)
+		{
+			this->push_layout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+			resolve_surface->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		}
+		else if (!is_depth_surface()) [[likely]]
 		{
 			ensure(current_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
@@ -465,7 +494,12 @@ namespace vk
 
 		vk::unresolve_image(cmd, this, resolve_surface.get());
 
-		if (!is_depth_surface()) [[likely]]
+		if (gfx)
+		{
+			this->pop_layout(cmd);
+			resolve_surface->change_layout(cmd, VK_IMAGE_LAYOUT_GENERAL);
+		}
+		else if (!is_depth_surface()) [[likely]]
 		{
 			vk::insert_image_memory_barrier(
 				cmd, this->value,

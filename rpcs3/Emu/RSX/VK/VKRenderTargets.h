@@ -11,6 +11,10 @@
 #include "vkutils/image.h"
 #include "vkutils/scratch.h"
 
+#ifdef RPCS3_UWP
+namespace vk { extern bool g_uwp_gfx_msaa; }
+#endif
+
 namespace vk
 {
 	namespace surface_cache_utils
@@ -257,6 +261,9 @@ namespace vk
 				usage_flags |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 			}
 			else
+#ifdef RPCS3_UWP
+			if (!vk::g_uwp_gfx_msaa) // draw-pass resolves (VKResolveHelper.h) need no storage; Dozen can't make it
+#endif
 			{
 				usage_flags |= VK_IMAGE_USAGE_STORAGE_BIT;
 			}

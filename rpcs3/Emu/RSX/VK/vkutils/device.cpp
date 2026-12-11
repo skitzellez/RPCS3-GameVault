@@ -12,6 +12,10 @@ extern "C" void uwp_d3d12_watch_install(); // uwp/app/uwp_d3d12_watch.cpp
 #include <vulkan/vulkan_beta.h>
 #endif
 
+#ifdef RPCS3_UWP
+namespace vk { extern bool g_uwp_gfx_msaa; bool g_uwp_gfx_msaa_allowed = true; }
+#endif
+
 namespace vk
 {
 	// Global shared render device
@@ -674,6 +678,21 @@ namespace vk
 			enabled_features.fullDrawIndexUint32 = VK_FALSE;
 		}
 
+#ifdef RPCS3_UWP
+		// Game Vault: without multisampled storage images (Dozen), color MSAA resolves run as draws (VKResolveHelper.h)
+		// when per-sample shading exists; RPCS3 otherwise turns MSAA off for every game.
+		vk::g_uwp_gfx_msaa = false;
+		if (!pgpu->features.shaderStorageImageMultisample && pgpu->features.sampleRateShading && vk::g_uwp_gfx_msaa_allowed &&
+			g_cfg.video.antialiasing_level != msaa_level::none)
+		{
+			rsx_log.always()("UWP: MSAA on: color resolves through draw passes (no multisampled storage images on this driver)");
+			vk::g_uwp_gfx_msaa = true;
+			enabled_features.shaderStorageImageMultisample = VK_FALSE;
+			enabled_features.shaderStorageImageWriteWithoutFormat = pgpu->features.shaderStorageImageWriteWithoutFormat;
+			enabled_features.alphaToOne = pgpu->features.alphaToOne;
+		}
+		else
+#endif
 		if (!pgpu->features.shaderStorageImageMultisample || !pgpu->features.shaderStorageImageWriteWithoutFormat)
 		{
 			// Disable MSAA if any of these two features are unsupported

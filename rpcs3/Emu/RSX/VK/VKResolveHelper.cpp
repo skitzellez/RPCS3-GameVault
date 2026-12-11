@@ -43,6 +43,11 @@ namespace vk
 	std::unique_ptr<vk::stencilonly_unresolve> g_stencil_unresolver;
 	std::unique_ptr<vk::depthstencil_resolve_EXT> g_depthstencil_resolver;
 	std::unique_ptr<vk::depthstencil_unresolve_EXT> g_depthstencil_unresolver;
+#ifdef RPCS3_UWP
+	bool g_uwp_gfx_msaa = false;
+	std::unique_ptr<vk::color_resolve_gfx> g_color_resolver_gfx;
+	std::unique_ptr<vk::color_unresolve_gfx> g_color_unresolver_gfx;
+#endif
 
 	template <typename T, typename ...Args>
 	void initialize_pass(std::unique_ptr<T>& ptr, vk::render_device& dev, Args&&... extras)
@@ -56,6 +61,17 @@ namespace vk
 
 	void resolve_image(vk::command_buffer& cmd, vk::viewable_image* dst, vk::viewable_image* src)
 	{
+#ifdef RPCS3_UWP
+		if (g_uwp_gfx_msaa && src->aspect() == VK_IMAGE_ASPECT_COLOR_BIT)
+		{
+			auto& dev = cmd.get_command_pool().get_owner();
+			std::vector<vk::image*> surface = { dst };
+			auto renderpass = vk::get_renderpass(dev, vk::get_renderpass_key(surface));
+			initialize_pass(g_color_resolver_gfx, dev);
+			g_color_resolver_gfx->run(cmd, src, dst, renderpass);
+			return;
+		}
+#endif
 		if (src->aspect() == VK_IMAGE_ASPECT_COLOR_BIT)
 		{
 			auto &job = g_resolve_helpers[src->format()];
@@ -125,6 +141,17 @@ namespace vk
 
 	void unresolve_image(vk::command_buffer& cmd, vk::viewable_image* dst, vk::viewable_image* src)
 	{
+#ifdef RPCS3_UWP
+		if (g_uwp_gfx_msaa && src->aspect() == VK_IMAGE_ASPECT_COLOR_BIT)
+		{
+			auto& dev = cmd.get_command_pool().get_owner();
+			std::vector<vk::image*> surface = { dst };
+			auto renderpass = vk::get_renderpass(dev, vk::get_renderpass_key(surface));
+			initialize_pass(g_color_unresolver_gfx, dev);
+			g_color_unresolver_gfx->run(cmd, dst, src, renderpass);
+			return;
+		}
+#endif
 		if (src->aspect() == VK_IMAGE_ASPECT_COLOR_BIT)
 		{
 			auto &job = g_unresolve_helpers[src->format()];
@@ -207,6 +234,10 @@ namespace vk
 		g_resolve_helpers.clear();
 		g_unresolve_helpers.clear();
 
+#ifdef RPCS3_UWP
+		if (g_color_resolver_gfx) { g_color_resolver_gfx->destroy(); g_color_resolver_gfx.reset(); }
+		if (g_color_unresolver_gfx) { g_color_unresolver_gfx->destroy(); g_color_unresolver_gfx.reset(); }
+#endif
 		if (g_depth_resolver)
 		{
 			g_depth_resolver->destroy();
@@ -246,6 +277,10 @@ namespace vk
 
 	void reset_resolve_resources()
 	{
+#ifdef RPCS3_UWP
+		if (g_color_resolver_gfx) g_color_resolver_gfx->free_resources();
+		if (g_color_unresolver_gfx) g_color_unresolver_gfx->free_resources();
+#endif
 		if (g_depth_resolver) g_depth_resolver->free_resources();
 		if (g_depth_unresolver) g_depth_unresolver->free_resources();
 		if (g_stencil_resolver) g_stencil_resolver->free_resources();

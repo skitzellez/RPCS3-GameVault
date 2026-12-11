@@ -9,6 +9,9 @@
 
 namespace vk
 {
+#ifdef RPCS3_UWP
+	extern bool g_uwp_rt_readahead; // VKGSRender.cpp
+#endif
 	u64 hash_image_properties(VkFormat format, u16 w, u16 h, u16 d, u16 mipmaps, VkImageType type, VkImageCreateFlags create_flags, VkSharingMode sharing_mode)
 	{
 		/**
@@ -1689,7 +1692,15 @@ namespace vk
 		{
 			if (reply.dst_range.valid())
 			{
+#ifdef RPCS3_UWP
+				if (!flush_if_cache_miss_likely(cmd, reply.dst_range) && vk::g_uwp_rt_readahead)
+				{
+					if (const u32 n = uwp_flush_ahead(cmd, reply.dst_range))
+						rsx::g_uwp_rt_readaheads += n;
+				}
+#else
 				flush_if_cache_miss_likely(cmd, reply.dst_range);
+#endif
 			}
 
 			return true;

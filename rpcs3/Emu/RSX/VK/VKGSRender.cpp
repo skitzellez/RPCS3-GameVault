@@ -1160,6 +1160,10 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 			};
 		}
 
+#ifdef RPCS3_UWP
+		for (auto* sec : result.sections_to_flush)
+			resources->texture_cache.uwp_note_copyback(sec->get_section_range().start);
+#endif
 		resources->texture_cache.flush_all(*m_secondary_cb_list.next(), result, data_transfer_completed_callback);
 
 		if (has_queue_ref)
@@ -2818,6 +2822,8 @@ bool VKGSRender::on_framebuffer_bound(const rsx::framebuffer_layout& layout)
 			}
 			if (res()->texture_cache.flush_if_cache_miss_likely(*m_current_command_buffer, m_ctx->fb.surface_info[i].get_memory_range()))
 				rsx::g_uwp_rt_readaheads++;
+			else if (const u32 n = res()->texture_cache.uwp_flush_ahead(*m_current_command_buffer, m_ctx->fb.surface_info[i].get_memory_range()))
+				rsx::g_uwp_rt_readaheads += n;
 		}
 #endif
 

@@ -2187,6 +2187,53 @@ namespace rsx
 			return true;
 		}
 
+#ifdef RPCS3_UWP
+		// Game Vault 12-11 night: sections a guest thread read back recently (start addresses). Right after the GPU
+		// writes one again (blit, render target switch) it is copied ahead, so the next read finds the data ready.
+		std::array<atomic_t<u32>, 8> m_uwp_recent_copybacks{};
+		atomic_t<u32> m_uwp_recent_idx{0};
+
+		void uwp_note_copyback(u32 start)
+		{
+			for (auto& a : m_uwp_recent_copybacks)
+				if (a == start)
+					return;
+			m_uwp_recent_copybacks[m_uwp_recent_idx++ % m_uwp_recent_copybacks.size()] = start;
+		}
+
+		template <typename ...Args>
+		u32 uwp_flush_ahead(commandbuffer_type& cmd, const address_range32& range, Args&&... extras)
+		{
+			if (!m_uwp_recent_copybacks[0])
+				return 0;
+
+			auto& block = m_storage.block_for(range);
+			if (block.empty())
+				return 0;
+
+			reader_lock lock(m_cache_mutex);
+			u32 copied = 0;
+			for (auto& region : block)
+			{
+				if (region.is_dirty() || region.is_synchronized() || !region.is_flushable())
+					continue;
+				if (!region.overlaps(range, section_bounds::full_range))
+					continue;
+				const u32 start = region.get_section_range().start;
+				bool recent = false;
+				for (auto& a : m_uwp_recent_copybacks)
+					recent |= a == start;
+				if (!recent)
+					continue;
+
+				lock.upgrade();
+				region.copy_texture(cmd, false, std::forward<Args>(extras)...);
+				copied++;
+			}
+			return copied;
+		}
+#endif
+
 		template <typename ...Args>
 		bool flush_if_cache_miss_likely(commandbuffer_type& cmd, const address_range32 &range, Args&&... extras)
 		{

@@ -140,7 +140,7 @@ extern bool g_uwp_hires_sleep; // lv2.cpp
 extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
 namespace vk { extern bool g_uwp_gfx_msaa_allowed; extern bool g_uwp_rt_readahead; } // vkutils/device.cpp, VKGSRender.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
-extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under; // lv2.cpp
+extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
 extern bool g_uwp_host_wait_plain, g_uwp_usleep_auto; // lv2.cpp
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -1614,6 +1614,13 @@ namespace
 						if (manual)
 							g_uwp_usleep_host_under = v;
 						sys_log.always()("UWP: guest usleeps now %s", manual ? fmt::format("manual: under %u us wait", v) : std::string("auto"));
+					}
+					fs::file y{g_local_dir + "usleep_yield_under"};
+					const u64 yv = y ? std::min<u64>(std::strtoull(y.to_string().c_str(), nullptr, 10), 100000) : 0;
+					if (yv != g_uwp_usleep_yield_under)
+					{
+						g_uwp_usleep_yield_under = yv;
+						sys_log.always()("UWP: guest usleeps under %u us now yield once and return", yv);
 					}
 				}
 				if (ticks % 100 == 50 && fs::is_file(g_local_dir + "exit_now"))

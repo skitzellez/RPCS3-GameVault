@@ -2182,6 +2182,9 @@ u64 g_uwp_hires_slack_us = 0;
 // Test switch (LocalState/usleep_host_under): guest usleeps shorter than this many us wait on the OS
 // (cheap, ends ~1-2 ms late) instead of spinning. They are mostly polling loops. 0 = off.
 u64 g_uwp_usleep_host_under = 0;
+// Test (12-11 night, Twisted Metal): guest usleeps shorter than this give the core away once (SwitchToThread) and
+// return, instead of 1 ms on the timer or a spin. LocalState/usleep_yield_under, re-read while running. 0 = off.
+u64 g_uwp_usleep_yield_under = 0;
 bool g_uwp_host_wait_plain = false;
 // Auto (default, no LocalState/usleep_host_under): short usleeps wait only while the game is below full speed
 // (RSXThread.cpp perf window: on under 55 fps, off from 58.5). Full-speed games keep exact polling (Dragon's Crown
@@ -2228,6 +2231,12 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 	{
 		g_uwp_usleep_hist[usec <= 100 ? 0 : usec <= 500 ? 1 : usec <= 1000 ? 2 : usec <= 2000 ? 3 : 4]++;
 		uwp_host_wait = usec < g_uwp_usleep_host_under;
+
+		if (usec < g_uwp_usleep_yield_under)
+		{
+			std::this_thread::yield(); // SwitchToThread
+			return true;
+		}
 	}
 #endif
 

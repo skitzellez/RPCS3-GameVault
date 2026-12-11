@@ -64,6 +64,7 @@ extern CellGcmOffsetTable offsetTable;
 #ifdef RPCS3_UWP
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern atomic_t<u64> g_uwp_usleep_hist[5]; // lv2.cpp
+extern u64 g_uwp_usleep_host_under; extern bool g_uwp_usleep_auto; // lv2.cpp
 extern atomic_t<u64> g_uwp_user_cmd_timeouts; // sys_rsx.cpp
 #endif
 extern thread_local std::string(*g_tls_log_prefix)();
@@ -2659,6 +2660,19 @@ namespace rsx
 				rsx_log.notice("UWP hitches: %u in 10 s%s | memory poll max %.1f ms, stats overlay update max %.1f ms",
 					g_uwp_hitches, g_uwp_hitch_text, g_uwp_mem_poll_max_us.exchange(0) / 1000., g_uwp_overlay_update_max_us.exchange(0) / 1000.);
 				g_uwp_hitches = 0, g_uwp_hitch_text.clear();
+
+				if (g_uwp_usleep_auto && s_win_frames)
+				{
+					const f64 fps = s_win_frames / secs;
+					const u64 want = fps < 55. ? 1001 : fps >= 58.5 ? 0 : g_uwp_usleep_host_under;
+					if (want != g_uwp_usleep_host_under)
+					{
+						static u32 s_flips = 0;
+						if (s_flips++ < 20)
+							rsx_log.notice("UWP usleep auto: %.1f fps -> short usleeps %s", fps, want ? "wait (game below full speed)" : "exact again (full speed)");
+						g_uwp_usleep_host_under = want;
+					}
+				}
 
 				// Telemetry (uwp_telemetry.cpp): the same numbers plus the longest frames, without the log text.
 				if (auto sink = g_uwp_perf_sink; sink && secs <= 15.)

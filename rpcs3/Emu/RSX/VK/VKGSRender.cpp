@@ -31,6 +31,9 @@
 namespace vk
 {
 	VkCompareOp get_compare_func(rsx::comparison_function op, bool reverse_direction = false);
+#ifdef RPCS3_UWP
+	bool g_uwp_rt_readahead = true; // see prepare_rtts; LocalState/no_rt_readahead
+#endif
 
 	void on_device_lost()
 	{
@@ -2790,6 +2793,16 @@ bool VKGSRender::on_framebuffer_bound(const rsx::framebuffer_layout& layout)
 			res()->texture_cache.set_memory_read_flags(rsx_range, rsx::memory_read_flags::flush_once);
 			res()->texture_cache.flush_if_cache_miss_likely(*m_current_command_buffer, rsx_range);
 		}
+#ifdef RPCS3_UWP
+		// Game Vault 12-11 night: without Write Color Buffers, a render target the guest reads back every frame
+		// (Ace Combat AH: SPUs read 2 x 2.9 MB per frame, each read blocked 0.7-5.5 ms) is still copied ahead when
+		// the predictor expects the read, so the later fault only waits for a copy already done. LocalState/no_rt_readahead.
+		else if (m_ctx->fb.surface_info[i].pitch && vk::g_uwp_rt_readahead)
+		{
+			if (res()->texture_cache.flush_if_cache_miss_likely(*m_current_command_buffer, m_ctx->fb.surface_info[i].get_memory_range()))
+				rsx::g_uwp_rt_readaheads++;
+		}
+#endif
 
 		m_ctx->fb.surface_info[i].address = m_ctx->fb.surface_info[i].pitch = 0;
 		m_ctx->fb.surface_info[i].width = m_ctx->fb.layout.width;

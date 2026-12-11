@@ -138,7 +138,7 @@ extern u64 g_uwp_usleep_spin_us; // lv2.cpp
 extern bool g_uwp_um_wait; // lv2.cpp
 extern bool g_uwp_hires_sleep; // lv2.cpp
 extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
-namespace vk { extern bool g_uwp_gfx_msaa_allowed; } // vkutils/device.cpp
+namespace vk { extern bool g_uwp_gfx_msaa_allowed; extern bool g_uwp_rt_readahead; } // vkutils/device.cpp, VKGSRender.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under; // lv2.cpp
 extern bool g_uwp_host_wait_plain, g_uwp_usleep_auto; // lv2.cpp
@@ -1398,6 +1398,8 @@ namespace
 			sys_log.always()("UWP: usleep spin: last %u us", g_uwp_usleep_spin_us);
 			// Color MSAA through draw passes on Dozen (VKResolveHelper.h); an empty LocalState/no_gfx_msaa turns MSAA off as before
 			vk::g_uwp_gfx_msaa_allowed = !fs::is_file(g_local_dir + "no_gfx_msaa");
+			vk::g_uwp_rt_readahead = !fs::is_file(g_local_dir + "no_rt_readahead");
+			sys_log.always()("UWP: render targets read back every frame are copied ahead: %s", vk::g_uwp_rt_readahead ? "yes" : "no");
 			// RSX wait before a user command event (sys_rsx.cpp): ms, default 20; 1000 = RPCS3's
 			if (fs::file f{g_local_dir + "user_cmd_wait_ms"})
 			{

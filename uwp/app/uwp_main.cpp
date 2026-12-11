@@ -1601,6 +1601,21 @@ namespace
 				// Test runs (not for release): an empty LocalState/stop_now ends the running game, so a remote A/B run
 				// can start the next game from Game Vault without the pause menu (Device Portal can't stop RPCS3).
 				// Test runs: an empty LocalState/exit_now closes the app (settings read at start, such as storage, take effect next launch)
+				// Test runs: LocalState/usleep_host_under is read again every 100 ticks, so an A/B run can switch it
+				// between games without closing the app (closing it froze the app on 12-11).
+				if (ticks % 100 == 25)
+				{
+					fs::file f{g_local_dir + "usleep_host_under"};
+					const bool manual = !!f;
+					const u64 v = manual ? std::min<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 100000) : g_uwp_usleep_host_under;
+					if (manual != !g_uwp_usleep_auto || (manual && v != g_uwp_usleep_host_under))
+					{
+						g_uwp_usleep_auto = !manual;
+						if (manual)
+							g_uwp_usleep_host_under = v;
+						sys_log.always()("UWP: guest usleeps now %s", manual ? fmt::format("manual: under %u us wait", v) : std::string("auto"));
+					}
+				}
 				if (ticks % 100 == 50 && fs::is_file(g_local_dir + "exit_now"))
 				{
 					fs::remove_file(g_local_dir + "exit_now");

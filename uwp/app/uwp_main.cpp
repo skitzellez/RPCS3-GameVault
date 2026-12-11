@@ -1574,6 +1574,17 @@ namespace
 
 				// Test runs (not for release): an empty LocalState/stop_now ends the running game, so a remote A/B run
 				// can start the next game from Game Vault without the pause menu (Device Portal can't stop RPCS3).
+				// Test runs: an empty LocalState/exit_now closes the app (settings read at start, such as storage, take effect next launch)
+				if (ticks % 100 == 50 && fs::is_file(g_local_dir + "exit_now"))
+				{
+					fs::remove_file(g_local_dir + "exit_now");
+					sys_log.always()("UWP: exit_now: closing the app");
+					if (!Emu.IsStopped(true))
+						Emu.GracefulShutdown(false, true);
+					Sleep(2000);
+					std::_Exit(0);
+				}
+
 				if (ticks % 100 == 0 && fs::is_file(g_local_dir + "stop_now"))
 				{
 					fs::remove_file(g_local_dir + "stop_now");

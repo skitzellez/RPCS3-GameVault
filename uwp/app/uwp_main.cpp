@@ -137,6 +137,7 @@ namespace vk { extern bool g_uwp_texture_dma_upload; } // VKTexture.cpp
 extern u64 g_uwp_usleep_spin_us; // lv2.cpp
 extern bool g_uwp_um_wait; // lv2.cpp
 extern bool g_uwp_hires_sleep; // lv2.cpp
+extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -1392,6 +1393,12 @@ namespace
 				g_uwp_usleep_spin_us = std::clamp<u64>(v, 1, 5000);
 			}
 			sys_log.always()("UWP: usleep spin: last %u us", g_uwp_usleep_spin_us);
+			// RSX wait before a user command event (sys_rsx.cpp): ms, default 20; 1000 = RPCS3's
+			if (fs::file f{g_local_dir + "user_cmd_wait_ms"})
+			{
+				g_uwp_user_cmd_wait_ms = std::clamp<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 1, 1000);
+			}
+			sys_log.always()("UWP: RSX wait before a user command: up to %u ms", g_uwp_user_cmd_wait_ms);
 			// Precise timer for guest usleep (lv2.cpp): 20 sleeps of 500 us; used only if they average under 800 us.
 			{
 				const u64 t0 = get_system_time();

@@ -289,6 +289,15 @@ bool _sys_rsx_send_event(rsx::context* ctx, u64 data1, u64 event_flags, u64 data
 
 // ---- Event Queue ----
 
+#ifdef RPCS3_UWP
+// Game Vault 12-11: the wait before a USER_COMMAND event (below) ends after this many ms, not 1000. In fighting
+// games (Dead or Alive 5, Soulcalibur V, Mortal Kombat, Tekken Tag 2) and Gran Turismo 6 the game's interrupt thread
+// is itself waiting for the RSX, so the wait always ran to its 1 s timeout: 20 one-second freezes in 35 s of DOA5
+// (7.8 fps). After the timeout the event is sent anyway, so a shorter one only stops the freeze. LocalState/user_cmd_wait_ms.
+u64 g_uwp_user_cmd_wait_ms = 20;
+atomic_t<u64> g_uwp_user_cmd_timeouts{0};
+#endif
+
 void _sys_rsx_drain_event_queue(rsx::context* ctx, u64 event_flags = umax, u64 wait_timeout_ms = 1000ull)
 {
 	const auto& driverInfo = *vm::_ptr<RsxDriverInfo>(ctx->fw.driver_info);
@@ -342,6 +351,17 @@ void _sys_rsx_drain_event_queue(rsx::context* ctx, u64 event_flags = umax, u64 w
 		}
 
 		const auto elapsed_ms = (get_system_time() - start_ts) / 1000ull;
+#ifdef RPCS3_UWP
+		if (wait_timeout_ms == 1000ull && elapsed_ms >= g_uwp_user_cmd_wait_ms)
+		{
+			// Counted (perf log); the first few written out
+			if (g_uwp_user_cmd_timeouts++ < 5)
+			{
+				sys_rsx.warning("RSX queue busy for %llums before a user command: sending it anyway (Game Vault: %llu ms limit)", elapsed_ms, g_uwp_user_cmd_wait_ms);
+			}
+			break;
+		}
+#endif
 		if (elapsed_ms > wait_timeout_ms)
 		{
 			sys_rsx.error("RSX queue appears to be stuck. We have been waiting for %llums already. Aborting wait...", elapsed_ms);

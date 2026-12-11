@@ -362,7 +362,7 @@ namespace rsx
 
 				if (a - m_cache_addr < m_cache_size)
 				{
-					const u32 c = read_from_ptr<be_t<u32>>(+m_cache[0], a - m_cache_addr);
+					const u32 c = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], a - m_cache_addr);
 					if (c != mem)
 						fmt::append(out, "(*cache %08x)", c);
 				}

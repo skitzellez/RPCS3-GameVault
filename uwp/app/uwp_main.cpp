@@ -1398,7 +1398,8 @@ namespace
 			sys_log.always()("UWP: usleep spin: last %u us", g_uwp_usleep_spin_us);
 			// Color MSAA through draw passes on Dozen (VKResolveHelper.h); an empty LocalState/no_gfx_msaa turns MSAA off as before
 			vk::g_uwp_gfx_msaa_allowed = !fs::is_file(g_local_dir + "no_gfx_msaa");
-			vk::g_uwp_rt_readahead = !fs::is_file(g_local_dir + "no_rt_readahead");
+			// Off by default: in Ace Combat AH the copy ran ahead each frame but the read-backs cost the same (12-11 night).
+			vk::g_uwp_rt_readahead = fs::is_file(g_local_dir + "rt_readahead");
 			sys_log.always()("UWP: render targets read back every frame are copied ahead: %s", vk::g_uwp_rt_readahead ? "yes" : "no");
 			// RSX wait before a user command event (sys_rsx.cpp): ms, default 20; 1000 = RPCS3's
 			if (fs::file f{g_local_dir + "user_cmd_wait_ms"})
@@ -1469,6 +1470,12 @@ namespace
 			// Defense Force 2025 59.9 both, no stops (PSYCHOsmurf / Spartan Test's finding). A game shown to need Mega
 			// can get it back with a built-in entry "Core:\n  SPU Block Size: Mega\n".
 			g_cfg.core.spu_block_size.set(spu_block_size_type::safe);
+			// Preferred SPU threads 2 (RPCS3: 0 = no limit). SPURS kernels all poll at the same SPU code, and on the 8 threads
+			// the Xbox gives the app they crowd out the threads doing work. 12-11 night A/B on the Series S, Ace Combat AH
+			// menu: 22.4 -> 28.0 fps with the automatic usleep mode, no freezes; Dragon's Crown and EDF 2025 stay at 59.9.
+			// 3 was worse (20.3, swings). LocalState/pref_spu_auto keeps RPCS3's 0.
+			if (!fs::is_file(g_local_dir + "pref_spu_auto"))
+				g_cfg.core.preferred_spu_threads.set(2);
 			// The shader interpreter costs ~1.5 GB of the 5 GB and ~20 s of XMB load on the Xbox,
 			// with no fps gain; Relaxed ZCULL Sync breaks RSX pipelines on Dozen.
 			g_cfg.video.shadermode.set(shader_mode::async_recompiler);

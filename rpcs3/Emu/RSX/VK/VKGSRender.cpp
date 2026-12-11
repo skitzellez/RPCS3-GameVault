@@ -32,7 +32,7 @@ namespace vk
 {
 	VkCompareOp get_compare_func(rsx::comparison_function op, bool reverse_direction = false);
 #ifdef RPCS3_UWP
-	bool g_uwp_rt_readahead = true; // see prepare_rtts; LocalState/no_rt_readahead
+	bool g_uwp_rt_readahead = false; // see prepare_rtts; LocalState/rt_readahead
 #endif
 
 	void on_device_lost()

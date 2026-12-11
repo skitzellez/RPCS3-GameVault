@@ -1061,6 +1061,30 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 
 	if (result.num_flushable > 0)
 	{
+#ifdef RPCS3_UWP
+		// Game Vault 12-11 night: count GPU->CPU copy-backs (a guest thread touched memory a GPU copy owns)
+		const u64 uwp_t0 = get_system_time();
+		u64 uwp_t_served = 0;
+		struct uwp_flush_tally
+		{
+			const vk::texture_cache::thrashed_set& r; const u64& t0; const u64& served; u32 addr; bool wr;
+			~uwp_flush_tally()
+			{
+				const u64 now = get_system_time();
+				u64 bytes = 0;
+				u32 ctx = 0;
+				for (const auto* sec : r.sections_to_flush) { bytes += sec->get_section_size(); ctx |= static_cast<u32>(sec->get_context()); }
+				rsx::g_uwp_flushes++;
+				rsx::g_uwp_flush_bytes += bytes;
+				rsx::g_uwp_flush_us += now - t0;
+				rsx::g_uwp_flush_wait_us += served ? served - t0 : 0;
+				static atomic_t<u32> s_logged = 0;
+				if (s_logged++ < 12)
+					rsx_log.warning("UWP copy-back: %s 0x%x, %u sections, %u KB, kind 0x%x (2 blit src, 4 blit dst, 8 render target, 16 dma), %u us (RSX answered after %u us)",
+						wr ? "write" : "read", addr, ::size32(r.sections_to_flush), static_cast<u32>(bytes / 1024), ctx, static_cast<u32>(now - t0), static_cast<u32>(served ? served - t0 : 0));
+			}
+		} uwp_tally{ result, uwp_t0, uwp_t_served, address, is_writing };
+#endif
 		if (g_fxo->get<rsx::dma_manager>().is_current_thread())
 		{
 			// The offloader thread cannot handle flush requests
@@ -1113,6 +1137,9 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 		{
 			// Wait for the RSX thread to process request if it hasn't already
 			m_flush_requests.producer_wait();
+#ifdef RPCS3_UWP
+			uwp_t_served = get_system_time();
+#endif
 
 			data_transfer_completed_callback = [&]()
 			{

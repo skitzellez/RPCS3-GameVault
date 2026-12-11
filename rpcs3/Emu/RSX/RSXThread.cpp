@@ -89,6 +89,7 @@ namespace rsx
 
 	atomic_t<u32> g_uwp_rsx_where = 0;
 	atomic_t<u64> g_uwp_tex_new_copies = 0, g_uwp_tex_dyn_copies = 0, g_uwp_tex_copy_px = 0, g_uwp_fb_barriers = 0;
+	atomic_t<u64> g_uwp_flushes = 0, g_uwp_flush_bytes = 0, g_uwp_flush_us = 0, g_uwp_flush_wait_us = 0;
 	atomic_t<u32> g_uwp_sema_wait_addr = 0, g_uwp_sema_wait_value = 0;
 	static atomic_t<const thread_base*> g_uwp_rsx_thread_base = nullptr; // the running RSX thread, for its CPU time
 	uwp_fifo_counters g_uwp_fifo;
@@ -2626,6 +2627,9 @@ namespace rsx
 					const u64 nc = g_uwp_tex_new_copies.exchange(0), dc = g_uwp_tex_dyn_copies.exchange(0), px = g_uwp_tex_copy_px.exchange(0), fb = g_uwp_fb_barriers.exchange(0);
 					rsx_log.success("UWP tex per frame: %.1f new copies, %.1f refreshed copies, %.2f Mpx copied, %.1f feedback barriers",
 						nc / frames, dc / frames, px / frames / 1e6, fb / frames);
+					const u64 fl = g_uwp_flushes.exchange(0), flb = g_uwp_flush_bytes.exchange(0), flu = g_uwp_flush_us.exchange(0), flw = g_uwp_flush_wait_us.exchange(0);
+					rsx_log.success("UWP copy-backs per frame: %.1f, %.0f KB, %.2f ms guest threads blocked (%.2f ms of it waiting for the RSX thread)",
+						fl / frames, flb / frames / 1024., flu / frames / 1000., flw / frames / 1000.);
 				}
 				{
 					static uwp_fifo_counters s_win_fifo;

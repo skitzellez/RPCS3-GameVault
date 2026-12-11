@@ -141,6 +141,7 @@ extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
 namespace vk { extern bool g_uwp_gfx_msaa_allowed; } // vkutils/device.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under; // lv2.cpp
+extern bool g_uwp_host_wait_plain; // lv2.cpp
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -1426,7 +1427,8 @@ namespace
 			{
 				g_uwp_usleep_host_under = std::min<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 100000);
 			}
-			sys_log.always()("UWP: guest usleeps under %u us wait on the OS", g_uwp_usleep_host_under);
+			g_uwp_host_wait_plain = fs::is_file(g_local_dir + "host_wait_plain");
+			sys_log.always()("UWP: guest usleeps under %u us wait on the %s", g_uwp_usleep_host_under, g_uwp_host_wait_plain || !g_uwp_hires_sleep ? "OS" : "1 ms timer");
 			// Off by default: on .51 CreatePipelineLibrary removed the D3D12 device on the Xbox.
 			g_uwp_pso_library = fs::is_file(g_local_dir + "pso_library") && !fs::is_file(g_local_dir + "no_pso_library");
 			sys_log.always()("UWP: D3D12 PSO library: %s", g_uwp_pso_library ? "on" : "off");

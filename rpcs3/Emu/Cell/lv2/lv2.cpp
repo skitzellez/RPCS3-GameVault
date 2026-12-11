@@ -2182,6 +2182,7 @@ u64 g_uwp_hires_slack_us = 0;
 // Test switch (LocalState/usleep_host_under): guest usleeps shorter than this many us wait on the OS
 // (cheap, ends ~1-2 ms late) instead of spinning. They are mostly polling loops. 0 = off.
 u64 g_uwp_usleep_host_under = 0;
+bool g_uwp_host_wait_plain = false;
 // Guest usleep lengths for the perf line: <=100, <=500, <=1000, <=2000, more (us)
 atomic_t<u64> g_uwp_usleep_hist[5]{};
 #endif
@@ -2279,6 +2280,11 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 		if (g_cfg.core.sleep_timers_accuracy < (is_usleep ? sleep_timers_accuracy_level::_usleep : sleep_timers_accuracy_level::_all_timers))
 #endif
 		{
+#ifdef RPCS3_UWP
+			// Short guest usleeps (polling loops) on the 1 ms timer: wakes ~0.5 ms late on average instead of ~2 ms
+			// for the OS wait, so a game that polls for its next frame misses fewer frames. LocalState/host_wait_plain: OS wait.
+			if (!(uwp_host_wait && g_uwp_hires_sleep && !g_uwp_host_wait_plain && uwp_hires_sleep(remaining)))
+#endif
 			wait_for(remaining);
 		}
 		else

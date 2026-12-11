@@ -178,6 +178,10 @@ namespace rsx
 
 			u32 get_pos() const { return m_fifo_pos; }
 			u32 last_cmd() const { return m_cmd; }
+#ifdef RPCS3_UWP
+			// Game Vault: FIFO reader state and the words around the current packet (memory vs cache), for the log
+			std::string uwp_describe() const;
+#endif
 			void sync_get() const;
 			std::span<const u32> get_current_arg_ptr(u32 length_in_words) const;
 			u32 get_remaining_args_count() const { return m_remaining_commands; }

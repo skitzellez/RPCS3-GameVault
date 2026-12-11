@@ -2162,6 +2162,19 @@ u64 g_uwp_usleep_spin_us = 2000;
 // Pause the core with MWAITX/TPAUSE for the spun tail of short sleeps instead of a yield loop.
 // RPCS3 only does that on 12+ host threads; the Xbox gives the app 8 (LocalState/um_wait).
 bool g_uwp_um_wait = false;
+
+// Game Vault 12-11: high-resolution waitable timer (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION) for the
+// accurate part of sys_timer_usleep. Before, every usleep under g_uwp_usleep_spin_us (2 ms) was spun
+// whole with yield, taking a full hardware thread of the 8 the Xbox gives the app (games often loop
+// on usleep(30..1000) while they wait). The timer sleeps without CPU and wakes within tens of us.
+// Checked at start (uwp_main.cpp): off when the timer cannot be made or overshoots; LocalState/no_hires_timer.
+bool g_uwp_hires_sleep = false;
+// Totals for the perf line: us of guest usleep spun with yield, and us slept on the timer
+atomic_t<u64> g_uwp_usleep_spun_us{0};
+atomic_t<u64> g_uwp_usleep_timer_us{0};
+
+// Sleep about `us` microseconds on this thread's high-resolution timer; false if there is none (uwp_main.cpp)
+bool uwp_hires_sleep(u64 us);
 #endif
 
 bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep)
@@ -2248,6 +2261,22 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 		}
 		else
 		{
+#ifdef RPCS3_UWP
+			// Sleep on the precise timer in pieces of at most 1 ms (the loop re-checks the thread's state
+			// between them, so pause/stop still answer quickly); the last ~30 us is left to the loop below.
+			if (g_uwp_hires_sleep && remaining > 40)
+			{
+				const u64 piece = std::min<u64>(remaining - 30, 1000);
+				const u64 t0 = get_system_time();
+
+				if (uwp_hires_sleep(piece))
+				{
+					g_uwp_usleep_timer_us += get_system_time() - t0;
+					passed = get_system_time() - start_time;
+					continue;
+				}
+			}
+#endif
 			if (remaining > host_min_quantum)
 			{
 #ifdef __linux__
@@ -2284,7 +2313,13 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 			else
 			{
 				// Try yielding. May cause long wake latency but helps weaker CPUs a lot by alleviating resource pressure
+#ifdef RPCS3_UWP
+				const u64 t0 = get_system_time();
 				std::this_thread::yield();
+				g_uwp_usleep_spun_us += get_system_time() - t0;
+#else
+				std::this_thread::yield();
+#endif
 			}
 		}
 

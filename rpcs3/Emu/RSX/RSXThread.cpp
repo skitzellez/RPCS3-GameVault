@@ -61,6 +61,9 @@ rsx::frame_trace_data frame_debug;
 rsx::frame_capture_data frame_capture;
 
 extern CellGcmOffsetTable offsetTable;
+#ifdef RPCS3_UWP
+extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
+#endif
 extern thread_local std::string(*g_tls_log_prefix)();
 extern bool _sys_rsx_send_event(rsx::context* ctx, u64 data1, u64 event_flags, u64 data3, std::unique_lock<shared_mutex>* lock);
 
@@ -2630,6 +2633,13 @@ namespace rsx
 						(fc.retries - s_win_fifo.retries) / frames, (fc.spins - s_win_fifo.spins) / frames, (fc.forced - s_win_fifo.forced) / frames, (fc.jumps - s_win_fifo.jumps) / frames,
 						(fc.calls - s_win_fifo.calls) / frames, (fc.empty - s_win_fifo.empty) / frames);
 					s_win_fifo = fc;
+				}
+				{
+					// Guest usleep (lv2.cpp): CPU spun in yield loops vs slept on the precise timer, as % of one core
+					static u64 s_spun = 0, s_timer = 0;
+					const u64 sp = g_uwp_usleep_spun_us.load(), tm = g_uwp_usleep_timer_us.load();
+					rsx_log.notice("UWP usleep: spun %.0f%% of a core, slept on precise timer %.0f%%", busy(sp - s_spun), busy(tm - s_timer));
+					s_spun = sp, s_timer = tm;
 				}
 				rsx_log.notice("UWP hitches: %u in 10 s%s | memory poll max %.1f ms, stats overlay update max %.1f ms",
 					g_uwp_hitches, g_uwp_hitch_text, g_uwp_mem_poll_max_us.exchange(0) / 1000., g_uwp_overlay_update_max_us.exchange(0) / 1000.);

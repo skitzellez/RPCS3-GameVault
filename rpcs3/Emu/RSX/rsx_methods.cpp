@@ -24,6 +24,15 @@ namespace rsx
 		rsx_log.error("Invalid RSX method 0x%x (arg=0x%x, start=0x%x, count=0x%x, non-inc=%s)", reg << 2, arg,
 		cmd & 0xfffc, (cmd >> 18) & 0x7ff, !!(cmd & RSX_METHOD_NON_INCREMENT_CMD));
 
+#ifdef RPCS3_UWP
+		// Game Vault: where the reader was and what memory held there (first 8 times per run)
+		if (static atomic_t<u32> s_dumps{0}; s_dumps++ < 8)
+		{
+			rsx_log.error("UWP FIFO at invalid method: %s | restore point 0x%x, last jump from 0x%x, code start 0x%x",
+				RSX(ctx)->fifo_ctrl->uwp_describe(), RSX(ctx)->restore_point, RSX(ctx)->last_code_jump, RSX(ctx)->last_known_code_start);
+		}
+#endif
+
 		if (g_cfg.core.rsx_fifo_accuracy != rsx_fifo_mode::as_ps3)
 		{
 			RSX(ctx)->recover_fifo();

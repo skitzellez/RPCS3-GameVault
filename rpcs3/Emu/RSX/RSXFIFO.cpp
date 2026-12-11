@@ -344,6 +344,34 @@ namespace rsx
 			return {true, ret};
 		}
 
+#ifdef RPCS3_UWP
+		std::string FIFO_control::uwp_describe() const
+		{
+			const u32 put = m_ctrl->put, get = m_ctrl->get;
+			std::string out = fmt::format("pos=0x%x next=0x%x cmd=0x%08x remaining=%u cache=[0x%x +0x%x] put=0x%x get=0x%x",
+				m_fifo_pos, m_next_cmd_entry, m_cmd, m_remaining_commands, m_cache_addr, m_cache_size, put, get);
+
+			// 24 words from 64 bytes before the position: memory now, and the cached copy where it has one ('*' = differs)
+			const u32 from = (m_fifo_pos & ~3u) - std::min<u32>(m_fifo_pos & ~3u, 64);
+			out += "\n  words:";
+			for (u32 a = from; a < from + 96; a += 4)
+			{
+				const u32 ea = m_iotable->get_addr(a);
+				const u32 mem = ea == umax ? 0xdeadbeef : static_cast<u32>(vm::read32(ea));
+				fmt::append(out, "%s%s%08x", a % 32 == from % 32 && a != from ? "\n         " : " ", a == m_fifo_pos ? ">" : "", mem);
+
+				if (a - m_cache_addr < m_cache_size)
+				{
+					const u32 c = read_from_ptr<be_t<u32>>(+m_cache[0], a - m_cache_addr);
+					if (c != mem)
+						fmt::append(out, "(*cache %08x)", c);
+				}
+			}
+
+			return out;
+		}
+#endif
+
 		void FIFO_control::set_get(u32 get, u32 spin_cmd)
 		{
 			invalidate_cache();

@@ -136,6 +136,34 @@ namespace vk { extern bool g_uwp_async_present_copy; } // VKCommandStream.cpp
 namespace vk { extern bool g_uwp_texture_dma_upload; } // VKTexture.cpp
 extern u64 g_uwp_usleep_spin_us; // lv2.cpp
 extern bool g_uwp_um_wait; // lv2.cpp
+extern bool g_uwp_hires_sleep; // lv2.cpp
+extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+// Sleep about `us` microseconds on this thread's high-resolution timer; false if there is none.
+bool uwp_hires_sleep(u64 us)
+{
+	thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+
+	if (!timer)
+	{
+		return false;
+	}
+
+	LARGE_INTEGER due{};
+	due.QuadPart = -static_cast<s64>(us * 10); // relative, 100 ns units
+
+	if (!SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0))
+	{
+		return false;
+	}
+
+	return WaitForSingleObjectEx(timer, INFINITE, FALSE) == WAIT_OBJECT_0;
+}
+
 extern u32 g_uwp_spu_llvm_workers; // SPUCommonRecompiler.cpp
 extern u32 g_uwp_spu_boot_seconds; // SPUCommonRecompiler.cpp
 extern std::string g_uwp_config_override_path; // System.cpp
@@ -1364,6 +1392,17 @@ namespace
 				g_uwp_usleep_spin_us = std::clamp<u64>(v, 1, 5000);
 			}
 			sys_log.always()("UWP: usleep spin: last %u us", g_uwp_usleep_spin_us);
+			// Precise timer for guest usleep (lv2.cpp): 20 sleeps of 500 us; used only if they average under 800 us.
+			{
+				const u64 t0 = get_system_time();
+				bool ok = true;
+				for (int i = 0; i < 20 && ok; i++)
+					ok = uwp_hires_sleep(500);
+				const f64 avg = (get_system_time() - t0) / 20.;
+				g_uwp_hires_sleep = ok && avg < 800. && !fs::is_file(g_local_dir + "no_hires_timer");
+				sys_log.always()("UWP: precise timer: %s; 500 us took %.0f us -> guest usleep %s", ok ? "yes" : "no", ok ? avg : 0.,
+					g_uwp_hires_sleep ? "sleeps on it" : "spins as before");
+			}
 			// Off by default: on .51 CreatePipelineLibrary removed the D3D12 device on the Xbox.
 			g_uwp_pso_library = fs::is_file(g_local_dir + "pso_library") && !fs::is_file(g_local_dir + "no_pso_library");
 			sys_log.always()("UWP: D3D12 PSO library: %s", g_uwp_pso_library ? "on" : "off");

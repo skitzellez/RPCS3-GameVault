@@ -1605,6 +1605,9 @@ namespace
 				{
 					fs::remove_file(g_local_dir + "exit_now");
 					sys_log.always()("UWP: exit_now: closing the app");
+					// A shutdown that never returns (seen in an Ace Combat mission, 12-11) must not leave the app open:
+					// it blocks every later launch from Game Vault (0x8027025A) until the package is reinstalled.
+					std::thread([] { Sleep(8000); std::_Exit(0); }).detach();
 					if (!Emu.IsStopped(true))
 						Emu.GracefulShutdown(false, true);
 					Sleep(2000);

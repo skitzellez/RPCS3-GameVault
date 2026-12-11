@@ -1605,13 +1605,11 @@ namespace
 				{
 					fs::remove_file(g_local_dir + "exit_now");
 					sys_log.always()("UWP: exit_now: closing the app");
-					// A shutdown that never returns (seen in an Ace Combat mission, 12-11) must not leave the app open:
-					// it blocks every later launch from Game Vault (0x8027025A) until the package is reinstalled.
-					std::thread([] { Sleep(8000); TerminateProcess(GetCurrentProcess(), 0); }).detach();
-					if (!Emu.IsStopped(true))
-						Emu.GracefulShutdown(false, true);
-					Sleep(2000);
-					TerminateProcess(GetCurrentProcess(), 0); // _Exit can hang in DLL detach (seen twice 12-11)
+					// No game shutdown first: a stopped game goes back to Game Vault, the Xbox then suspends this app in the
+					// background before it can close itself, and the suspended app blocks every later launch (0x8027025A).
+					// Seen 12-11 on both consoles. Caches are written as they grow; the log is flushed here.
+					logs::listener::sync_all();
+					TerminateProcess(GetCurrentProcess(), 0);
 				}
 
 				if (ticks % 100 == 0 && fs::is_file(g_local_dir + "stop_now"))

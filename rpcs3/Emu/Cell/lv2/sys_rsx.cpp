@@ -15,6 +15,11 @@
 #include "util/asm.hpp"
 #include "sys_event.h"
 #include "sys_vm.h"
+#ifdef RPCS3_UWP
+#include "Emu/Cell/PPUThread.h"
+#include "Emu/IdManager.h"
+#include <cstring>
+#endif
 
 LOG_CHANNEL(sys_rsx);
 
@@ -296,6 +301,41 @@ bool _sys_rsx_send_event(rsx::context* ctx, u64 data1, u64 event_flags, u64 data
 // (7.8 fps). After the timeout the event is sent anyway, so a shorter one only stops the freeze. LocalState/user_cmd_wait_ms.
 u64 g_uwp_user_cmd_wait_ms = 20;
 atomic_t<u64> g_uwp_user_cmd_timeouts{0};
+// Waits that went on past the limit because the game had not taken the last user command yet (perf log)
+atomic_t<u64> g_uwp_user_cmd_kept_waiting{0};
+
+// Game Vault 12-12: may the next user command be sent before the queue is empty? The game reads every user command
+// from ONE shared slot (userCmdParam), so sending early overwrote a command the game had not read yet, and the game
+// waited forever for it: on 1715 Soulcalibur V froze after "Checking trophy set" 3 of 3 times (main thread in
+// sys_cond_wait, RSX idle). Early is safe only when no user command event is still queued AND the game's interrupt
+// thread has come back from receiving the last one (it reads the slot right after). Otherwise wait as RPCS3 does.
+static bool uwp_user_cmd_slot_taken(lv2_event_queue& queue)
+{
+	{
+		std::lock_guard lock(queue.mutex);
+
+		for (const auto& ev : queue.events)
+		{
+			if (std::get<2>(ev) & SYS_RSX_EVENT_USER_CMD)
+				return false;
+		}
+	}
+
+	bool found = false;
+	bool in_receive = true;
+
+	idm::select<named_thread<ppu_thread>>([&](u32, ppu_thread& ppu)
+	{
+		if (found || ppu.get_name().find("_gcm_intr_thread") == umax)
+			return;
+
+		found = true;
+		const char* func = ppu.current_function;
+		in_receive = func && std::strcmp(func, "sys_event_queue_receive") == 0;
+	});
+
+	return found && !in_receive;
+}
 #endif
 
 void _sys_rsx_drain_event_queue(rsx::context* ctx, u64 event_flags = umax, u64 wait_timeout_ms = 1000ull)
@@ -352,14 +392,34 @@ void _sys_rsx_drain_event_queue(rsx::context* ctx, u64 event_flags = umax, u64 w
 
 		const auto elapsed_ms = (get_system_time() - start_ts) / 1000ull;
 #ifdef RPCS3_UWP
-		if (wait_timeout_ms == 1000ull && elapsed_ms >= g_uwp_user_cmd_wait_ms)
+		if (wait_timeout_ms == 1000ull && elapsed_ms >= g_uwp_user_cmd_wait_ms && elapsed_ms < wait_timeout_ms)
 		{
-			// Counted (perf log); the first few written out
-			if (g_uwp_user_cmd_timeouts++ < 5)
+			const u64 now_ms = elapsed_ms;
+			static thread_local u64 s_last_check_ms = umax;
+			static thread_local u64 s_last_start = 0;
+
+			// Checked every 2 ms (the thread scan takes the ID lock)
+			if (s_last_start != start_ts || now_ms >= s_last_check_ms + 2 || now_ms < s_last_check_ms)
 			{
-				sys_rsx.warning("RSX queue busy for %llums before a user command: sending it anyway (Game Vault: %llu ms limit)", elapsed_ms, g_uwp_user_cmd_wait_ms);
+				const bool first = s_last_start != start_ts;
+				s_last_start = start_ts;
+				s_last_check_ms = now_ms;
+
+				if (uwp_user_cmd_slot_taken(*queue))
+				{
+					// Counted (perf log); the first few written out
+					if (g_uwp_user_cmd_timeouts++ < 5)
+					{
+						sys_rsx.warning("RSX queue busy for %llums before a user command: the game took the last one, sending it (Game Vault: %llu ms limit)", elapsed_ms, g_uwp_user_cmd_wait_ms);
+					}
+					break;
+				}
+
+				if (first && g_uwp_user_cmd_kept_waiting++ < 5)
+				{
+					sys_rsx.warning("RSX queue busy for %llums before a user command: the game has not taken the last one yet, waiting longer", elapsed_ms);
+				}
 			}
-			break;
 		}
 #endif
 		if (elapsed_ms > wait_timeout_ms)

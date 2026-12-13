@@ -375,6 +375,20 @@ namespace rsx
 		}
 #endif
 
+		std::string FIFO_control::uwp_history() const
+		{
+			std::string out = "last headers (addr:word[xN]):";
+			const u32 n = std::min<u32>(m_uwp_hist_n, 32);
+			for (u32 i = 0; i < n; i++)
+			{
+				const uwp_hdr& h = m_uwp_hist[(m_uwp_hist_n - n + i) % 32];
+				fmt::append(out, "%s%x:%08x", i % 8 ? " " : "\n   ", h.pos, h.cmd);
+				if (h.reps)
+					fmt::append(out, "x%u", h.reps + 1);
+			}
+			return out;
+		}
+
 		void FIFO_control::set_get(u32 get, u32 spin_cmd)
 		{
 			invalidate_cache();
@@ -593,6 +607,18 @@ namespace rsx
 				}
 			}
 
+#ifdef RPCS3_UWP
+			if (m_uwp_hist_n)
+			{
+				uwp_hdr& last = m_uwp_hist[(m_uwp_hist_n - 1) % 32];
+				if (last.cmd == m_cmd && m_fifo_pos == last.pos + 4 * (last.reps + 1) + 4 * ((last.cmd >> 18) & 0x7ff) * (last.reps + 1))
+					last.reps++;
+				else
+					m_uwp_hist[m_uwp_hist_n++ % 32] = {m_fifo_pos, m_cmd, 0};
+			}
+			else
+				m_uwp_hist[m_uwp_hist_n++ % 32] = {m_fifo_pos, m_cmd, 0};
+#endif
 			if (m_cmd & RSX_METHOD_NON_METHOD_CMD_MASK) [[unlikely]]
 			{
 				m_next_cmd_entry = umax;
@@ -921,6 +947,11 @@ namespace rsx
 			case FIFO::FIFO_ERROR:
 			{
 				rsx_log.error("FIFO error: possible desync event (last cmd = 0x%x)", get_fifo_cmd());
+#ifdef RPCS3_UWP
+				if (static atomic_t<u32> s_hist{0}; s_hist++ < 4)
+					rsx_log.error("UWP FIFO at desync: %s | restore point 0x%x, last jump from 0x%x, code start 0x%x | %s",
+						fifo_ctrl->uwp_describe(), restore_point, last_code_jump, last_known_code_start, fifo_ctrl->uwp_history());
+#endif
 				recover_fifo();
 				return;
 			}

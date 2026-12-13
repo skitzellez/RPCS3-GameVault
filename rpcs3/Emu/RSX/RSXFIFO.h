@@ -164,6 +164,10 @@ namespace rsx
 			u32 m_next_cmd_entry = ~0u;
 #ifdef RPCS3_UWP
 			u32 m_uwp_packet_start = 0; // header address of the packet being read
+			// Last 32 headers read (address, word, repeats of the same word right after it), for the log on a FIFO error
+			struct uwp_hdr { u32 pos, cmd, reps; };
+			uwp_hdr m_uwp_hist[32]{};
+			u32 m_uwp_hist_n = 0;
 #endif
 
 			u32 m_cache_addr = 0;
@@ -186,6 +190,7 @@ namespace rsx
 			std::string uwp_describe() const;
 			// Game Vault 12-12: true while the reader is between a packet's header and its last argument. A rollback
 			// point taken there makes recover_fifo restart on a data word (RSXThread.cpp).
+			std::string uwp_history() const;
 			bool uwp_inside_packet() const { return m_next_cmd_entry != umax && m_fifo_pos > m_uwp_packet_start && m_fifo_pos < m_next_cmd_entry; }
 #endif
 			void sync_get() const;

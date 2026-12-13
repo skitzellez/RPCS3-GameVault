@@ -30,6 +30,7 @@ namespace rsx
 		{
 			rsx_log.error("UWP FIFO at invalid method: %s | restore point 0x%x, last jump from 0x%x, code start 0x%x",
 				RSX(ctx)->fifo_ctrl->uwp_describe(), RSX(ctx)->restore_point, RSX(ctx)->last_code_jump, RSX(ctx)->last_known_code_start);
+			rsx_log.error("UWP FIFO %s", RSX(ctx)->fifo_ctrl->uwp_history());
 		}
 #endif
 

@@ -110,6 +110,17 @@ namespace rsx
 
 		std::pair<bool, u32> FIFO_control::fetch_u32(u32 addr)
 		{
+#ifdef RPCS3_UWP
+			// Game Vault 12-12: PUT is checked for cached words too, not only when the cache is refilled. Ridge Racer 7
+			// moved PUT back (to 0x10a13bc) while the RSX waited in a SEMAPHORE_ACQUIRE; the cache filled before
+			// the wait still held the zeros after it, so the reader went past PUT and, never meeting it again,
+			// read 1,030,929 zero words as NOPs up to 0x1490000 (vertex data: "possible desync", black screen).
+			if (addr - m_cache_addr < m_cache_size && addr == read_put())
+			{
+				m_cache_size = 0;
+				return {false, FIFO_EMPTY};
+			}
+#endif
 			if (addr - m_cache_addr >= m_cache_size)
 			{
 				const u32 put = read_put();

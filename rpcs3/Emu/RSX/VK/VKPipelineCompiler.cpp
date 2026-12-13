@@ -60,8 +60,41 @@ namespace vk
 		g_uwp_saver_phase = phase;
 	}
 
-	static void uwp_save_pipeline_cache()
+	// Game Vault 12-12: a write the stop left running in the background (below). While it runs no other save starts:
+	// both would write the same .tmp file.
+	static atomic_t<bool> g_uwp_background_write{false};
+
+	static void uwp_write_pipeline_cache(const std::vector<u8>& data, u64 count, u64 start, u64 got, const std::string& path)
 	{
+		const std::string tmp = path + ".tmp";
+		uwp_saver_set_phase(uwp_saver_writing);
+		const bool written = fs::write_file(tmp, fs::rewrite, data);
+		const auto wrote = get_system_time();
+		uwp_saver_set_phase(uwp_saver_renaming);
+		if (written && fs::rename(tmp, path, true))
+		{
+			g_uwp_pipelines_saved = count;
+			const auto end = get_system_time();
+			const auto log = end - start >= 1'000'000 ? &rsx_log.warning : &rsx_log.notice;
+			(*log)("UWP: saved the pipeline cache (%u KB, %u pipelines made this session) in %.0f ms (%.0f ms getting it, %.0f ms writing it, %.0f ms renaming it)",
+				data.size() >> 10, count, (end - start) / 1000., (got - start) / 1000., (wrote - got) / 1000., (end - wrote) / 1000.);
+		}
+		else
+			rsx_log.error("UWP: could not save the pipeline cache to %s (%s, after %.0f ms)", path, fs::g_tls_error, (get_system_time() - got) / 1000.);
+		uwp_saver_set_phase(uwp_saver_waiting);
+	}
+
+	// at_stop: the last save when the game stops, on the RSX thread. The data is taken at once (~10 ms) but the file
+	// is written on its own thread, and the stop waits for it at most 2 s: on 1715 a Mortal Kombat stop waited 81 s
+	// for a 37 MB write to the USB drive, and RPCS3 showed "Stopping emulator took too long".
+	static void uwp_save_pipeline_cache(bool at_stop = false)
+	{
+		if (g_uwp_background_write)
+		{
+			rsx_log.warning("UWP: pipeline cache not saved: the last save is still writing in the background");
+			return;
+		}
+
 		const auto start = get_system_time();
 		const u64 count = g_uwp_pipelines_created;
 		std::vector<u8> data;
@@ -101,21 +134,27 @@ namespace vk
 		// apart too. From here on only local copies are used: a stop may leave this thread writing.
 		const auto got = get_system_time();
 		const std::string path = g_uwp_pipeline_cache_path;
-		const std::string tmp = path + ".tmp";
-		uwp_saver_set_phase(uwp_saver_writing);
-		const bool written = fs::write_file(tmp, fs::rewrite, data);
-		const auto wrote = get_system_time();
-		uwp_saver_set_phase(uwp_saver_renaming);
-		if (written && fs::rename(tmp, path, true))
+
+		if (!at_stop)
 		{
-			g_uwp_pipelines_saved = count;
-			const auto end = get_system_time();
-			const auto log = end - start >= 1'000'000 ? &rsx_log.warning : &rsx_log.notice;
-			(*log)("UWP: saved the pipeline cache (%u KB, %u pipelines made this session) in %.0f ms (%.0f ms getting it, %.0f ms writing it, %.0f ms renaming it)",
-				data.size() >> 10, count, (end - start) / 1000., (got - start) / 1000., (wrote - got) / 1000., (end - wrote) / 1000.);
+			uwp_write_pipeline_cache(data, count, start, got, path);
+			return;
 		}
-		else
-			rsx_log.error("UWP: could not save the pipeline cache to %s (%s, after %.0f ms)", path, fs::g_tls_error, (get_system_time() - got) / 1000.);
+
+		g_uwp_background_write = true;
+		auto done = std::make_shared<atomic_t<bool>>(false);
+		std::thread([data = std::move(data), count, start, got, path, done]()
+		{
+			uwp_write_pipeline_cache(data, count, start, got, path);
+			*done = true;
+			g_uwp_background_write = false;
+		}).detach();
+
+		while (!*done && get_system_time() - got < 2'000'000)
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+		if (!*done)
+			rsx_log.warning("UWP: the last pipeline cache save (%u pipelines) is slow to write; the stop goes on and it finishes in the background", count);
 	}
 
 	static const char* uwp_saver_phase_name(u32 phase)
@@ -638,7 +677,7 @@ namespace vk
 			// Not again when the saver already wrote everything: the stop waits for this save. Not either
 			// while a write still hangs: this one would wait on the same drive.
 			if (!left_running && g_pipeline_cache && g_uwp_pipelines_created != g_uwp_pipelines_saved)
-				uwp_save_pipeline_cache();
+				uwp_save_pipeline_cache(true);
 		}
 #endif
 

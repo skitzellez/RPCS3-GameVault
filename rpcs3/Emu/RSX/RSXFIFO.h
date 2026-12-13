@@ -162,6 +162,9 @@ namespace rsx
 			u32 m_args_ptr = 0;
 			u32 m_cmd = ~0u;
 			u32 m_next_cmd_entry = ~0u;
+#ifdef RPCS3_UWP
+			u32 m_uwp_packet_start = 0; // header address of the packet being read
+#endif
 
 			u32 m_cache_addr = 0;
 			u32 m_cache_size = 0;
@@ -181,6 +184,9 @@ namespace rsx
 #ifdef RPCS3_UWP
 			// Game Vault: FIFO reader state and the words around the current packet (memory vs cache), for the log
 			std::string uwp_describe() const;
+			// Game Vault 12-12: true while the reader is between a packet's header and its last argument. A rollback
+			// point taken there makes recover_fifo restart on a data word (RSXThread.cpp).
+			bool uwp_inside_packet() const { return m_next_cmd_entry != umax && m_fifo_pos > m_uwp_packet_start && m_fifo_pos < m_next_cmd_entry; }
 #endif
 			void sync_get() const;
 			std::span<const u32> get_current_arg_ptr(u32 length_in_words) const;

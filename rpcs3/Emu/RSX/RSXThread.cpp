@@ -1083,6 +1083,18 @@ namespace rsx
 			}
 
 			// Note a possible rollback address
+#ifdef RPCS3_UWP
+			// Game Vault 12-12: not in the middle of a packet. Ridge Racer 7 (1715, PSYCHO) took one on an argument
+			// (0x10a13f4, the data word 0x00100000 of SET_TEXTURE_CONTROL3); every recover_fifo then restarted
+			// there, read the data as a header ("Invalid RSX method 0x4", 6x in 15 ms), desynced and hung on the
+			// Dolby screen. The request stays until the reader is between packets.
+			if (sync_point_request && !m_ctx->in_begin_end && fifo_ctrl->uwp_inside_packet())
+			{
+				if (static atomic_t<u32> s_deferred{0}; s_deferred++ < 3)
+					rsx_log.notice("UWP: rollback point not taken inside a packet (pos 0x%x), waiting for the next one", fifo_ctrl->get_pos());
+			}
+			else
+#endif
 			if (sync_point_request && !m_ctx->in_begin_end)
 			{
 				restore_point = fifo_ctrl->get_pos();

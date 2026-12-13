@@ -56,6 +56,9 @@ namespace rsx
 			m_args_ptr = m_iotable->get_addr(m_fifo_pos);
 			m_command_reg = (m_cmd & 0xffff) + m_command_inc * (((m_cmd >> 18) - count) & 0x7ff) - m_command_inc;
 			m_next_cmd_entry = position + m_remaining_commands * 4;
+#ifdef RPCS3_UWP
+			m_uwp_packet_start = 0; // unknown: no rollback point until the next packet
+#endif
 		}
 
 		void FIFO_control::set_channel(RsxDmaControl* ctrl)
@@ -378,6 +381,9 @@ namespace rsx
 
 			m_thread->last_code_jump = m_fifo_pos;
 			m_next_cmd_entry = get;
+#ifdef RPCS3_UWP
+			m_uwp_packet_start = get;
+#endif
 
 			if (spin_cmd && m_fifo_pos == get)
 			{
@@ -609,6 +615,9 @@ namespace rsx
 			ensure(!m_remaining_commands);
 			const u32 count = (m_cmd >> 18) & 0x7ff;
 
+#ifdef RPCS3_UWP
+			m_uwp_packet_start = m_fifo_pos;
+#endif
 			m_next_cmd_entry = m_fifo_pos + count * 4 + 4;
 
 			if (!count)

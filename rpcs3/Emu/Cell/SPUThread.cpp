@@ -525,6 +525,11 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write, bool lock_rsx = tr
 
 extern thread_local u64 g_tls_fault_spu;
 
+#ifdef RPCS3_UWP
+// Game Vault: SPU delay penalty wait in microseconds (acquire_pc_address below); umax = RPCS3's ms sleeps. uwp_main.cpp sets it.
+u64 g_uwp_spu_penalty_us = umax;
+#endif
+
 const extern spu_decoder<spu_itype> g_spu_itype;
 const extern spu_decoder<spu_iflag> g_spu_iflag;
 
@@ -560,6 +565,26 @@ namespace spu
 			if (atomic_instruction_table[pc_offset].observe() >= max_concurrent_instructions)
 			{
 				spu.state += cpu_flag::wait + cpu_flag::temp;
+
+#ifdef RPCS3_UWP
+				// Game Vault 12-15: on the Xbox a 1 ms sleep lasts ~2 ms (Sleep(1) measured 1990 us), so the "SPU delay
+				// penalty" put each waiting SPU to sleep 2-4 ms: Twisted Metal sat at 8.6 fps with the PPU and most SPUs
+				// idle. g_uwp_spu_penalty_us (LocalState/spu_penalty_us, re-read while running) waits that many
+				// microseconds instead, yielding the core; umax keeps RPCS3's millisecond sleeps.
+				if (const u64 wait_us = g_uwp_spu_penalty_us; wait_us != umax)
+				{
+					const u64 start = get_system_time();
+
+					while (atomic_instruction_table[pc_offset].observe() >= max_concurrent_instructions && get_system_time() - start < wait_us)
+					{
+						std::this_thread::yield();
+					}
+
+					ensure(!spu.check_state());
+					atomic_instruction_table[pc_offset]++;
+					return;
+				}
+#endif
 
 				if (timeout_ms > 0)
 				{

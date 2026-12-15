@@ -142,6 +142,8 @@ extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
 namespace vk { extern bool g_uwp_gfx_msaa_allowed; extern bool g_uwp_rt_readahead; } // vkutils/device.cpp, VKGSRender.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
+extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
+static constexpr u64 g_uwp_spu_penalty_default_us = umax; // 12-15: set after the A/B
 extern bool g_uwp_host_wait_plain, g_uwp_usleep_auto; // lv2.cpp
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -1439,6 +1441,11 @@ namespace
 			sys_log.always()("UWP: D3D12 PSO library: %s", g_uwp_pso_library ? "on" : "off");
 			// Saved pipelines build in the background while the game starts (rsx_cache.h). An empty
 			// LocalState/shader_preload_wait file brings back the wait at boot; LocalState/shader_bg_workers = 1-8.
+			// SPU delay penalty: see SPUThread.cpp acquire_pc_address. Default set from the 12-15 A/B.
+			g_uwp_spu_penalty_us = g_uwp_spu_penalty_default_us;
+			if (fs::file pf{g_local_dir + "spu_penalty_us"})
+				g_uwp_spu_penalty_us = std::min<u64>(std::strtoull(pf.to_string().c_str(), nullptr, 10), 100000);
+			sys_log.always()("UWP: SPU delay penalty wait: %s", g_uwp_spu_penalty_us == umax ? std::string("RPCS3's (ms sleeps)") : fmt::format("%u us", g_uwp_spu_penalty_us));
 			g_uwp_shader_bg_load = !fs::is_file(g_local_dir + "shader_preload_wait");
 			if (fs::file f{g_local_dir + "shader_bg_workers"})
 			{
@@ -1625,6 +1632,16 @@ namespace
 						if (manual)
 							g_uwp_usleep_host_under = v;
 						sys_log.always()("UWP: guest usleeps now %s", manual ? fmt::format("manual: under %u us wait", v) : std::string("auto"));
+					}
+					// LocalState/spu_penalty_us: the SPU delay penalty wait in us (SPUThread.cpp); no file = the default.
+					{
+						fs::file pf{g_local_dir + "spu_penalty_us"};
+						const u64 pv = pf ? std::min<u64>(std::strtoull(pf.to_string().c_str(), nullptr, 10), 100000) : g_uwp_spu_penalty_default_us;
+						if (pv != g_uwp_spu_penalty_us)
+						{
+							g_uwp_spu_penalty_us = pv;
+							sys_log.always()("UWP: SPU delay penalty wait now %s", pv == umax ? std::string("RPCS3's (ms sleeps)") : fmt::format("%u us", pv));
+						}
 					}
 					fs::file y{g_local_dir + "usleep_yield_under"};
 					const u64 yv = y ? std::min<u64>(std::strtoull(y.to_string().c_str(), nullptr, 10), 100000) : 0;

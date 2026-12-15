@@ -143,7 +143,9 @@ namespace vk { extern bool g_uwp_gfx_msaa_allowed; extern bool g_uwp_rt_readahea
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
 extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
-static constexpr u64 g_uwp_spu_penalty_default_us = umax; // 12-15: set after the A/B
+// 12-15 Series X A/B, Twisted Metal menu: RPCS3 ms sleeps 8.2 fps, 0 us 10.3, 300 us 10.7, 1000 us 10.8 (all ~11 once
+// the background pipeline build ends); Ace Combat AH stays at its 30 cap. 300 keeps a short wait for games the limit helps.
+static constexpr u64 g_uwp_spu_penalty_default_us = 300;
 extern bool g_uwp_host_wait_plain, g_uwp_usleep_auto; // lv2.cpp
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION

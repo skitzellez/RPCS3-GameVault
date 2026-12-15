@@ -466,9 +466,11 @@ namespace
 			}
 			if (!moved.empty())
 			{
-				note = fmt::format("dev_hdd0 was on %s, its drive is now %s", home, moved.substr(0, 2));
+				// Game Vault 12-15: used for this start only, hdd_home is NOT rewritten. On the owner's Series X the big
+				// drive E: dropped off and a small older stick (F:) also had an RPCS3/dev_hdd0 folder: the old code made F:
+				// the home for good, so the real saves on E: would have stayed hidden after E: came back.
+				note = fmt::format("dev_hdd0 is on %s, which is not connected; using %s for now (the same folder on another drive)", home, moved);
 				home = moved;
-				fs::write_file(home_file, fs::rewrite, home);
 			}
 			else
 			{

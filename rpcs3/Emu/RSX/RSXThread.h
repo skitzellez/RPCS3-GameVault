@@ -68,6 +68,14 @@ namespace rsx
 
 	// Emulates the CTX microprocessor core and its ucode. It has no internal codename, envydocs just call it CTX and the ISA ctxprog.
 	// It's quite an advanced thing for what it is and gets custom ucode at startup to execute. Likely managed by lv1 using the hidden CTXCTL method registers.
+#ifdef RPCS3_UWP
+	// Game Vault 12-15: the RSX thread's idle naps (FIFO empty, semaphore wait) end at once when a guest thread
+	// asks it for something (a copy-back of a render target): on the Xbox a 200 us nap lasts 1-2 ms, and in a
+	// Twisted Metal match the SPUs waited up to 72 ms per frame for the RSX thread to take their requests.
+	void uwp_rsx_wake();
+	void uwp_rsx_nap(u32 usec, const atomic_bitmask_t<eng_interrupt_reason>& mask);
+#endif
+
 	class thread : public cpu_thread, public fw_device_state
 	{
 		friend class core_renderer;
@@ -234,7 +242,12 @@ namespace rsx
 		display_engine& display_ctrl() { return m_display; }
 
 		// Callable from any thread. Asks the RSX thread to run the backend's part of the local task (render_backend::on_local_task) soon.
+#ifdef RPCS3_UWP
+		// Game Vault: also wakes the RSX thread from its idle nap (uwp_rsx_nap, RSXFIFO.cpp) at once
+		inline void raise_backend_interrupt() { eng_interrupt_mask |= rsx::backend_interrupt; uwp_rsx_wake(); }
+#else
 		inline void raise_backend_interrupt() { eng_interrupt_mask |= rsx::backend_interrupt; }
+#endif
 
 	public:
 		shared_ptr<named_thread<ppu_thread>> intr_thread;

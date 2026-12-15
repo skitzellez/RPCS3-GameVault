@@ -131,6 +131,7 @@ extern std::string g_uwp_rsx_flag_dir; // VKPipelineCompiler.cpp
 extern bool g_uwp_pso_library; // VKPipelineCompiler.cpp
 extern bool g_uwp_shader_bg_load; extern u32 g_uwp_shader_bg_workers; // VKPipelineCompiler.cpp, used in rsx_cache.h
 extern "C" void* uwp_lazy_lookup(const wchar_t* dll, const char* name); // uwp_lazyresolve.c
+namespace rsx { extern bool g_uwp_rsx_nap_wake; }
 namespace rsx { extern u32 g_uwp_rsx_idle_sleep_us; extern bool g_uwp_fifo_partial_line, g_uwp_fifo_retry_cap; } // RSXFIFO.cpp
 namespace rsx { extern atomic_t<u64> g_uwp_mem_poll_at_us, g_uwp_mem_poll_max_us; } // RSXThread.cpp
 namespace vk { extern bool g_uwp_async_present_copy; } // VKCommandStream.cpp
@@ -1389,7 +1390,8 @@ namespace
 				const u32 v = static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10));
 				rsx::g_uwp_rsx_idle_sleep_us = std::min<u32>(v, 2000);
 			}
-			sys_log.always()("UWP: RSX idle sleep: %u us", rsx::g_uwp_rsx_idle_sleep_us);
+			rsx::g_uwp_rsx_nap_wake = !fs::is_file(g_local_dir + "rsx_nap_plain");
+			sys_log.always()("UWP: RSX idle sleep: %u us (%s)", rsx::g_uwp_rsx_idle_sleep_us, rsx::g_uwp_rsx_nap_wake ? "ends at a guest request" : "plain");
 			// The FIFO cache line holding PUT is copied without the atomic re-read (RSXFIFO.cpp).
 			rsx::g_uwp_fifo_partial_line = !fs::is_file(g_local_dir + "fifo_partial_line_atomic");
 			sys_log.always()("UWP: FIFO line at PUT: %s", rsx::g_uwp_fifo_partial_line ? "plain copy" : "atomic re-read");

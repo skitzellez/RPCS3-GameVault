@@ -897,16 +897,44 @@ namespace rsx
 	// LocalState/fifo_no_retry_cap turns it off.
 	bool g_uwp_fifo_retry_cap = true;
 
-	static void uwp_idle_backoff(u64 idle_since)
+	static atomic_t<u32> g_uwp_rsx_wake_seq{0};
+	bool g_uwp_rsx_nap_wake = true; // LocalState/rsx_nap_plain turns it off (uwp_main.cpp)
+
+	void uwp_rsx_wake()
+	{
+		g_uwp_rsx_wake_seq++;
+		g_uwp_rsx_wake_seq.notify_all();
+	}
+
+	void uwp_rsx_nap(u32 usec, const atomic_bitmask_t<eng_interrupt_reason>& mask)
+	{
+		if (!g_uwp_rsx_nap_wake)
+		{
+			thread_ctrl::wait_for(usec, false);
+			return;
+		}
+
+		const u32 seq = g_uwp_rsx_wake_seq.load();
+
+		if (mask)
+		{
+			// Something is already waiting for the RSX thread
+			return;
+		}
+
+		g_uwp_rsx_wake_seq.wait(seq, atomic_wait_timeout{u64{usec} * 1000});
+	}
+
+	static void uwp_idle_backoff(u64 idle_since, const atomic_bitmask_t<eng_interrupt_reason>& mask)
 	{
 		uwp_rsx_scope uwp_scope(uwp_phase_fifo_idle);
 		if (g_uwp_rsx_idle_sleep_us && get_system_time() - idle_since >= 1000)
-			thread_ctrl::wait_for(g_uwp_rsx_idle_sleep_us, false);
+			uwp_rsx_nap(g_uwp_rsx_idle_sleep_us, mask);
 		else
 			std::this_thread::yield();
 	}
 #else
-	static void uwp_idle_backoff(u64)
+	static void uwp_idle_backoff(u64, const atomic_bitmask_t<eng_interrupt_reason>&)
 	{
 		std::this_thread::yield();
 	}
@@ -945,7 +973,7 @@ namespace rsx
 				}
 				else
 				{
-					uwp_idle_backoff(performance_counters.FIFO_idle_timestamp);
+					uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask);
 				}
 
 				return;
@@ -986,7 +1014,7 @@ namespace rsx
 #ifdef RPCS3_UWP
 					else if (performance_counters.state == FIFO::state::spinning)
 					{
-						uwp_idle_backoff(performance_counters.FIFO_idle_timestamp);
+						uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask);
 					}
 #endif
 

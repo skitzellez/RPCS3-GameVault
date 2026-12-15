@@ -135,7 +135,7 @@ namespace rsx
 				// Portal 2; Wolverine's menu showed RSX 98% busy while idle 91%. LocalState/rsx_idle_sleep.
 				if (g_uwp_rsx_idle_sleep_us && get_system_time() - start >= 1000)
 				{
-					thread_ctrl::wait_for(g_uwp_rsx_idle_sleep_us, false);
+					rsx::uwp_rsx_nap(g_uwp_rsx_idle_sleep_us, RSX(ctx)->eng_interrupt_mask);
 					continue;
 				}
 #endif

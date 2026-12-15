@@ -104,6 +104,7 @@ namespace rsx
 #ifdef RPCS3_UWP
 		std::unique_ptr<named_thread<std::function<void()>>> m_uwp_bg;
 		atomic_t<bool> m_uwp_bg_abort{false};
+		bool m_uwp_bg_low_prio = false;
 #endif
 
 		bool uwp_aborted() const
@@ -127,6 +128,11 @@ namespace rsx
 
 			std::function<void(u32)> shader_load_worker = [&](u32 stop_at)
 			{
+#ifdef RPCS3_UWP
+				// Background build (load() below): below the game's threads, so the first minutes stay playable
+				if (m_uwp_bg_low_prio)
+					thread_ctrl::set_native_priority(-1);
+#endif
 				u32 pos;
 				// Processed is incremented before work starts in order to avoid two workers working on the same shader
 				while (((pos = processed++) < stop_at) && !Emu.IsStopped() && !uwp_aborted())
@@ -177,6 +183,11 @@ namespace rsx
 
 			std::function<void(u32)> shader_comp_worker = [&](u32 stop_at)
 			{
+#ifdef RPCS3_UWP
+				// Background build (load() below): below the game's threads, so the first minutes stay playable
+				if (m_uwp_bg_low_prio)
+					thread_ctrl::set_native_priority(-1);
+#endif
 				u32 pos;
 				// Processed is incremented before work starts in order to avoid two workers working on the same shader
 				while (((pos = processed++) < stop_at) && !Emu.IsStopped() && !dlg->skip_requested() && !uwp_aborted())
@@ -347,6 +358,7 @@ namespace rsx
 					m_uwp_bg = std::make_unique<named_thread<std::function<void()>>>("Shader Preload", std::function<void()>(
 						[this, workers, entry_count, directory_path = std::move(directory_path), entries = std::move(entries)]() mutable
 					{
+						m_uwp_bg_low_prio = true;
 						const u64 start = get_system_time();
 						auto unpacked = std::make_unique<unpacked_type>();
 						uwp_silent_loading_dialog quiet;

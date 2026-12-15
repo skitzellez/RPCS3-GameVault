@@ -903,6 +903,12 @@ VKGSRender::~VKGSRender()
 		return;
 	}
 
+#ifdef RPCS3_UWP
+	// The saved pipelines may still be building in the background (rsx_cache.h): stop that first.
+	if (m_shaders_cache)
+		m_shaders_cache->uwp_stop_background();
+#endif
+
 	//Wait for device to finish up with resources
 	vkDeviceWaitIdle(*m_device);
 

@@ -20,6 +20,27 @@
 #ifdef RPCS3_UWP
 // RPCS3 for Game Vault: shaders other players shared for this game, taken before the cache is read (uwp/app/uwp_shader_share.cpp)
 namespace uwp_shader_share { void on_cache_load(const std::string& root_path, const std::string& pipeline_class, const std::string& version); }
+
+// RPCS3 for Game Vault: the pipelines saved on disk are built in the background while the game already runs
+// (Twisted Metal waited 78 s at every start for 4,527 of them). uwp_main.cpp sets these.
+extern bool g_uwp_shader_bg_load;   // LocalState/shader_preload_wait turns it off (the old wait at boot)
+extern u32 g_uwp_shader_bg_workers; // LocalState/shader_bg_workers, 1-8 (default 3)
+
+namespace rsx
+{
+	// Progress dialog that shows nothing: the background load must not open RPCS3's blocking box.
+	struct uwp_silent_loading_dialog final : shader_loading_dialog
+	{
+		void create(const std::string&, const std::string&) override {}
+		void update_msg(u32, std::string) override {}
+		void inc_value(u32, u32) override {}
+		void set_value(u32, u32) override {}
+		void set_limit(u32, u32) override {}
+		void refresh() override {}
+		void close() override {}
+		void enable_hold_to_skip() override {}
+	};
+}
 #endif
 
 namespace rsx
@@ -79,6 +100,20 @@ namespace rsx
 
 		backend_storage& m_storage;
 
+#ifdef RPCS3_UWP
+		std::unique_ptr<named_thread<std::function<void()>>> m_uwp_bg;
+		atomic_t<bool> m_uwp_bg_abort{false};
+#endif
+
+		bool uwp_aborted() const
+		{
+#ifdef RPCS3_UWP
+			return m_uwp_bg_abort.load();
+#else
+			return false;
+#endif
+		}
+
 		static std::string get_message(u32 index, u32 processed, u32 entry_count)
 		{
 			return fmt::format("%s pipeline object %u of %u", index == 0 ? "Loading" : "Compiling", processed, entry_count);
@@ -93,7 +128,7 @@ namespace rsx
 			{
 				u32 pos;
 				// Processed is incremented before work starts in order to avoid two workers working on the same shader
-				while (((pos = processed++) < stop_at) && !Emu.IsStopped())
+				while (((pos = processed++) < stop_at) && !Emu.IsStopped() && !uwp_aborted())
 				{
 					fs::dir_entry tmp = entries[pos];
 
@@ -143,7 +178,7 @@ namespace rsx
 			{
 				u32 pos;
 				// Processed is incremented before work starts in order to avoid two workers working on the same shader
-				while (((pos = processed++) < stop_at) && !Emu.IsStopped() && !dlg->skip_requested())
+				while (((pos = processed++) < stop_at) && !Emu.IsStopped() && !dlg->skip_requested() && !uwp_aborted())
 				{
 					auto& entry = unpacked[pos];
 					m_storage.add_pipeline_entry(std::get<1>(entry), std::get<2>(entry), std::get<0>(entry), std::forward<Args>(args)...);
@@ -190,7 +225,7 @@ namespace rsx
 					}
 
 					update_skip(now);
-				} while (stop_at < entry_count && !Emu.IsStopped() && !dlg->skip_requested());
+				} while (stop_at < entry_count && !Emu.IsStopped() && !dlg->skip_requested() && !uwp_aborted());
 			}
 			else
 			{
@@ -201,11 +236,11 @@ namespace rsx
 
 				u32 current_progress = 0;
 				u32 last_update_progress = 0;
-				while ((current_progress < entry_count) && !Emu.IsStopped() && !dlg->skip_requested())
+				while ((current_progress < entry_count) && !Emu.IsStopped() && !dlg->skip_requested() && !uwp_aborted())
 				{
 					thread_ctrl::wait_for(16'000); // Around 60fps should be good enough
 
-					if (Emu.IsStopped()) break;
+					if (Emu.IsStopped() || uwp_aborted()) break;
 
 					update_skip(steady_clock::now());
 
@@ -220,7 +255,7 @@ namespace rsx
 				}
 			}
 
-			if (!Emu.IsStopped() && !dlg->skip_requested())
+			if (!Emu.IsStopped() && !dlg->skip_requested() && !uwp_aborted())
 			{
 				ensure(processed == entry_count);
 			}
@@ -241,6 +276,21 @@ namespace rsx
 				}
 			}
 		}
+
+#ifdef RPCS3_UWP
+		~shaders_cache()
+		{
+			uwp_stop_background();
+		}
+
+		// Ends the background pipeline build (load) and waits for its workers: call before the pipelines,
+		// the pipe compiler or the device go away.
+		void uwp_stop_background()
+		{
+			m_uwp_bg_abort = true;
+			m_uwp_bg.reset();
+		}
+#endif
 
 		template <typename... Args>
 		void load(shader_loading_dialog* dlg, Args&& ...args)
@@ -280,6 +330,36 @@ namespace rsx
 				return;
 
 			root.rewind();
+
+#ifdef RPCS3_UWP
+			// RPCS3 for Game Vault: the game starts now and the saved pipelines are built behind it by a few workers.
+			// A draw that needs one before it is built compiles it the usual async way (Async Recompiler), so at worst
+			// an object shows up a moment late in the first seconds. Before: the boot waited for all of them on the
+			// "Compiling pipeline object" screen (Twisted Metal: 78 s for 4,527, at every start).
+			if constexpr (sizeof...(Args) == 0)
+			{
+				if (g_uwp_shader_bg_load)
+				{
+					const u32 workers = std::clamp<u32>(g_uwp_shader_bg_workers, 1, 8);
+					rsx_log.notice("UWP: building %u saved pipelines in the background (%u workers); the game starts now", entry_count, workers);
+					m_uwp_bg_abort = false;
+					m_uwp_bg = std::make_unique<named_thread<std::function<void()>>>("Shader Preload", std::function<void()>(
+						[this, workers, entry_count, directory_path = std::move(directory_path), entries = std::move(entries)]() mutable
+					{
+						const u64 start = get_system_time();
+						auto unpacked = std::make_unique<unpacked_type>();
+						uwp_silent_loading_dialog quiet;
+						load_shaders(workers, *unpacked, directory_path, entries, entry_count, &quiet);
+						const u64 loaded = get_system_time();
+						const u32 count = unpacked->size();
+						compile_shaders(workers, *unpacked, count, &quiet, steady_clock::time_point::max());
+						rsx_log.notice("UWP: background pipeline build %s: %u pipelines, %.1f s reading shaders + %.1f s building",
+							uwp_aborted() || Emu.IsStopped() ? "stopped" : "done", count, (loaded - start) / 1e6, (get_system_time() - loaded) / 1e6);
+					}));
+					return;
+				}
+			}
+#endif
 
 			// Progress dialog
 			std::unique_ptr<shader_loading_dialog> fallback_dlg;

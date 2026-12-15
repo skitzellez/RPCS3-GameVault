@@ -33,6 +33,8 @@ bool g_gv_nocull = false, g_gv_nodepth = false, g_gv_noclamp = false;
 // (VKGSRender.cpp sets it), loaded at start and saved in the background after new pipelines.
 std::string g_uwp_pipeline_cache_path;
 bool g_uwp_pso_library = false;
+bool g_uwp_shader_bg_load = true; // rsx_cache.h
+u32 g_uwp_shader_bg_workers = 3;
 #endif
 
 namespace vk

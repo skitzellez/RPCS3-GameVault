@@ -129,6 +129,7 @@ extern u32 g_uwp_pipeline_limit; // VKPresent.cpp
 extern bool g_uwp_static_pipeline_state; // VKPipelineCompiler.cpp
 extern std::string g_uwp_rsx_flag_dir; // VKPipelineCompiler.cpp
 extern bool g_uwp_pso_library; // VKPipelineCompiler.cpp
+extern bool g_uwp_shader_bg_load; extern u32 g_uwp_shader_bg_workers; // VKPipelineCompiler.cpp, used in rsx_cache.h
 extern "C" void* uwp_lazy_lookup(const wchar_t* dll, const char* name); // uwp_lazyresolve.c
 namespace rsx { extern u32 g_uwp_rsx_idle_sleep_us; extern bool g_uwp_fifo_partial_line, g_uwp_fifo_retry_cap; } // RSXFIFO.cpp
 namespace rsx { extern atomic_t<u64> g_uwp_mem_poll_at_us, g_uwp_mem_poll_max_us; } // RSXThread.cpp
@@ -1436,6 +1437,16 @@ namespace
 			// Off by default: on .51 CreatePipelineLibrary removed the D3D12 device on the Xbox.
 			g_uwp_pso_library = fs::is_file(g_local_dir + "pso_library") && !fs::is_file(g_local_dir + "no_pso_library");
 			sys_log.always()("UWP: D3D12 PSO library: %s", g_uwp_pso_library ? "on" : "off");
+			// Saved pipelines build in the background while the game starts (rsx_cache.h). An empty
+			// LocalState/shader_preload_wait file brings back the wait at boot; LocalState/shader_bg_workers = 1-8.
+			g_uwp_shader_bg_load = !fs::is_file(g_local_dir + "shader_preload_wait");
+			if (fs::file f{g_local_dir + "shader_bg_workers"})
+			{
+				const u32 v = static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10));
+				if (v >= 1 && v <= 8)
+					g_uwp_shader_bg_workers = v;
+			}
+			sys_log.always()("UWP: saved pipelines: %s", g_uwp_shader_bg_load ? fmt::format("built in the background, %u workers", g_uwp_shader_bg_workers) : std::string("built before the game starts"));
 			g_mem_watch = !fs::is_file(g_local_dir + "no_mem_watch");
 			sys_log.always()("UWP: app memory poll every second: %s", g_mem_watch ? "on" : "off");
 			g_uwp_um_wait = fs::is_file(g_local_dir + "um_wait");

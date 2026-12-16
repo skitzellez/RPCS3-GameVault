@@ -728,20 +728,50 @@ namespace
 	f64 s_job_ms = 0;
 	bool s_dump_done = false;
 
-	void copy_guest(std::vector<u8>& out, u32 from, u32 size)
+	// 1742 hung on the first range: a page RPCS3 maps but the Xbox app has not committed yet (lazy commit) faults on the
+	// first touch, and on a thread that is no emulator thread that fault never returned. Each 4 KB page is now asked first
+	// (VirtualQuery: committed and readable), others are written as zeros.
+	bool host_readable(const void* ptr)
 	{
-		out.assign(size, 0);
-		for (u32 at = 0; at < size; at += 4096)
-			if (vm::check_addr(from + at))
-				std::memcpy(out.data() + at, vm::get_super_ptr<u8>(from + at), std::min<u32>(4096, size - at)); // no page protection here
+		MEMORY_BASIC_INFORMATION mem{};
+		if (!VirtualQuery(ptr, &mem, sizeof(mem)) || mem.State != MEM_COMMIT)
+			return false;
+		const DWORD p = mem.Protect & 0xff;
+		return !(mem.Protect & PAGE_GUARD) && p != PAGE_NOACCESS && p != PAGE_EXECUTE;
 	}
 
+	u32 copy_guest(std::vector<u8>& out, u32 from, u32 size)
+	{
+		out.assign(size, 0);
+		u32 copied = 0;
+		for (u32 at = 0; at < size; at += 4096)
+		{
+			const u8* src = vm::get_super_ptr<u8>(from + at);
+			if (vm::check_addr(from + at) && host_readable(src))
+				std::memcpy(out.data() + at, src, std::min<u32>(4096, size - at)), copied++;
+		}
+		return copied;
+	}
+
+	// In pieces of 4 MB, one file each, with a log line per piece (a hang shows where)
 	bool dump_range(const std::string& dir, const char* name, u32 from, u32 size)
 	{
-		std::vector<u8> data;
-		copy_guest(data, from, size);
-		return fs::write_file(dir + fmt::format("%s_%08x.bin", name, from), fs::rewrite, data);
+		bool ok = true;
+		for (u32 at = 0; at < size; at += 0x400000)
+		{
+			const u32 part = std::min<u32>(0x400000, size - at);
+			sys_log.always()("UWP: Twisted Metal dump: %s 0x%08x (%u KB)...", name, from + at, part >> 10);
+			std::vector<u8> data;
+			const u32 pages = copy_guest(data, from + at, part);
+			const bool w = fs::write_file(dir + fmt::format("%s_%08x.bin", name, from + at), fs::rewrite, data);
+			sys_log.always()("UWP: Twisted Metal dump: %s 0x%08x: %u of %u pages readable, %s", name, from + at, pages, part / 4096, w ? "written" : "NOT written");
+			ok &= w;
+		}
+		return ok;
 	}
+
+	void dump_memory(std::string dir, f64 job_ms);
+	atomic_t<bool> s_dump_running{false};
 }
 
 void uwp_tm_dump_tick()
@@ -751,7 +781,13 @@ void uwp_tm_dump_tick()
 	const f64 ms = s_last && now > s_last ? std::min<u64>(now - s_last, 20'000) / 1000. : 0.;
 	s_last = now;
 
-	if (s_dump_done || !ms || !Emu.IsRunning() || Emu.GetTitleID() != "BCUS98106" || !g_fxo->is_init<id_manager::id_map<named_thread<ppu_thread>>>() || !g_fxo->is_init<id_manager::id_map<named_thread<spu_thread>>>())
+	static const bool s_mem_only = []
+	{
+		fs::file f{g_uwp_chain_dir + "tm_dump"};
+		return f && f.to_string().find("mem") != umax;
+	}();
+
+	if (s_dump_running || s_dump_done || !ms || !Emu.IsRunning() || Emu.GetTitleID() != "BCUS98106" || !g_fxo->is_init<id_manager::id_map<named_thread<ppu_thread>>>() || !g_fxo->is_init<id_manager::id_map<named_thread<spu_thread>>>())
 		return;
 
 	if (!uwp_game_is_played())
@@ -782,7 +818,7 @@ void uwp_tm_dump_tick()
 
 		// Two copies of the local storage for each piece of code that takes real time, at different moments
 		static u32 s_files = 0;
-		if (s_files < 64 && ((job.snaps == 0 && job.ms >= 20) || (job.snaps == 1 && job.ms >= 200)))
+		if (!s_mem_only && s_files < 64 && ((job.snaps == 0 && job.ms >= 20) || (job.snaps == 1 && job.ms >= 200)))
 		{
 			std::vector<u8> data(spu.ls, spu.ls + SPU_LS_SIZE);
 			const auto* regs = reinterpret_cast<const u8*>(spu.gpr.data());
@@ -804,13 +840,33 @@ void uwp_tm_dump_tick()
 		sys_log.always()("UWP: Twisted Metal dump: %.0f of 60 s of post-processing sampled, stay in the match", s_job_ms / 1000.);
 	}
 
-	if (s_job_ms < 60'000)
+	if (s_job_ms < 60'000 && !(s_mem_only && s_job_ms >= 1'000))
 		return;
 
 	s_dump_done = true;
+
+	// On its own thread: the app's main loop must keep running whatever the copy does
+	s_dump_running = true;
+	std::thread([dir, ms = s_job_ms]() { dump_memory(dir, ms); s_dump_running = false; }).detach();
+}
+
+namespace
+{
+void dump_memory(std::string dir, f64 job_ms)
+{
+	if (!Emu.IsRunning() || !g_fxo->is_init<id_manager::id_map<named_thread<ppu_thread>>>())
+		return;
+
 	fs::create_path(dir);
 
-	std::string index = fmt::format("post-processing sampled for %.0f ms\nSPU code by time (hash, LS page, ms, copies):\n", s_job_ms);
+	// Reads that never fault (see host_readable)
+	const auto safe32 = [](u32 addr) -> u32
+	{
+		addr &= -4;
+		return vm::check_addr(addr) && host_readable(vm::get_super_ptr<u8>(addr)) ? +*vm::get_super_ptr<be_t<u32>>(addr) : 0;
+	};
+
+	std::string index = fmt::format("post-processing sampled for %.0f ms\nSPU code by time (hash, LS page, ms, copies):\n", job_ms);
 	std::vector<std::pair<f64, u64>> order;
 	for (const auto& [hash, job] : s_jobs)
 		order.emplace_back(job.ms, hash);
@@ -829,17 +885,21 @@ void uwp_tm_dump_tick()
 		index += "\n stack return addresses:";
 		for (u32 sp = static_cast<u32>(ppu.gpr[1]), n = 0; n < 16; n++)
 		{
-			const u32 next = read_guest32(sp + 4);
+			const u32 next = safe32(sp + 4);
 			if (next <= sp || !vm::check_addr(next + 20))
 				break;
-			fmt::append(index, " 0x%x", read_guest32(next + 20));
+			fmt::append(index, " 0x%x", safe32(next + 20));
 			sp = next;
 		}
 		index += "\n";
 	});
 
+	// The list first: it is small and says what the rest is
+	bool ok = fs::write_file(dir + "index.txt", fs::rewrite, index);
+	sys_log.always()("UWP: Twisted Metal dump: index.txt %s", ok ? "written" : "NOT written");
+
 	// The game's program and its data; the SPURS and job queue objects; the labels the RSX and the jobs use
-	bool ok = dump_range(dir, "main", 0x10000, 0x1bf0000);
+	ok &= dump_range(dir, "main", 0x10000, 0x1bf0000);
 	ok &= dump_range(dir, "spurs", 0x40000000, 0x100000);
 	ok &= dump_range(dir, "labels", 0x50300000, 0x10000);
 
@@ -849,7 +909,7 @@ void uwp_tm_dump_tick()
 	const auto scan = [&](u32 from, u32 size)
 	{
 		for (u32 a = from; a < from + size; a += 4)
-			if (const u32 v = read_guest32(a) & ~0x3ffu; v >= 0x1c00000 && v - 0x40000000 >= 0x100000 && seen.size() < 4096 && vm::check_addr(v) && seen.emplace(v, true).second)
+			if (const u32 v = safe32(a) & ~0x3ffu; v >= 0x1c00000 && v - 0x40000000 >= 0x100000 && seen.size() < 4096 && vm::check_addr(v) && host_readable(vm::get_super_ptr<u8>(v)) && seen.emplace(v, true).second)
 				todo.push_back(v);
 	};
 	scan(0x40021000, 0x4000);
@@ -861,11 +921,12 @@ void uwp_tm_dump_tick()
 		const be_t<u32> head = v;
 		const auto* bytes = reinterpret_cast<const u8*>(&head);
 		blocks.insert(blocks.end(), bytes, bytes + 4);
-		const u8* data = vm::get_super_ptr<u8>(v);
-		blocks.insert(blocks.end(), data, data + 0x400);
+		std::vector<u8> data;
+		copy_guest(data, v, 0x400);
+		blocks.insert(blocks.end(), data.begin(), data.end());
 	}
 	ok &= fs::write_file(dir + "job_blocks.bin", fs::rewrite, blocks);
-	ok &= fs::write_file(dir + "index.txt", fs::rewrite, index);
 
 	sys_log.always()("UWP: Twisted Metal dump %s: LocalState/tm_dump_out (%u code pieces, %u job blocks)", ok ? "done" : "FAILED to write a file", ::size32(s_jobs), ::size32(todo));
+}
 }

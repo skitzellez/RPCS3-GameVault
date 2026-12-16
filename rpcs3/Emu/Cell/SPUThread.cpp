@@ -528,6 +528,51 @@ extern thread_local u64 g_tls_fault_spu;
 #ifdef RPCS3_UWP
 // Game Vault: SPU delay penalty wait in microseconds (acquire_pc_address below); umax = RPCS3's ms sleeps. uwp_main.cpp sets it.
 u64 g_uwp_spu_penalty_us = umax;
+
+#ifdef RPCS3_UWP
+#include <map>
+// Test runs (LocalState/spu_sample, needs "SPU Profiler: true" for the function names): uwp_main calls this every
+// 10 ms tick; every 10 s it logs, per SPU thread, how often it was waiting and which SPU functions it was in.
+// Finds what keeps one SPU at 99% while the others wait (Twisted Metal match, 12-16).
+void uwp_spu_sample_tick(bool report)
+{
+	struct per_spu { u64 samples = 0, waiting = 0, res = 0; std::unordered_map<u64, u64> hashes; std::string name; };
+	static std::map<u32, per_spu> s_spus;
+
+	idm::select<named_thread<spu_thread>>([&](u32 id, spu_thread& spu)
+	{
+		auto& p = s_spus[id];
+		if (p.name.empty())
+			if (auto n = spu.spu_tname.load())
+				p.name = *n;
+		p.samples++;
+		const auto state = +spu.state;
+		if (::is_paused(state) || ::is_stopped(state) || state & cpu_flag::wait)
+		{
+			p.waiting++;
+			return;
+		}
+		if (spu.raddr)
+			p.res++;
+		p.hashes[atomic_storage<u64>::load(spu.block_hash)]++;
+	});
+
+	if (!report)
+		return;
+
+	for (auto& [id, p] : s_spus)
+	{
+		std::vector<std::pair<u64, u64>> top(p.hashes.begin(), p.hashes.end());
+		std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+		std::string text;
+		for (usz i = 0; i < top.size() && i < 6; i++)
+			fmt::append(text, " %s %.0f%%;", spu_block_hash{top[i].first}, 100. * top[i].second / std::max<u64>(p.samples, 1));
+		spu_log.always()("UWP SPU sample: 0x%x %s: %u samples, waiting %.0f%%, holding a reservation %.0f%% | top:%s", id, p.name, p.samples,
+			100. * p.waiting / std::max<u64>(p.samples, 1), 100. * p.res / std::max<u64>(p.samples, 1), text);
+	}
+	s_spus.clear();
+}
+#endif
 #endif
 
 const extern spu_decoder<spu_itype> g_spu_itype;

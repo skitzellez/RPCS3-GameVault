@@ -144,6 +144,8 @@ namespace vk { extern bool g_uwp_gfx_msaa_allowed; extern bool g_uwp_rt_readahea
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
 extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
+void uwp_spu_sample_tick(bool report); // SPUThread.cpp
+static bool g_uwp_spu_sample = false;
 // 12-15 Series X A/B, Twisted Metal menu: RPCS3 ms sleeps 8.2 fps, 0 us 10.3, 300 us 10.7, 1000 us 10.8 (all ~11 once
 // the background pipeline build ends); Ace Combat AH stays at its 30 cap. 300 keeps a short wait for games the limit helps.
 static constexpr u64 g_uwp_spu_penalty_default_us = 300;
@@ -1621,6 +1623,9 @@ namespace
 				run_main_thread_queue();
 				Sleep(10);
 				run_autotest();
+				// Test runs: LocalState/spu_sample samples the SPU threads every tick and logs every 10 s
+				if (g_uwp_spu_sample)
+					uwp_spu_sample_tick(ticks % 1000 == 0);
 
 				// Test runs (not for release): an empty LocalState/stop_now ends the running game, so a remote A/B run
 				// can start the next game from Game Vault without the pause menu (Device Portal can't stop RPCS3).
@@ -1629,6 +1634,7 @@ namespace
 				// between games without closing the app (closing it froze the app on 12-11).
 				if (ticks % 100 == 25)
 				{
+					g_uwp_spu_sample = fs::is_file(g_local_dir + "spu_sample");
 					fs::file f{g_local_dir + "usleep_host_under"};
 					const bool manual = !!f;
 					const u64 v = manual ? std::min<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 100000) : g_uwp_usleep_host_under;

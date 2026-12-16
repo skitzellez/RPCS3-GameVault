@@ -145,6 +145,7 @@ extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
 extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
 void uwp_spu_sample_tick(bool report); // SPUThread.cpp
+extern bool g_uwp_spu_penalty_block, g_uwp_spu_penalty_repeat_only, g_uwp_spu_sites, g_uwp_spu_branch_cache; // SPUThread.cpp
 static bool g_uwp_spu_sample = false;
 // 12-15 Series X A/B, Twisted Metal menu: RPCS3 ms sleeps 8.2 fps, 0 us 10.3, 300 us 10.7, 1000 us 10.8 (all ~11 once
 // the background pipeline build ends); Ace Combat AH stays at its 30 cap. 300 keeps a short wait for games the limit helps.
@@ -1454,6 +1455,17 @@ namespace
 			if (fs::file pf{g_local_dir + "spu_penalty_us"})
 				g_uwp_spu_penalty_us = std::min<u64>(std::strtoull(pf.to_string().c_str(), nullptr, 10), 100000);
 			sys_log.always()("UWP: SPU delay penalty wait: %s", g_uwp_spu_penalty_us == umax ? std::string("RPCS3's (ms sleeps)") : fmt::format("%u us", g_uwp_spu_penalty_us));
+			// 12-16 (Twisted Metal, one SPU on the critical path): penalty waiters sleep until woken instead of a yield loop
+			// (LocalState/spu_penalty_yield = old loop), and only SPUs repeating the same MFC command are held back
+			// (LocalState/spu_penalty_all = every SPU, as RPCS3). Both only matter with "Preferred SPU Threads" above 0.
+			g_uwp_spu_penalty_block = !fs::is_file(g_local_dir + "spu_penalty_yield");
+			g_uwp_spu_penalty_repeat_only = !fs::is_file(g_local_dir + "spu_penalty_all");
+			sys_log.always()("UWP: SPU delay penalty: %s, holds back %s", g_uwp_spu_penalty_block ? "sleeps until woken" : "yield loop",
+				g_uwp_spu_penalty_repeat_only ? "only SPUs repeating an MFC command" : "every SPU (RPCS3)");
+			// SPU LLVM indirect branch cache (SPULLVMRecompiler.cpp): returns and BISL calls jump to the program last
+			// entered at that PC (its code check still runs). LocalState/spu_no_branch_cache = every one through the dispatcher.
+			g_uwp_spu_branch_cache = !fs::is_file(g_local_dir + "spu_no_branch_cache");
+			sys_log.always()("UWP: SPU indirect branch cache: %s", g_uwp_spu_branch_cache ? "on" : "off");
 			g_uwp_shader_bg_load = !fs::is_file(g_local_dir + "shader_preload_wait");
 			if (fs::file f{g_local_dir + "shader_bg_workers"})
 			{
@@ -1635,6 +1647,7 @@ namespace
 				if (ticks % 100 == 25)
 				{
 					g_uwp_spu_sample = fs::is_file(g_local_dir + "spu_sample");
+					g_uwp_spu_sites = g_uwp_spu_sample;
 					fs::file f{g_local_dir + "usleep_host_under"};
 					const bool manual = !!f;
 					const u64 v = manual ? std::min<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 100000) : g_uwp_usleep_host_under;

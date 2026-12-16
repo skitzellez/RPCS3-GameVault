@@ -1121,7 +1121,7 @@ namespace
 				// Driver Recovery Timeout 10 s (default 1 s): story event 1 waited over 1 s on an RSX semaphore the SPUs release
 				// (frames of 1 s), RSX gave up 13 times and then read a broken command buffer (RSXFIFO fetch_u32, stop at 9 min).
 				// Players' logs: 39 timeouts in 8 Twisted Metal runs, 3 stopped. Xbox 2026-12-04: same event 5 min, no stop, ~6.6 fps.
-				{"BCUS98106", "Twisted Metal", "Core:\n  Stub PPU Traps: 1\nVideo:\n  Disable Asynchronous Memory Manager: true\n  Driver Recovery Timeout: 10000000\nNet:\n  Internet enabled: Disconnected\n"},
+				{"BCUS98106", "Twisted Metal", "Core:\n  Stub PPU Traps: 1\n  SPU Block Size: Mega\nVideo:\n  Disable Asynchronous Memory Manager: true\n  Driver Recovery Timeout: 10000000\nNet:\n  Internet enabled: Disconnected\n"},
 				{"BCES01084", "Twisted Metal", "Core:\n  Stub PPU Traps: 1\nVideo:\n  Disable Asynchronous Memory Manager: true\n  Driver Recovery Timeout: 10000000\nNet:\n  Internet enabled: Disconnected\n"},
 			};
 

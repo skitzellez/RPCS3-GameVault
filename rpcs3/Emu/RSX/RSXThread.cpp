@@ -66,6 +66,8 @@ extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern atomic_t<u64> g_uwp_usleep_hist[5]; // lv2.cpp
 extern u64 g_uwp_usleep_host_under; extern bool g_uwp_usleep_auto; // lv2.cpp
 extern atomic_t<u64> g_uwp_user_cmd_timeouts; // sys_rsx.cpp
+extern bool g_uwp_handoff; // lv2.cpp (LocalState/handoff_stats)
+std::string uwp_handoff_frame(bool log); // lv2.cpp
 #endif
 extern thread_local std::string(*g_tls_log_prefix)();
 extern bool _sys_rsx_send_event(rsx::context* ctx, u64 data1, u64 event_flags, u64 data3, std::unique_lock<shared_mutex>* lock);
@@ -75,6 +77,7 @@ namespace vk
 {
 	extern atomic_t<u64> g_uwp_fence_wait_us, g_uwp_fence_waits; // VK/vkutils/sync.cpp
 	extern atomic_t<u64> g_uwp_pipelines_created; // VK/VKPipelineCompiler.cpp
+	void uwp_pipeline_note_frame(u32 draws); // VK/VKPipelineCompiler.cpp
 	extern atomic_t<u64> g_uwp_submit_us, g_uwp_present_wait_us, g_uwp_present_copy_us; // VK/VKCommandStream.cpp
 }
 #endif
@@ -2539,6 +2542,15 @@ namespace rsx
 					st.draw_calls, st.submit_count, st.setup_time / 1000., st.vertex_upload_time / 1000., st.textures_upload_time / 1000., st.draw_exec_time / 1000.,
 					st.program_cache_lookups_ellided, st.program_cache_lookups_total);
 			}
+			// Hand-off timing (lv2.cpp, LocalState/handoff_stats): what the game's threads waited on in this frame
+			if (g_uwp_handoff)
+			{
+				const bool log = s_last_flip && (now - s_last_flip >= 250'000 || uwp_hitch);
+				if (const std::string waits = uwp_handoff_frame(log); log)
+					rsx_log.notice("UWP hitch waits (%.0f ms frame): %s", (now - s_last_flip) / 1000., waits);
+			}
+			// Background pipeline build (VKPipelineCompiler.cpp): a frame with many draws = the game is being played
+			vk::uwp_pipeline_note_frame(ctx->stats.draw_calls);
 			// Telemetry: frames of 100 ms or more and 2.5x the average (longer than 30 s is a pause), the longest 5 per window.
 			if (g_uwp_perf_sink && uwp_avg_us && uwp_frame_us >= 100'000 && uwp_frame_us * 2 >= uwp_avg_us * 5 && uwp_frame_us < 30'000'000)
 			{

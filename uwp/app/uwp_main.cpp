@@ -131,6 +131,8 @@ extern bool g_uwp_static_pipeline_state; // VKPipelineCompiler.cpp
 extern std::string g_uwp_rsx_flag_dir; // VKPipelineCompiler.cpp
 extern bool g_uwp_pso_library; // VKPipelineCompiler.cpp
 extern bool g_uwp_shader_bg_load; extern u32 g_uwp_shader_bg_workers; // VKPipelineCompiler.cpp, used in rsx_cache.h
+extern bool g_uwp_shader_bg_yield, g_uwp_shader_bg_cap, g_uwp_shader_demand_first; // VKPipelineCompiler.cpp
+extern u32 g_uwp_shader_bg_play_workers, g_uwp_shader_bg_play_draws; // VKPipelineCompiler.cpp
 extern "C" void* uwp_lazy_lookup(const wchar_t* dll, const char* name); // uwp_lazyresolve.c
 namespace rsx { extern bool g_uwp_rsx_nap_wake; }
 namespace rsx { extern u32 g_uwp_rsx_idle_sleep_us; extern bool g_uwp_fifo_partial_line, g_uwp_fifo_retry_cap; } // RSXFIFO.cpp
@@ -146,6 +148,8 @@ extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
 extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
 void uwp_spu_sample_tick(bool report); // SPUThread.cpp
+extern bool g_uwp_handoff; // lv2.cpp
+void uwp_handoff_report(f64 secs); // lv2.cpp
 static bool g_uwp_spu_sample = false;
 // 12-15 Series X A/B, Twisted Metal menu: RPCS3 ms sleeps 8.2 fps, 0 us 10.3, 300 us 10.7, 1000 us 10.8 (all ~11 once
 // the background pipeline build ends); Ace Combat AH stays at its 30 cap. 300 keeps a short wait for games the limit helps.
@@ -1507,6 +1511,18 @@ namespace
 					g_uwp_shader_bg_workers = v;
 			}
 			sys_log.always()("UWP: saved pipelines: %s", g_uwp_shader_bg_load ? fmt::format("built in the background, %u workers", g_uwp_shader_bg_workers) : std::string("built before the game starts"));
+			// 12-16: keep that background build out of the gameplay (VKPipelineCompiler.cpp)
+			g_uwp_shader_bg_yield = !fs::is_file(g_local_dir + "shader_bg_always");
+			g_uwp_shader_bg_cap = !fs::is_file(g_local_dir + "shader_bg_all");
+			g_uwp_shader_demand_first = !fs::is_file(g_local_dir + "shader_demand_plain");
+			if (fs::file f{g_local_dir + "shader_bg_play_workers"})
+				g_uwp_shader_bg_play_workers = std::min<u32>(static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10)), 8);
+			if (fs::file f{g_local_dir + "shader_bg_play_draws"})
+				g_uwp_shader_bg_play_draws = std::max<u32>(static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10)), 1);
+			sys_log.always()("UWP: background pipeline build: %s; %s; pipelines the game waits for: %s",
+				g_uwp_shader_bg_yield ? fmt::format("%u workers in frames of %u+ draws, stops while the game needs one", g_uwp_shader_bg_play_workers, g_uwp_shader_bg_play_draws) : std::string("all workers always"),
+				g_uwp_shader_bg_cap ? "up to the pipeline limit, newest first" : "all of them",
+				g_uwp_shader_demand_first ? "normal priority, least busy worker" : "low priority, workers in turn");
 			g_mem_watch = !fs::is_file(g_local_dir + "no_mem_watch");
 			sys_log.always()("UWP: app memory poll every second: %s", g_mem_watch ? "on" : "off");
 			g_uwp_um_wait = fs::is_file(g_local_dir + "um_wait");
@@ -1672,6 +1688,21 @@ namespace
 				if (g_uwp_spu_sample)
 					uwp_spu_sample_tick(ticks % 1000 == 0);
 
+				// Test runs: LocalState/handoff_stats (read every second below) times the waits between threads
+				// (lv2.cpp); every 10 s it logs "UWP handoff" lines, and RSXThread.cpp logs "UWP hitch waits" lines.
+				{
+					static u64 s_handoff_at = 0;
+					if (!g_uwp_handoff)
+						s_handoff_at = 0;
+					else if (const u64 now = get_system_time(); !s_handoff_at)
+						s_handoff_at = now;
+					else if (now - s_handoff_at >= 10'000'000)
+					{
+						uwp_handoff_report((now - s_handoff_at) / 1e6);
+						s_handoff_at = now;
+					}
+				}
+
 				// Test runs (not for release): an empty LocalState/stop_now ends the running game, so a remote A/B run
 				// can start the next game from Game Vault without the pause menu (Device Portal can't stop RPCS3).
 				// Test runs: an empty LocalState/exit_now closes the app (settings read at start, such as storage, take effect next launch)
@@ -1680,6 +1711,11 @@ namespace
 				if (ticks % 100 == 25)
 				{
 					g_uwp_spu_sample = fs::is_file(g_local_dir + "spu_sample");
+					if (const bool hs = fs::is_file(g_local_dir + "handoff_stats"); hs != g_uwp_handoff)
+					{
+						g_uwp_handoff = hs;
+						sys_log.always()("UWP: hand-off timing (LocalState/handoff_stats) %s", hs ? "on" : "off");
+					}
 					fs::file f{g_local_dir + "usleep_host_under"};
 					const bool manual = !!f;
 					const u64 v = manual ? std::min<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 100000) : g_uwp_usleep_host_under;

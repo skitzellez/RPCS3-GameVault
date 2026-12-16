@@ -438,7 +438,7 @@ public:
 	// looked up for min_idle_us to dispose (deferred destruction) until 7/8 of max_live are left. They are
 	// rebuilt from their (kept) shaders when needed again. Returns how many were evicted.
 	template <typename Disposer>
-	usz evict_idle_pipelines(usz max_live, u64 min_idle_us, const pipeline_type* keep1, const pipeline_type* keep2, Disposer&& dispose)
+	usz evict_idle_pipelines(usz max_live, u64 min_idle_us, usz max_count, const pipeline_type* keep1, const pipeline_type* keep2, Disposer&& dispose)
 	{
 		if (!max_live || m_storage.size() <= max_live)
 		{
@@ -458,8 +458,11 @@ public:
 			}
 		}
 
-		const usz target = max_live - max_live / 8;
-		const usz count = std::min(idle.size(), m_storage.size() - std::min(m_storage.size(), target));
+		// max_count (0 = no limit): only what is over max_live and at most this many per call, so no frame frees hundreds
+		const usz target = max_count ? max_live : max_live - max_live / 8;
+		usz count = std::min(idle.size(), m_storage.size() - std::min(m_storage.size(), target));
+		if (max_count)
+			count = std::min(count, max_count);
 		std::partial_sort(idle.begin(), idle.begin() + count, idle.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 
 		for (usz i = 0; i < count; i++)

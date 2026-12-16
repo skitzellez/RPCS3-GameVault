@@ -2094,6 +2094,11 @@ bool VKGSRender::on_local_task(rsx::FIFO::state state)
 	return true;
 }
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_handoff; // lv2.cpp (LocalState/handoff_stats)
+void uwp_handoff_rsx_program(u64 us); // lv2.cpp
+#endif
+
 bool VKGSRender::load_program()
 {
 	const auto shadermode = g_cfg.video.shadermode.get();
@@ -2208,12 +2213,19 @@ bool VKGSRender::load_program()
 		const bool allow_async = shadermode != shader_mode::recompiler &&
 			!(fragment_program.ctrl & RSX_SHADER_CONTROL_EMULATE_DEPTH_RANGE);
 
+#ifdef RPCS3_UWP
+		const u64 uwp_t0 = g_uwp_handoff ? get_system_time() : 0;
+#endif
 		std::tie(m_program, m_vertex_prog, m_fragment_prog) = m_prog_buffer->get_graphics_pipeline(
 			&m_ctx->program.cache_hint,
 			vertex_program,
 			fragment_program,
 			m_pipeline_properties,
 			allow_async, true);
+#ifdef RPCS3_UWP
+		if (uwp_t0)
+			uwp_handoff_rsx_program(get_system_time() - uwp_t0);
+#endif
 
 		vk::leave_uninterruptible();
 

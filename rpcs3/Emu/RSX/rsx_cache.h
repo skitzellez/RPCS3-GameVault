@@ -13,6 +13,7 @@
 #include "Emu/RSX/Program/RSXFragmentProgram.h"
 #include "Overlays/Shaders/shader_loading_dialog.h"
 
+#include <algorithm>
 #include <chrono>
 
 #include "util/sysinfo.hpp"
@@ -26,6 +27,10 @@ namespace uwp_shader_share { void on_cache_load(const std::string& root_path, co
 // (Twisted Metal waited 78 s at every start for 4,527 of them). uwp_main.cpp sets these.
 extern bool g_uwp_shader_bg_load;   // LocalState/shader_preload_wait turns it off (the old wait at boot)
 extern u32 g_uwp_shader_bg_workers; // LocalState/shader_bg_workers, 1-8 (default 3)
+extern bool g_uwp_shader_bg_cap;    // LocalState/shader_bg_all turns it off
+extern u32 g_uwp_pipeline_limit;    // VKPresent.cpp
+bool uwp_shader_bg_try_enter();     // VKPipelineCompiler.cpp: room for one more background pipeline right now?
+void uwp_shader_bg_leave();
 
 namespace rsx
 {
@@ -189,6 +194,33 @@ namespace rsx
 					thread_ctrl::set_native_priority(-1);
 #endif
 				u32 pos;
+#ifdef RPCS3_UWP
+				// Background build: each pipeline waits for its turn (fewer while the game is played, none while it needs one itself)
+				if (m_uwp_bg_low_prio)
+				{
+					while (processed < stop_at && !Emu.IsStopped() && !uwp_aborted() && thread_ctrl::state() != thread_state::aborting)
+					{
+						if (!uwp_shader_bg_try_enter())
+						{
+							thread_ctrl::wait_for(20'000);
+							continue;
+						}
+
+						if ((pos = processed++) < stop_at)
+						{
+							auto& entry = unpacked[pos];
+							m_storage.add_pipeline_entry(std::get<1>(entry), std::get<2>(entry), std::get<0>(entry), std::forward<Args>(args)...);
+						}
+						else
+						{
+							processed--; // another worker took the last one
+						}
+
+						uwp_shader_bg_leave();
+					}
+					return;
+				}
+#endif
 				// Processed is incremented before work starts in order to avoid two workers working on the same shader
 				while (((pos = processed++) < stop_at) && !Emu.IsStopped() && !dlg->skip_requested() && !uwp_aborted())
 				{
@@ -353,6 +385,18 @@ namespace rsx
 				if (g_uwp_shader_bg_load)
 				{
 					const u32 workers = std::clamp<u32>(g_uwp_shader_bg_workers, 1, 8);
+					if (g_uwp_shader_bg_cap)
+					{
+						// More than the limit would be evicted again (VKPresent.cpp). Newest files first: what was played
+						// or shared last. 1/8 stays free for pipelines the game asks for itself.
+						std::stable_sort(entries.begin(), entries.end(), [](const fs::dir_entry& a, const fs::dir_entry& b) { return a.mtime > b.mtime; });
+						if (const u32 room = g_uwp_pipeline_limit - g_uwp_pipeline_limit / 8; g_uwp_pipeline_limit && entry_count > room)
+						{
+							rsx_log.notice("UWP: %u saved pipelines, the limit is %u: building the newest %u, the rest when the game needs them", entry_count, g_uwp_pipeline_limit, room);
+							entries.resize(room);
+							entry_count = room;
+						}
+					}
 					rsx_log.notice("UWP: building %u saved pipelines in the background (%u workers); the game starts now", entry_count, workers);
 					m_uwp_bg_abort = false;
 					m_uwp_bg = std::make_unique<named_thread<std::function<void()>>>("Shader Preload", std::function<void()>(

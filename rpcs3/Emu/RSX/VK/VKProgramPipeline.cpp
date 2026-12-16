@@ -16,6 +16,10 @@ u32 g_uwp_desc_pool_max = 4096;
 bool g_uwp_deferred_shader_compile = true;
 #endif
 
+#ifdef RPCS3_UWP
+void uwp_handoff_rsx_pipeline(u64 us); // lv2.cpp
+#endif
+
 namespace vk
 {
 #ifdef RPCS3_UWP
@@ -311,10 +315,15 @@ namespace vk
 				const u64 n = ++s_count, total = s_us += us;
 #ifdef RPCS3_UWP
 				g_uwp_pipelines_created++;
-#endif
+				// Hand-off timing (lv2.cpp): pipelines made on the RSX thread stall the frame (Async shader mode should not)
+				uwp_handoff_rsx_pipeline(us);
 
 				if (us >= 50'000 || (n & (n - 1)) == 0)
+					rsx_log.always()("VK: %s pipeline took %.3fs on %s (%u pipelines, %.3fs total)", is_graphics_pipe ? "graphics" : "compute", us / 1e6, thread_ctrl::get_name(), n, total / 1e6);
+#else
+				if (us >= 50'000 || (n & (n - 1)) == 0)
 					rsx_log.always()("VK: %s pipeline took %.3fs (%u pipelines, %.3fs total)", is_graphics_pipe ? "graphics" : "compute", us / 1e6, n, total / 1e6);
+#endif
 			}
 
 			m_linked = true;

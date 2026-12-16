@@ -526,6 +526,41 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write, bool lock_rsx = tr
 extern thread_local u64 g_tls_fault_spu;
 
 #ifdef RPCS3_UWP
+// Game Vault hand-off timing (lv2.cpp, LocalState/handoff_stats): SPU waits in channel reads, STOP and GETLLAR,
+// and how long after a mailbox/signal/event write the SPU ran again
+extern bool g_uwp_handoff;
+void uwp_handoff_spu_wait(spu_thread& spu, u32 kind, u64 t0, u32 raddr, u64 rtime);
+void uwp_handoff_raise(spu_thread& spu);
+void uwp_handoff_push_wait(u64 t0);
+
+namespace
+{
+	// Kinds as in lv2.cpp uwp_handoff::kind
+	enum : u32 { uwp_k_spu_event = 13, uwp_k_spu_inmbox, uwp_k_spu_tag, uwp_k_spu_snr, uwp_k_spu_stop, uwp_k_spu_getllar, uwp_k_none = 0xffffffffu };
+
+	struct uwp_handoff_scope
+	{
+		spu_thread* spu = nullptr;
+		u32 kind = uwp_k_none;
+		u64 t0 = 0, rtime = 0;
+		u32 raddr = 0;
+
+		uwp_handoff_scope(spu_thread& s, u32 k) noexcept
+		{
+			if (g_uwp_handoff && k != uwp_k_none) [[unlikely]]
+				spu = &s, kind = k, t0 = get_system_time(), rtime = s.rtime, raddr = s.raddr;
+		}
+
+		~uwp_handoff_scope()
+		{
+			if (spu) [[unlikely]]
+				uwp_handoff_spu_wait(*spu, kind, t0, raddr, rtime);
+		}
+	};
+}
+#endif
+
+#ifdef RPCS3_UWP
 // Game Vault: SPU delay penalty wait in microseconds (acquire_pc_address below); umax = RPCS3's ms sleeps. uwp_main.cpp sets it.
 u64 g_uwp_spu_penalty_us = umax;
 
@@ -2098,6 +2133,10 @@ void spu_thread::push_snr(u32 number, u32 value)
 
 	// Check corresponding SNR register settings
 	const u32 old_spu_pc = this->pc; 
+#ifdef RPCS3_UWP
+	if (g_uwp_handoff)
+		uwp_handoff_raise(*this);
+#endif
 	auto push_state = channel->push(value, bitor_bit);
 
 	if (push_state.old_count < push_state.count)
@@ -2107,10 +2146,17 @@ void spu_thread::push_snr(u32 number, u32 value)
 		// Wait until the thread wakes up (SPU wakes up immediately on realhW)
 		if (push_state.notify)
 		{
+#ifdef RPCS3_UWP
+			const u64 uwp_t0 = g_uwp_handoff ? get_system_time() : 0;
+#endif
 			for (u64 time = get_system_time(), current = time; state & cpu_flag::wait && old_spu_pc == atomic_storage<u32>::load(this->pc) && current - time < 500; current = get_system_time())
 			{
 				std::this_thread::yield();
 			}
+#ifdef RPCS3_UWP
+			if (uwp_t0)
+				uwp_handoff_push_wait(uwp_t0);
+#endif
 		}
 	}
 	else if (!push_state.op_done)
@@ -2151,6 +2197,10 @@ void spu_thread::push_in_mbox(u32 value)
 	}
 
 	const u32 old_spu_pc = this->pc; 
+#ifdef RPCS3_UWP
+	if (g_uwp_handoff)
+		uwp_handoff_raise(*this);
+#endif
 	const auto push_state = ch_in_mbox.push(value, true);
 
 	if (lock)
@@ -2170,10 +2220,17 @@ void spu_thread::push_in_mbox(u32 value)
 		// Wait until the thread wakes up (SPU wakes up immediately on realhw)
 		if (push_state.notify)
 		{
+#ifdef RPCS3_UWP
+			const u64 uwp_t0 = g_uwp_handoff ? get_system_time() : 0;
+#endif
 			for (u64 time = get_system_time(), current = time; state & cpu_flag::wait && old_spu_pc == atomic_storage<u32>::load(this->pc) && current - time < 500; current = get_system_time())
 			{
 				std::this_thread::yield();
 			}
+#ifdef RPCS3_UWP
+			if (uwp_t0)
+				uwp_handoff_push_wait(uwp_t0);
+#endif
 		}
 	}
 	else if (!push_state.op_done)
@@ -4400,6 +4457,10 @@ u32 evaluate_spin_optimization(std::span<u8> stats, u64 evaluate_time, const cfg
 
 bool spu_thread::process_mfc_cmd()
 {
+#ifdef RPCS3_UWP
+	uwp_handoff_scope uwp_handoff_(*this, ch_mfc_cmd.cmd == MFC_GETLLAR_CMD ? uwp_k_spu_getllar : uwp_k_none);
+#endif
+
 	// Stall infinitely if MFC queue is full
 	while (mfc_size >= 16) [[unlikely]]
 	{
@@ -5632,6 +5693,11 @@ u32 spu_thread::get_ch_count(u32 ch)
 
 s64 spu_thread::get_ch_value(u32 ch)
 {
+#ifdef RPCS3_UWP
+	uwp_handoff_scope uwp_handoff_(*this, ch == SPU_RdEventStat ? uwp_k_spu_event : ch == SPU_RdInMbox ? uwp_k_spu_inmbox : ch == MFC_RdTagStat ? uwp_k_spu_tag
+		: ch == SPU_RdSigNotify1 || ch == SPU_RdSigNotify2 ? uwp_k_spu_snr : uwp_k_none);
+#endif
+
 	if (ch < 128) spu_log.trace("get_ch_value(ch=%s)", spu_ch_name[ch]);
 
 	auto read_channel = [&](spu_channel& channel) -> s64
@@ -6743,6 +6809,10 @@ extern void resume_spu_thread_group_from_waiting(spu_thread& spu, std::array<sha
 
 bool spu_thread::stop_and_signal(u32 code)
 {
+#ifdef RPCS3_UWP
+	uwp_handoff_scope uwp_handoff_(*this, uwp_k_spu_stop);
+#endif
+
 	auto set_status_npc = [&]()
 	{
 		status_npc.atomic_op([&](status_npc_sync_var& state)

@@ -35,6 +35,18 @@ std::string g_uwp_pipeline_cache_path;
 bool g_uwp_pso_library = false;
 bool g_uwp_shader_bg_load = true; // rsx_cache.h
 u32 g_uwp_shader_bg_workers = 3;
+// Game Vault 12-16 (Twisted Metal: the background build of 5,449 saved pipelines took 350 s and ran on into the match,
+// where pipelines the game needed took 0.7-2.6 s each). While the game is played (frames of g_uwp_shader_bg_play_draws
+// draws or more) at most g_uwp_shader_bg_play_workers build saved pipelines, and none start one while the game itself
+// waits for a pipeline; on menus and loading screens all g_uwp_shader_bg_workers work. LocalState/shader_bg_always = off.
+bool g_uwp_shader_bg_yield = true;
+u32 g_uwp_shader_bg_play_workers = 1; // LocalState/shader_bg_play_workers, 0-8 (0 = none while playing)
+u32 g_uwp_shader_bg_play_draws = 400; // LocalState/shader_bg_play_draws (Twisted Metal: menu 340, match 500-2,200)
+// Build no more than fit under the pipeline limit, newest first, and evict a few per frame instead of 1/8 of them in one
+// frame: 4,494 saved pipelines went over the limit of 4,096, so 513-1,107 were thrown away again within 10 s or so.
+bool g_uwp_shader_bg_cap = true; // LocalState/shader_bg_all = off
+// Pipelines the game waits for: normal thread priority, on the least busy worker. LocalState/shader_demand_plain = off.
+bool g_uwp_shader_demand_first = true;
 #endif
 
 namespace vk
@@ -49,6 +61,33 @@ namespace vk
 	atomic_t<u64> g_uwp_pipelines_created = 0; // VKProgramPipeline.cpp
 	static atomic_t<u64> g_uwp_pipelines_saved = 0; // g_uwp_pipelines_created when the cache was loaded or last saved
 	static std::unique_ptr<named_thread<std::function<void()>>> g_uwp_cache_saver;
+
+	static atomic_t<u32> g_uwp_demand_pending = 0; // pipelines the game asked for, queued or being built
+	static atomic_t<u64> g_uwp_demand_done = 0, g_uwp_demand_us = 0, g_uwp_demand_max_us = 0;
+	static atomic_t<u32> g_uwp_bg_active = 0; // saved pipelines being built right now
+	static atomic_t<u64> g_uwp_bg_done = 0;
+	static atomic_t<u64> g_uwp_play_at = 0; // last frame with many draws
+
+	static bool uwp_playing()
+	{
+		const u64 at = g_uwp_play_at;
+		return at && get_system_time() < at + 3'000'000;
+	}
+
+	// RSXThread.cpp, every flip
+	void uwp_pipeline_note_frame(u32 draws)
+	{
+		if (draws >= g_uwp_shader_bg_play_draws)
+			g_uwp_play_at = get_system_time();
+	}
+
+	static void uwp_demand_done(u64 queued_at)
+	{
+		const u64 us = get_system_time() - queued_at;
+		g_uwp_demand_pending--;
+		g_uwp_demand_done++, g_uwp_demand_us += us;
+		g_uwp_demand_max_us.fetch_op([&](u64& v) { v = std::max(v, us); });
+	}
 
 	// What the saver does and since when, logged when a stop has to wait for it: on .77 three stops (PS Home,
 	// 50 Cent) waited over 10 s for it, one with no new pipeline since its last 67 ms save.
@@ -190,7 +229,11 @@ namespace vk
 
 	void pipe_compiler::operator()()
 	{
+#ifdef RPCS3_UWP
+		thread_ctrl::scoped_priority low_prio(g_uwp_shader_demand_first ? 0 : -1);
+#else
 		thread_ctrl::scoped_priority low_prio(-1);
+#endif
 
 		while (thread_ctrl::state() != thread_state::aborting)
 		{
@@ -200,6 +243,15 @@ namespace vk
 				{
 					break;
 				}
+
+#ifdef RPCS3_UWP
+				struct uwp_job_scope
+				{
+					pipe_compiler& owner;
+					const u64 queued_at;
+					~uwp_job_scope() { owner.uwp_pending--; uwp_demand_done(queued_at); }
+				} uwp_job{*this, job.uwp_queued_at};
+#endif
 
 				if (!job.is_graphics_job)
 				{
@@ -392,6 +444,9 @@ namespace vk
 			return int_compile_compute_pipe(create_info, cs_inputs, flags);
 		}
 
+#ifdef RPCS3_UWP
+		uwp_pending++, g_uwp_demand_pending++;
+#endif
 		m_work_queue.push(create_info, cs_inputs, flags, callback);
 		return {};
 	}
@@ -421,6 +476,9 @@ namespace vk
 			return int_compile_graphics_pipe(create_info, modules, vs_inputs, fs_inputs, flags);
 		}
 
+#ifdef RPCS3_UWP
+		uwp_pending++, g_uwp_demand_pending++;
+#endif
 		m_work_queue.push(create_info, modules, vs_inputs, fs_inputs, flags, callback);
 		return {};
 	}
@@ -441,6 +499,9 @@ namespace vk
 		}
 
 		glsl::shader* shaders[] = { vs, fs };
+#ifdef RPCS3_UWP
+		uwp_pending++, g_uwp_demand_pending++;
+#endif
 		m_work_queue.push(create_info, shaders, vs_inputs, fs_inputs, flags, callback);
 		return {};
 	}
@@ -457,6 +518,9 @@ namespace vk
 			return int_compile_graphics_pipe(get_create_info, vs_inputs, fs_inputs, flags);
 		}
 
+#ifdef RPCS3_UWP
+		uwp_pending++, g_uwp_demand_pending++;
+#endif
 		m_work_queue.push(get_create_info, vs_inputs, fs_inputs, flags, callback);
 		return {};
 	}
@@ -604,6 +668,9 @@ namespace vk
 		}
 
 		// Create the thread pool
+#ifdef RPCS3_UWP
+		g_uwp_demand_pending = 0; // jobs dropped at the last stop
+#endif
 		g_pipe_compilers = std::make_unique<named_thread_group<pipe_compiler>>("RSX.W", num_worker_threads);
 		g_num_pipe_compilers = num_worker_threads;
 
@@ -695,6 +762,70 @@ namespace vk
 		ensure(g_pipe_compilers);
 		int thread_index = g_compiler_index++;
 
+#ifdef RPCS3_UWP
+		// In turn, a new pipeline could queue behind a 2.6 s one while the other worker had nothing to do
+		if (g_uwp_shader_demand_first)
+		{
+			pipe_compiler* best = nullptr;
+			for (int i = 0; i < g_num_pipe_compilers; i++)
+			{
+				pipe_compiler* c = g_pipe_compilers.get()->begin() + ((thread_index + i) % g_num_pipe_compilers);
+				if (!best || c->uwp_pending.load() < best->uwp_pending.load())
+					best = c;
+			}
+			return best;
+		}
+#endif
+
 		return g_pipe_compilers.get()->begin() + (thread_index % g_num_pipe_compilers);
 	}
 }
+
+#ifdef RPCS3_UWP
+// rsx_cache.h: may a background worker start one more saved pipeline now? If so, uwp_shader_bg_leave follows it.
+bool uwp_shader_bg_try_enter()
+{
+	if (!g_uwp_shader_bg_yield)
+	{
+		vk::g_uwp_bg_active++;
+		return true;
+	}
+
+	if (vk::g_uwp_demand_pending)
+		return false;
+
+	const bool playing = vk::uwp_playing();
+	const u32 mode = playing ? 2 : 1;
+	static atomic_t<u32> s_mode = 0;
+
+	if (s_mode.exchange(mode) != mode)
+		rsx_log.notice("UWP: background pipeline build: %s (%u built so far)", playing ? fmt::format("the game is played, up to %u workers", g_uwp_shader_bg_play_workers) : std::string("menu or loading, all workers"), vk::g_uwp_bg_done.load());
+
+	const u32 allowed = playing ? g_uwp_shader_bg_play_workers : 8;
+	return vk::g_uwp_bg_active.fetch_op([&](u32& v)
+	{
+		if (v >= allowed)
+			return false;
+		v++;
+		return true;
+	}).second;
+}
+
+void uwp_shader_bg_leave()
+{
+	vk::g_uwp_bg_active--;
+	vk::g_uwp_bg_done++;
+}
+
+// Hand-off timing (lv2.cpp): what the pipeline workers are doing; reset = the 10 s line, with totals since the last one
+std::string uwp_pipeline_queue_text(bool reset)
+{
+	std::string text = fmt::format("pipelines: the game waits for %u, background building %u%s", vk::g_uwp_demand_pending.load(), vk::g_uwp_bg_active.load(), vk::uwp_playing() ? "" : " (not in play)");
+	if (reset)
+	{
+		const u64 n = vk::g_uwp_demand_done.exchange(0), us = vk::g_uwp_demand_us.exchange(0), top = vk::g_uwp_demand_max_us.exchange(0);
+		fmt::append(text, ", %u asked for by the game done (request to ready %.0f ms average, %.0f ms longest), %u from the background build in total", n, us / 1000. / std::max<u64>(n, 1), top / 1000., vk::g_uwp_bg_done.load());
+	}
+	return text;
+}
+#endif

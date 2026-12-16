@@ -24,6 +24,11 @@ LOG_CHANNEL(vm_log, "VM");
 void ppu_remove_hle_instructions(u32 addr, u32 size);
 extern bool is_memory_compatible_for_copy_from_executable_optimization(u32 addr, u32 size);
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_handoff; // lv2.cpp (LocalState/handoff_stats)
+void uwp_handoff_reservation_notify(usz index); // lv2.cpp
+#endif
+
 namespace vm
 {
 	static u8* memory_reserve_4GiB(void* _addr, u64 size = 0x100000000, bool is_memory_mapping = false)
@@ -612,6 +617,11 @@ namespace vm
 			{
 				return nullptr;
 			}
+
+#ifdef RPCS3_UWP
+			if (g_uwp_handoff)
+				uwp_handoff_reservation_notify(waiter - reservation_notifier(0, 0));
+#endif
 
 			if (postpone)
 			{

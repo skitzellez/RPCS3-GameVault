@@ -18,6 +18,7 @@
 // the time (3,710 builds, 1,720 evictions, one pair 47 times, 0.1-1 s each); the memory they held now
 // comes back by releasing idle descriptor pools instead (ProgramStateCache.h).
 u32 g_uwp_pipeline_limit = 4096; // LocalState/pipeline_limit (uwp_main.cpp)
+extern bool g_uwp_shader_bg_cap; // VKPipelineCompiler.cpp
 #endif
 #include "Emu/RSX/NV47/HW/context_accessors.define.h"
 
@@ -463,7 +464,7 @@ bool VKGSRender::present_frame(const rsx::display_flip_info_t& info)
 	// evict ones unused for 10 s once more than g_uwp_pipeline_limit exist.
 	static u64 s_evicted_pipelines = 0;
 	if (m_prog_buffer)
-		s_evicted_pipelines += m_prog_buffer->evict_idle_pipelines(g_uwp_pipeline_limit, 10'000'000, m_program, m_prev_program,
+		s_evicted_pipelines += m_prog_buffer->evict_idle_pipelines(g_uwp_pipeline_limit, 10'000'000, g_uwp_shader_bg_cap ? 8 : 0, m_program, m_prev_program,
 			[](std::unique_ptr<vk::glsl::program>& prog) { vk::get_gc()->dispose(prog); });
 
 	// Spartan: descriptor pools of pipelines unused for 10 s go back (about 1 MB each in Dozen/D3D12),

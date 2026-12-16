@@ -16,6 +16,11 @@
 
 LOG_CHANNEL(sys_event);
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_handoff; // lv2.cpp
+void uwp_handoff_raise(spu_thread& spu);
+#endif
+
 lv2_event_queue::lv2_event_queue(u32 protocol, s32 type, s32 size, u64 name, u64 ipc_key) noexcept
 	: id(idm::last_id<lv2_event_queue>())
 	, protocol{static_cast<u8>(protocol)}
@@ -222,6 +227,10 @@ CellError lv2_event_queue::send(lv2_event event, bool* notified_thread, lv2_even
 		const u32 data2 = static_cast<u32>(std::get<2>(event));
 		const u32 data3 = static_cast<u32>(std::get<3>(event));
 		spu.ch_in_mbox.set_values(4, CELL_OK, data1, data2, data3);
+#ifdef RPCS3_UWP
+		if (g_uwp_handoff)
+			uwp_handoff_raise(spu);
+#endif
 		resume_spu_thread_group_from_waiting(spu, notify_spus.spus);
 	}
 

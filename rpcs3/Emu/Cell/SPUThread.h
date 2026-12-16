@@ -843,6 +843,12 @@ public:
 
 	const char* current_func{}; // Current STOP or RDCH blocking function
 	u64 start_time{}; // Starting time of STOP or RDCH bloking function
+#ifdef RPCS3_UWP
+	// Game Vault hand-off timing (LocalState/handoff_stats, lv2.cpp): when another thread last gave this SPU
+	// something to wake up for (mailbox, signal, event), and which thread
+	u64 uwp_raise_t = 0;
+	u32 uwp_waker = 0;
+#endif
 	bool unsavable = false; // Flag indicating whether saving the spu thread state is currently unsafe
 
 	atomic_t<spu_debugger_mode> debugger_mode{};

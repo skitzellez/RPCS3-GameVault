@@ -1302,6 +1302,324 @@ public:
 	static constexpr auto thread_name = "PPU Syscall Usage Thread"sv;
 };
 
+#ifdef RPCS3_UWP
+// Game Vault 12-16 hand-off timing (LocalState/handoff_stats, read live by uwp_main.cpp). Twisted Metal ran ~8 fps with
+// no thread maxed out, so the frame is spent with threads waiting on each other. This counts, per thread and per kind
+// of wait: how many waits, how long, how long a woken PPU thread waited for one of the PPU slots ("PPU Threads"), how
+// long from being given its slot (or, for SPUs, from the mailbox/signal/event write) to running again on the host,
+// and who woke it. uwp_handoff_report (every 10 s) and uwp_handoff_frame (hitch frames, RSXThread.cpp) log it.
+bool g_uwp_handoff = false;
+std::string uwp_pipeline_queue_text(bool reset); // VKPipelineCompiler.cpp
+
+namespace uwp_handoff
+{
+	enum kind : u32
+	{
+		k_equeue, k_lwmutex, k_lwcond, k_mutex, k_cond, k_sema, k_eflag, k_rwlock, k_join, k_usleep, k_rsx, k_yield, k_other,
+		k_spu_event, k_spu_inmbox, k_spu_tag, k_spu_snr, k_spu_stop, k_spu_getllar, k_push_wait,
+		k_count
+	};
+
+	constexpr const char* s_names[k_count] =
+	{
+		"event queue", "lwmutex", "lwcond", "mutex", "cond", "semaphore", "event flag", "rwlock", "join", "usleep", "rsx syscall", "yield", "other syscall",
+		"RdEventStat", "RdInMbox", "RdTagStat", "RdSigNotify", "stop/receive event", "GETLLAR wait", "push waits for SPU wake",
+	};
+
+	constexpr u32 s_slots = 128;
+	constexpr u32 s_hist = 16; // log2 us buckets of wake latency
+
+	struct stat
+	{
+		atomic_t<u64> count, wait_us, slot_us, slot_n, lat_us, lat_n, lat_max, over_us, timeouts;
+		atomic_t<u64> hist[s_hist];
+	};
+
+	static stat g_stats[s_slots][k_count]{};
+	static atomic_t<u64> g_frame_us[s_slots][k_count]{};
+	static atomic_t<u64> g_woken_by[s_slots][s_slots]{}; // [waiter][waker] us of the waits
+	static atomic_t<u64> g_rsx_pipe_us{0}, g_rsx_pipe_n{0};
+	static atomic_t<u64> g_rsx_prog_us{0}, g_rsx_prog_max{0}; // program lookups on the RSX thread (VKGSRender.cpp load_program)
+	static atomic_t<u64> g_frame_prog_us{0}, g_frame_pipe_us{0};
+	// Last notification of each reservation waiter bucket (vm.cpp reservation_notifier_notify), and the thread that sent it
+	static atomic_t<u64> g_resrv_notify_t[1024]{};
+	static atomic_t<u32> g_resrv_notify_by[1024]{};
+	static atomic_t<u64> g_flips{0}; // frames since the last report (uwp_handoff_frame)
+
+	u32 slot_of(const cpu_thread* cpu)
+	{
+		if (!cpu)
+			return s_slots - 2; // host thread (timers, Game Vault, ...)
+		switch (cpu->get_class())
+		{
+		case thread_class::ppu: return cpu->id & 63;
+		case thread_class::spu: return 64 + (cpu->id & 63);
+		default: return s_slots - 1; // RSX
+		}
+	}
+
+	u32 kind_of_syscall(u64 code)
+	{
+		switch (code)
+		{
+		case 130: return k_equeue;
+		case 97: return k_lwmutex;
+		case 113: return k_lwcond;
+		case 102: return k_mutex;
+		case 107: return k_cond;
+		case 92: return k_sema;
+		case 85: return k_eflag;
+		case 122: case 125: return k_rwlock;
+		case 44: return k_join;
+		case 141: case 142: return k_usleep;
+		case 43: return k_yield;
+		default: return code >= 666 && code <= 677 ? k_rsx : k_other;
+		}
+	}
+
+	void add_latency(stat& st, u64 lat)
+	{
+		st.lat_us += lat, st.lat_n++;
+		st.hist[std::min<u32>(std::bit_width(lat), s_hist - 1)]++;
+		st.lat_max.fetch_op([&](u64& v) { if (v < lat) { v = lat; return true; } return false; });
+	}
+
+	// One wait ended: who waited (slot), on what (kind), how long (us). raise_t/run_t: given something to wake up for / running.
+	void record(u32 slot, u32 kind, u64 us, u64 raise_t, u64 now, u32 waker_slot, bool waker_known)
+	{
+		auto& st = g_stats[slot][kind];
+		st.count++, st.wait_us += us;
+		g_frame_us[slot][kind] += us;
+		if (raise_t && now >= raise_t)
+			add_latency(st, now - raise_t);
+		if (waker_known)
+			g_woken_by[slot][waker_slot] += us;
+	}
+}
+
+// Called around every PPU syscall while g_uwp_handoff is on (ppu_execute_syscall)
+static void uwp_handoff_syscall_end(ppu_thread& ppu, u64 code, u64 t0, u64 arg0)
+{
+	using namespace uwp_handoff;
+	const u64 now = get_system_time(), us = now - t0;
+	const u32 kind = kind_of_syscall(code);
+	const u64 slept = ppu.uwp_sleep_t;
+	ppu.uwp_cur_code = 0;
+
+	// Not a wait: the call did not sleep in lv2 and was quick
+	if (!slept && us < 50 && kind != k_usleep)
+		return;
+
+	const u32 slot = slot_of(&ppu);
+	auto& st = g_stats[slot][kind];
+	const u64 awake = ppu.uwp_awake_t, signal = ppu.uwp_signal_t;
+	const bool woken = slept && awake >= slept;
+
+	if (woken && signal >= awake)
+		st.slot_us += signal - awake, st.slot_n++;
+	else if (slept && !woken && kind != k_usleep)
+		st.timeouts++;
+
+	if (kind == k_usleep && code == 141 && us > arg0)
+		st.over_us += us - arg0;
+
+	record(slot, kind, us, woken && signal >= awake ? signal : 0, now, ppu.uwp_waker, woken);
+}
+
+// Every 10 s from uwp_main.cpp (its own thread): one line for the PPU threads, one for the SPUs, one with the top waits per frame
+void uwp_handoff_report(f64 secs)
+{
+	using namespace uwp_handoff;
+	const u64 frames = g_flips.exchange(0);
+	if (!Emu.IsRunning() || !g_fxo->is_init<id_manager::id_map<named_thread<ppu_thread>>>() || !g_fxo->is_init<id_manager::id_map<named_thread<spu_thread>>>())
+		return;
+
+	std::string names[s_slots];
+	names[s_slots - 1] = "RSX", names[s_slots - 2] = "host";
+	idm::select<named_thread<ppu_thread>>([&](u32, ppu_thread& ppu) { if (auto n = ppu.ppu_tname.load()) names[slot_of(&ppu)] = *n; });
+	idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu) { if (auto n = spu.spu_tname.load()) names[slot_of(&spu)] = *n; });
+	for (u32 i = 0; i < s_slots; i++)
+		if (names[i].empty())
+			names[i] = fmt::format("#%u", i);
+
+	const f64 nf = static_cast<f64>(std::max<u64>(frames, 1));
+	std::string ppu_text, spu_text;
+	std::vector<std::pair<u64, std::string>> top;
+
+	for (u32 s = 0; s < s_slots; s++)
+	{
+		// Who woke this thread, by share of its woken wait time
+		std::vector<std::pair<u64, u32>> wakers;
+		u64 woken_total = 0;
+		for (u32 w = 0; w < s_slots; w++)
+			if (const u64 v = g_woken_by[s][w].exchange(0))
+				wakers.emplace_back(v, w), woken_total += v;
+		std::sort(wakers.rbegin(), wakers.rend());
+		std::string by;
+		for (usz i = 0; i < wakers.size() && i < 2; i++)
+			fmt::append(by, "%s%s %.0f%%", i ? ", " : " woken by ", names[wakers[i].second], 100. * wakers[i].first / woken_total);
+
+		std::string text;
+		for (u32 k = 0; k < k_count; k++)
+		{
+			auto& st = g_stats[s][k];
+			const u64 n = st.count.exchange(0), wait = st.wait_us.exchange(0);
+			const u64 slot_us = st.slot_us.exchange(0), slot_n = st.slot_n.exchange(0), lat = st.lat_us.exchange(0), lat_n = st.lat_n.exchange(0);
+			const u64 lat_max = st.lat_max.exchange(0), over = st.over_us.exchange(0), timeouts = st.timeouts.exchange(0);
+			u64 hist[s_hist], p99 = 0, seen = 0;
+			for (u32 b = 0; b < s_hist; b++)
+				hist[b] = st.hist[b].exchange(0);
+			for (u32 b = 0; b < s_hist; b++)
+				if ((seen += hist[b]) * 100 >= lat_n * 99 && lat_n) { p99 = b ? (1ull << b) : 1; break; }
+
+			if (!n || wait < 1000)
+				continue;
+
+			fmt::append(text, " %s: %u x, %.1f ms/frame", s_names[k], n, wait / 1000. / nf);
+			if (lat_n)
+				fmt::append(text, ", wake %.0f us avg/%u p99/%u max", 1. * lat / lat_n, p99, lat_max);
+			if (slot_n)
+				fmt::append(text, ", PPU slot wait %.0f us avg", 1. * slot_us / slot_n);
+			if (timeouts)
+				fmt::append(text, "%s%u %s", ", ", timeouts, k == k_spu_event || k == k_spu_getllar ? "ended without a notification (found by polling)" : "timed out");
+			if (over)
+				fmt::append(text, ", overslept %.1f ms/frame", over / 1000. / nf);
+			text += ';';
+			top.emplace_back(wait, fmt::format("%s %s %.1f ms", names[s], s_names[k], wait / 1000. / nf));
+		}
+
+		if (!text.empty())
+			fmt::append(s < 64 ? ppu_text : spu_text, " [%s%s:%s]", names[s], by, text);
+	}
+
+	std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	std::string top_text;
+	for (usz i = 0; i < top.size() && i < 6; i++)
+		fmt::append(top_text, "%s%s", i ? ", " : "", top[i].second);
+
+	sys_log.always()("UWP handoff: %.1f fps, %.0f frames in %.1f s; biggest waits per frame: %s", frames / secs, nf, secs, top_text);
+	sys_log.always()("UWP handoff PPU:%s", ppu_text);
+	sys_log.always()("UWP handoff SPU/other:%s", spu_text);
+	const u64 pipe_n = g_rsx_pipe_n.exchange(0), pipe_us = g_rsx_pipe_us.exchange(0), prog_us = g_rsx_prog_us.exchange(0), prog_max = g_rsx_prog_max.exchange(0);
+	sys_log.always()("UWP handoff RSX: pipelines made on the RSX thread: %u, %.1f ms/frame | shader program lookups %.1f ms/frame, longest %.1f ms | %s",
+		pipe_n, pipe_us / 1000. / nf, prog_us / 1000. / nf, prog_max / 1000., uwp_pipeline_queue_text(true));
+}
+
+// Every flip (RSXThread.cpp): with log, the waits that ended in this frame and the ones still going on; then starts the next frame
+std::string uwp_handoff_frame(bool log)
+{
+	using namespace uwp_handoff;
+	std::vector<std::pair<u64, std::string>> top;
+	static std::string s_names_cache[s_slots];
+	g_flips++;
+
+	if (log && g_fxo->is_init<id_manager::id_map<named_thread<ppu_thread>>>() && g_fxo->is_init<id_manager::id_map<named_thread<spu_thread>>>())
+	{
+		idm::select<named_thread<ppu_thread>>([&](u32, ppu_thread& ppu)
+		{
+			if (auto n = ppu.ppu_tname.load())
+				s_names_cache[slot_of(&ppu)] = *n;
+			// Still waiting right now
+			if (const u32 code = ppu.uwp_cur_code; code && ppu.uwp_sleep_t)
+			{
+				const u64 now = get_system_time();
+				if (now > ppu.uwp_sleep_t + 1000)
+					top.emplace_back(now - ppu.uwp_sleep_t, fmt::format("%s still in %s %.1f ms", s_names_cache[slot_of(&ppu)], s_names[kind_of_syscall(code)], (now - ppu.uwp_sleep_t) / 1000.));
+			}
+		});
+		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu) { if (auto n = spu.spu_tname.load()) s_names_cache[slot_of(&spu)] = *n; });
+	}
+
+	for (u32 s = 0; s < s_slots; s++)
+	{
+		for (u32 k = 0; k < k_count; k++)
+		{
+			if (const u64 us = g_frame_us[s][k].exchange(0); log && us >= 1000)
+			{
+				const std::string& name = s < s_slots - 2 ? s_names_cache[s] : (s == s_slots - 1 ? s_names_cache[s] = "RSX" : s_names_cache[s] = "host");
+				top.emplace_back(us, fmt::format("%s %s %.1f ms", name.empty() ? fmt::format("#%u", s) : name, s_names[k], us / 1000.));
+			}
+		}
+	}
+
+	const u64 prog_us = g_frame_prog_us.exchange(0), pipe_us = g_frame_pipe_us.exchange(0);
+
+	if (!log)
+		return {};
+
+	std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	std::string out;
+	for (usz i = 0; i < top.size() && i < 8; i++)
+		fmt::append(out, "%s%s", i ? ", " : "", top[i].second);
+	if (out.empty())
+		out = "no wait over 1 ms";
+	fmt::append(out, " | RSX thread: shader program lookups %.1f ms, pipelines made on it %.1f ms | %s", prog_us / 1000., pipe_us / 1000., uwp_pipeline_queue_text(false));
+	return out;
+}
+
+// SPU side (SPUThread.cpp) and RSX pipelines (VKProgramPipeline.cpp)
+void uwp_handoff_spu_wait(spu_thread& spu, u32 kind, u64 t0, u32 raddr, u64 rtime)
+{
+	using namespace uwp_handoff;
+	const u64 now = get_system_time();
+	if (now - t0 < 20)
+		return;
+	u64 raise = spu.uwp_raise_t;
+	u32 waker = spu.uwp_waker;
+
+	if (raddr && (kind == k_spu_event || kind == k_spu_getllar))
+	{
+		// Waiting for a write to a reserved line (how SPURS kernels wait for work): when was this line's bucket notified?
+		const usz i = vm::reservation_notifier(raddr, rtime) - vm::reservation_notifier(0, 0);
+		if (const u64 t = i < std::size(g_resrv_notify_t) ? g_resrv_notify_t[i].load() : 0; t > raise)
+			raise = t, waker = g_resrv_notify_by[i];
+		if (raise <= t0)
+			g_stats[slot_of(&spu)][kind].timeouts++;
+	}
+
+	const bool raised = raise > t0;
+	record(slot_of(&spu), kind, now - t0, raised ? raise : 0, now, raised ? waker : 0, raised);
+}
+
+// vm.cpp: the waiters of this bucket are being notified (index as vm::reservation_notifier)
+void uwp_handoff_reservation_notify(usz index)
+{
+	using namespace uwp_handoff;
+	if (index >= std::size(g_resrv_notify_t))
+		return;
+	g_resrv_notify_by[index] = slot_of(cpu_thread::get_current());
+	g_resrv_notify_t[index] = get_system_time();
+}
+
+// VKGSRender.cpp: one shader program lookup on the RSX thread (includes translating a new shader and locks)
+void uwp_handoff_rsx_program(u64 us)
+{
+	using namespace uwp_handoff;
+	g_rsx_prog_us += us, g_frame_prog_us += us;
+	if (us > g_rsx_prog_max)
+		g_rsx_prog_max = us;
+}
+
+void uwp_handoff_raise(spu_thread& spu)
+{
+	spu.uwp_waker = uwp_handoff::slot_of(cpu_thread::get_current());
+	spu.uwp_raise_t = get_system_time();
+}
+
+void uwp_handoff_push_wait(u64 t0)
+{
+	using namespace uwp_handoff;
+	if (const u64 us = get_system_time() - t0; us >= 20)
+		record(slot_of(cpu_thread::get_current()), k_push_wait, us, 0, 0, 0, false);
+}
+
+void uwp_handoff_rsx_pipeline(u64 us)
+{
+	if (const auto cpu = cpu_thread::get_current(); cpu && cpu->get_class() == thread_class::rsx)
+		uwp_handoff::g_rsx_pipe_us += us, uwp_handoff::g_frame_pipe_us += us, uwp_handoff::g_rsx_pipe_n++;
+}
+#endif
+
 extern void ppu_execute_syscall(ppu_thread& ppu, u64 code)
 {
 	if (g_cfg.core.ppu_decoder == ppu_decoder_type::llvm)
@@ -1315,6 +1633,17 @@ extern void ppu_execute_syscall(ppu_thread& ppu, u64 code)
 
 		if (const auto func = g_ppu_syscall_table[code].first)
 		{
+#ifdef RPCS3_UWP
+			if (g_uwp_handoff) [[unlikely]]
+			{
+				const u64 t0 = get_system_time(), arg0 = ppu.gpr[3];
+				ppu.uwp_sleep_t = 0, ppu.uwp_awake_t = 0, ppu.uwp_signal_t = 0;
+				ppu.uwp_cur_code = static_cast<u32>(code);
+				func(ppu, {}, vm::_ptr<u32>(ppu.cia), nullptr);
+				uwp_handoff_syscall_end(ppu, code, t0, arg0);
+				return;
+			}
+#endif
 			func(ppu, {}, vm::_ptr<u32>(ppu.cia), nullptr);
 			ppu_log.trace("Syscall '%s' (%llu) finished, r3=0x%llx", ppu_syscall_code(code), code, ppu.gpr[3]);
 			return;
@@ -1603,6 +1932,10 @@ bool lv2_obj::sleep_unlocked(cpu_thread& thread, u64 timeout, u64 current_time)
 		ppu->raddr = 0; // Clear reservation
 		ppu->start_time = start_time;
 		ppu->end_time = timeout ? start_time + std::min<u64>(timeout, ~start_time) : u64{umax};
+#ifdef RPCS3_UWP
+		if (g_uwp_handoff)
+			ppu->uwp_sleep_t = get_system_time();
+#endif
 	}
 	else if (auto spu = thread.try_get<spu_thread>())
 	{
@@ -1789,6 +2122,14 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
 			}
 		}
 
+#ifdef RPCS3_UWP
+		if (g_uwp_handoff)
+		{
+			static_cast<ppu_thread*>(cpu)->uwp_awake_t = get_system_time();
+			static_cast<ppu_thread*>(cpu)->uwp_waker = uwp_handoff::slot_of(cpu_thread::get_current());
+		}
+#endif
+
 		ppu_log.trace("awake(): %s", cpu->id);
 		return true;
 	};
@@ -1912,6 +2253,12 @@ void lv2_obj::schedule_all(u64 current_time)
 				const bs_t<cpu_flag> remove_yield = target->start_time == 0 ? +cpu_flag::suspend : (cpu_flag::yield + cpu_flag::preempt);
 
 				target->start_time = 0;
+
+#ifdef RPCS3_UWP
+				// Before the flag: the thread may run on as soon as it sees it
+				if (g_uwp_handoff)
+					target->uwp_signal_t = get_system_time();
+#endif
 
 				if ((target->state.fetch_op(AOFN(x += cpu_flag::signal, x -= cpu_flag::suspend, x-= remove_yield, void())) & (cpu_flag::wait + cpu_flag::signal)) != cpu_flag::wait)
 				{

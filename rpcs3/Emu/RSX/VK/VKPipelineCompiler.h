@@ -3,6 +3,7 @@
 #include "VKProgramPipeline.h"
 #include "vkutils/graphics_pipeline_state.hpp"
 #include "util/fnv_hash.hpp"
+#include "Emu/Cell/timers.hpp"
 
 namespace vk
 {
@@ -111,6 +112,10 @@ namespace vk
 
 		void operator()();
 
+#ifdef RPCS3_UWP
+		atomic_t<u32> uwp_pending = 0; // jobs queued or being built (get_pipe_compiler picks the least busy worker)
+#endif
+
 	private:
 		class compute_pipeline_props : public VkComputePipelineCreateInfo
 		{
@@ -138,6 +143,7 @@ namespace vk
 			VkShaderModule graphics_modules[2];
 #ifdef RPCS3_UWP
 			glsl::shader* deferred_shaders[2] = {};
+			u64 uwp_queued_at = get_system_time();
 			static inline VkShaderModule s_no_modules[2] = {};
 #endif
 			std::vector<glsl::program_input> inputs;

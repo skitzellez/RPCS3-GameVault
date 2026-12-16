@@ -709,8 +709,40 @@ void uwp_append_game_patches(patch_engine& engine, const std::string& title_id)
 		sys_log.always()("UWP: Twisted Metal: SPU MLAA off (patch by Whatcookie); \"SPU executable hash: SPU-82b3... (<- 2)\" below means it was applied");
 	}
 
-	if (fs::is_file(g_uwp_chain_dir + "tm_postfx_off"))
-		sys_log.always()("UWP: Twisted Metal: tm_postfx_off is not in this build yet, nothing changed");
+	if (fs::file f{g_uwp_chain_dir + "tm_postfx_off"})
+	{
+		// Game Vault 12-16: the SPU post-processing (SpuPostFX thread, 'PostFxJobQueue') takes about two of the six SPUs.
+		// Two of its passes only run when the game switches them on, each through its own setter that keeps a flag the
+		// SpuPostFX thread reads every frame (the game calls both with 0 itself, e.g. at 0x10d0d0):
+		//  0x5a9034 (flag at 0x18de181, frame field +0x14): a blur pass, most likely the motion blur
+		//  0x5a0aa0 (flag at 0x18dcde0, frame field +0x15, focus distances 2000/10000): the distance blur (depth of field)
+		// The patch makes each setter always store "off" ("clrlwi r3,r3,24" -> "li r3,0"), so the game's own off path
+		// runs: those passes and the helper they share are not queued; bloom, colour grading and the final image remain.
+		// Found in the owner's game (BCUS98106 01.00); the hash below makes sure only that executable is changed.
+		const std::string text = f.to_string();
+		const int level = text.find('2') != umax ? 2 : 1;
+		patch_engine::patch_info info;
+		info.description = "Game Vault: post-processing blur off";
+		info.author = "Game Vault";
+		info.patch_version = "1.0";
+		info.titles["Twisted Metal"][title_id]["All"].enabled = true;
+		std::vector<std::pair<u32, u32>> words{{0x5a9038, 0x38600000}};
+		if (level >= 2)
+			words.emplace_back(0x5a0aa4, 0x38600000);
+		for (const auto& [offset, value] : words)
+		{
+			patch_engine::patch_data data;
+			data.type = patch_type::be32;
+			data.offset = offset;
+			data.original_offset = fmt::format("0x%08x", offset);
+			data.original_value = fmt::format("0x%08x", value);
+			data.value.long_value = value;
+			info.data_list.push_back(std::move(data));
+		}
+		engine.append_builtin(title_id + "-PPU-424b7d9815818fceff287387f84a8f92e27a1230", std::move(info));
+		sys_log.always()("UWP: Twisted Metal: PostFx off level %d (%s); \"PPU executable hash: PPU-424b... (<- %u)\" below means it was applied", level,
+			level >= 2 ? "motion blur and depth of field" : "motion blur", ::size32(words));
+	}
 }
 
 // LocalState/tm_dump (test run): in a match, 60 s of samples of the SPU post-processing jobs, then the game's memory that

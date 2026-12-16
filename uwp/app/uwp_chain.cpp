@@ -749,6 +749,41 @@ void uwp_append_game_patches(patch_engine& engine, const std::string& title_id)
 		sys_log.always()("UWP: Twisted Metal: PostFx off level %d (%s); \"PPU executable hash: PPU-424b... (<- %u)\" below means it was applied", level,
 			level >= 2 ? "motion blur and depth of field" : "motion blur", ::size32(words));
 	}
+
+	// LocalState/tm_postfx_lite holding 1 (test, off by default): the largest post-processing pass that is always on runs
+	// every second frame. The SpuPostFX thread calls ten stages a frame; with level 2 above, sampling showed the rest of
+	// the SPU time in these (share of all post-processing SPU time before the blur was removed): 0x654b18 18% (job
+	// 0xe19d80: a tiled pass over the frame that reads the depth range, likely ambient occlusion or depth fog), 0x6550d8
+	// 14%, 0x653288 8%, 0x652198 7% + its helpers 6%, the rest under 2%. Each stage has a path of its own for "nothing new
+	// this frame" (argument 0): it only queues the closing sync, so the SpuPostFX thread's waits still end. On even
+	// frames (the game's frame counter in the frame record) 0x654b18 now gets 0 instead of the flag:
+	//   0x654b24 "clrlwi r3,r4,24" -> branch to:  clrlwi r3,r4,24 / lis r4,0xf5 / lwz r4,-0x5c30(r4) [frame record]
+	//   / lwz r4,0(r4) [frame counter] / clrlwi r4,r4,31 / and r3,r3,r4 / branch back (r4 is set again before its next use)
+	// Risk: that pass's result is a frame old every second frame (if it is ambient occlusion: shading that lags a frame).
+	if (fs::file f{g_uwp_chain_dir + "tm_postfx_lite"}; f && f.to_string().find('1') != umax)
+	{
+		patch_engine::patch_info info;
+		info.description = "Game Vault: post-processing pass every second frame";
+		info.author = "Game Vault";
+		info.patch_version = "1.0";
+		info.titles["Twisted Metal"][title_id]["All"].enabled = true;
+		const auto add_word = [&](patch_type type, u32 offset, u64 value)
+		{
+			patch_engine::patch_data data;
+			data.type = type;
+			data.offset = offset;
+			data.original_offset = fmt::format("0x%08x", offset);
+			data.original_value = fmt::format("0x%x", value);
+			data.value.long_value = value;
+			info.data_list.push_back(std::move(data));
+		};
+		// calloc: offset low bits 2 = read + execute; 6 instructions, the branch back is added by the patch engine
+		add_word(patch_type::code_alloc, 0x654b24 | 2, 6);
+		for (const u32 word : {0x5483063eu, 0x3c8000f5u, 0x8084a3d0u, 0x80840000u, 0x548407feu, 0x7c632038u})
+			add_word(patch_type::be32, 0, word);
+		engine.append_builtin(title_id + "-PPU-424b7d9815818fceff287387f84a8f92e27a1230", std::move(info));
+		sys_log.always()("UWP: Twisted Metal: PostFx lite 1: the depth pass (0x654b18) runs every second frame");
+	}
 }
 
 // LocalState/tm_dump (test run): in a match, 60 s of samples of the SPU post-processing jobs, then the game's memory that

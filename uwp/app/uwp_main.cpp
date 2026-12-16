@@ -64,6 +64,7 @@
 #include <stb_image_write.h>
 
 #include <chrono>
+#include <random>
 #include <cstdio>
 #include <deque>
 #include <functional>
@@ -453,6 +454,39 @@ namespace
 
 		std::string note;
 		bool use_home = !home.empty();
+
+		// Game Vault 12-16: drive letters swap when USB drives are plugged in another order (owner Series X: the 1 TB
+		// drive was E: and became F:, a small stick that also had RPCS3/dev_hdd0 became E:). A letter alone then points
+		// at the wrong drive's saves. The home folder's drive carries an id file next to dev_hdd0 (gv_home_id) that
+		// LocalState/hdd_home_id remembers; the folder with the matching id is the home, whatever its letter.
+		const std::string id_file = g_local_dir + "hdd_home_id";
+		const auto id_path = [](const std::string& h)
+		{
+			const std::string tail = "dev_hdd0/";
+			return (h.size() > tail.size() && h.ends_with(tail) ? h.substr(0, h.size() - tail.size()) : h) + "gv_home_id";
+		};
+		const auto read_id = [](const std::string& path)
+		{
+			fs::file f{path};
+			return f ? fmt::trim(f.to_string(), " \t\r\n") : std::string();
+		};
+		std::string home_id = read_id(id_file);
+		if (use_home && !home_id.empty() && read_id(id_path(home)) != home_id)
+		{
+			const std::string rest = home.substr(2);
+			for (char d = 'D'; d <= 'Z'; d++)
+			{
+				const std::string there = std::string(1, d) + ":" + rest;
+				if (d != 'Q' && there != home && fs::is_dir(there) && read_id(id_path(there)) == home_id)
+				{
+					note = fmt::format("dev_hdd0 was on %s; its drive is now %s (same drive id)", home, there.substr(0, 2));
+					home = there;
+					fs::write_file(home_file, fs::rewrite, home);
+					break;
+				}
+			}
+		}
+
 		if (use_home && !fs::is_dir(home.substr(0, 3)))
 		{
 			// The USB drive came back with another letter (F: -> E:; owner console 11-23: every game blocked with
@@ -506,6 +540,17 @@ namespace
 
 		if (use_home && !fs::is_file(home_file))
 			fs::write_file(home_file, fs::rewrite, home);
+
+		// Give the home's drive its id (first start with this version, or a new home)
+		// (only when no id exists yet: a home without the remembered id may be another drive that took the letter)
+		if (use_home && home_id.empty() && fs::is_dir(home) && home == read_id(home_file))
+		{
+			std::random_device rd;
+			home_id = fmt::format("%08x%08x%08x%08x", rd(), rd(), rd(), rd());
+			fs::write_file(id_file, fs::rewrite, home_id);
+			fs::write_file(id_path(home), fs::rewrite, home_id);
+			sys_log.always()("UWP: dev_hdd0 drive id %s written to %s", home_id, id_path(home));
+		}
 
 		if (!use_home && !local_wanted)
 		{

@@ -1312,6 +1312,11 @@ LOG_CHANNEL(sys_log, "SYS");
 
 bool g_uwp_handoff = false;
 std::string uwp_pipeline_queue_text(bool reset); // VKPipelineCompiler.cpp
+// uwp/app/uwp_chain.cpp: the SPU work, polling loops and CPU time behind the waits
+void uwp_chain_poll(ppu_thread& ppu, u64 us, u64 asked);
+std::string uwp_chain_flip(bool log);
+void uwp_chain_report(f64 nf);
+void uwp_cpu_budget_report();
 
 namespace uwp_handoff
 {
@@ -1426,6 +1431,9 @@ static void uwp_handoff_syscall_end(ppu_thread& ppu, u64 code, u64 t0, u64 arg0)
 		st.over_us += us - arg0;
 
 	record(slot, kind, us, woken && signal >= awake ? signal : 0, now, ppu.uwp_waker, woken);
+
+	if (code == 141)
+		uwp_chain_poll(ppu, us, arg0);
 }
 
 // Every 10 s from uwp_main.cpp (its own thread): one line for the PPU threads, one for the SPUs, one with the top waits per frame
@@ -1487,7 +1495,9 @@ void uwp_handoff_report(f64 secs)
 			if (over)
 				fmt::append(text, ", overslept %.1f ms/frame", over / 1000. / nf);
 			text += ';';
-			top.emplace_back(wait, fmt::format("%s %s %.1f ms", names[s], s_names[k], wait / 1000. / nf));
+			// Threads that did nothing but wait are idle, not part of the frame
+			if (wait < secs * 900'000 || names[s] == "main_thread")
+				top.emplace_back(wait, fmt::format("%s %s %.1f ms", names[s], s_names[k], wait / 1000. / nf));
 		}
 
 		if (!text.empty())
@@ -1505,6 +1515,8 @@ void uwp_handoff_report(f64 secs)
 	const u64 pipe_n = g_rsx_pipe_n.exchange(0), pipe_us = g_rsx_pipe_us.exchange(0), prog_us = g_rsx_prog_us.exchange(0), prog_max = g_rsx_prog_max.exchange(0);
 	sys_log.always()("UWP handoff RSX: pipelines made on the RSX thread: %u, %.1f ms/frame | shader program lookups %.1f ms/frame, longest %.1f ms | %s",
 		pipe_n, pipe_us / 1000. / nf, prog_us / 1000. / nf, prog_max / 1000., uwp_pipeline_queue_text(true));
+	uwp_chain_report(nf);
+	uwp_cpu_budget_report();
 }
 
 // Every flip (RSXThread.cpp): with log, the waits that ended in this frame and the ones still going on; then starts the next frame
@@ -1525,7 +1537,8 @@ std::string uwp_handoff_frame(bool log)
 			if (const u32 code = ppu.uwp_cur_code; code && ppu.uwp_sleep_t)
 			{
 				const u64 now = get_system_time();
-				if (now > ppu.uwp_sleep_t + 1000)
+				// Over 2 s = an idle thread, not what this frame waited for
+				if (now > ppu.uwp_sleep_t + 1000 && now < ppu.uwp_sleep_t + 2'000'000)
 					top.emplace_back(now - ppu.uwp_sleep_t, fmt::format("%s still in %s %.1f ms", s_names_cache[slot_of(&ppu)], s_names[kind_of_syscall(code)], (now - ppu.uwp_sleep_t) / 1000.));
 			}
 		});
@@ -1536,7 +1549,7 @@ std::string uwp_handoff_frame(bool log)
 	{
 		for (u32 k = 0; k < k_count; k++)
 		{
-			if (const u64 us = g_frame_us[s][k].exchange(0); log && us >= 1000)
+			if (const u64 us = g_frame_us[s][k].exchange(0); log && us >= 1000 && us < 2'000'000)
 			{
 				const std::string& name = s < s_slots - 2 ? s_names_cache[s] : (s == s_slots - 1 ? s_names_cache[s] = "RSX" : s_names_cache[s] = "host");
 				top.emplace_back(us, fmt::format("%s %s %.1f ms", name.empty() ? fmt::format("#%u", s) : name, s_names[k], us / 1000.));
@@ -1545,16 +1558,20 @@ std::string uwp_handoff_frame(bool log)
 	}
 
 	const u64 prog_us = g_frame_prog_us.exchange(0), pipe_us = g_frame_pipe_us.exchange(0);
+	const std::string chain = uwp_chain_flip(log);
 
 	if (!log)
 		return {};
 
 	std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	// The main thread first, then the longest
+	std::stable_sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second.starts_with("main_thread") && !b.second.starts_with("main_thread"); });
 	std::string out;
 	for (usz i = 0; i < top.size() && i < 8; i++)
 		fmt::append(out, "%s%s", i ? ", " : "", top[i].second);
 	if (out.empty())
 		out = "no wait over 1 ms";
+	out += chain;
 	fmt::append(out, " | RSX thread: shader program lookups %.1f ms, pipelines made on it %.1f ms | %s", prog_us / 1000., pipe_us / 1000., uwp_pipeline_queue_text(false));
 	return out;
 }

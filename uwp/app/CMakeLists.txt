@@ -4,6 +4,7 @@ file(GLOB UWP_XAML_PAGES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/xaml/*.xa
 
 add_executable(rpcs3_uwp WIN32
     uwp_main.cpp
+    uwp_chain.cpp
     uwp_input.cpp
     uwp_frontend.cpp
     uwp_xaml.cpp

@@ -150,6 +150,9 @@ extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
 void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
 void uwp_handoff_report(f64 secs); // lv2.cpp
+void uwp_chain_tick(); void uwp_log_cpu_topology(); // uwp_chain.cpp
+bool uwp_game_is_played(); // VKPipelineCompiler.cpp
+static bool g_uwp_mem_breakdown_always = false;
 static bool g_uwp_spu_sample = false;
 // 12-15 Series X A/B, Twisted Metal menu: RPCS3 ms sleeps 8.2 fps, 0 us 10.3, 300 us 10.7, 1000 us 10.8 (all ~11 once
 // the background pipeline build ends); Ace Combat AH stays at its 30 cap. 300 keeps a short wait for games the limit helps.
@@ -754,7 +757,11 @@ namespace
 		UINT64 limit = 0;
 		const UINT64 usage = get_app_memory_usage(&limit);
 		sys_log.notice("UWP: app memory %.3f GB of %.3f GB (%s)", usage / 1073741824.0, limit / 1073741824.0, when);
-		log_memory_breakdown();
+		// The breakdown walks the whole address space: 87-140 ms on the Xbox, every 10-15 s, with the process's memory
+		// lock taken again and again (page faults and protection changes of the game's threads wait for it). While the
+		// game is played only when memory runs low. LocalState/mem_breakdown_always = every time.
+		if (g_uwp_mem_breakdown_always || !uwp_game_is_played() || (limit && usage + (512ull << 20) >= limit))
+			log_memory_breakdown();
 		// Also in a small file of its own: the console ends an app silently when it runs out of
 		// memory, and RPCS3.log may have stopped at its size cap long before that.
 		if (fs::file f{g_local_dir + "memory.log", fs::write + fs::create + fs::append})
@@ -1519,6 +1526,10 @@ namespace
 				g_uwp_shader_bg_play_workers = std::min<u32>(static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10)), 8);
 			if (fs::file f{g_local_dir + "shader_bg_play_draws"})
 				g_uwp_shader_bg_play_draws = std::max<u32>(static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10)), 1);
+			g_uwp_mem_breakdown_always = fs::is_file(g_local_dir + "mem_breakdown_always");
+			sys_log.always()("UWP: memory breakdown in the log: %s", g_uwp_mem_breakdown_always ? "always" : "not while the game is played");
+			if (fs::is_file(g_local_dir + "handoff_stats"))
+				uwp_log_cpu_topology();
 			sys_log.always()("UWP: background pipeline build: %s; %s; pipelines the game waits for: %s",
 				g_uwp_shader_bg_yield ? fmt::format("%u workers in frames of %u+ draws, stops while the game needs one", g_uwp_shader_bg_play_workers, g_uwp_shader_bg_play_draws) : std::string("all workers always"),
 				g_uwp_shader_bg_cap ? "up to the pipeline limit, newest first" : "all of them",
@@ -1682,7 +1693,16 @@ namespace
 			for (u32 ticks = 1;; ticks++)
 			{
 				run_main_thread_queue();
-				Sleep(10);
+				if (g_uwp_handoff)
+				{
+					// Hand-off timing: sample what the SPUs run every ~2 ms (Sleep(1) takes about that on the Xbox)
+					for (u32 i = 0; i < 5; i++)
+						Sleep(1), uwp_chain_tick();
+				}
+				else
+				{
+					Sleep(10);
+				}
 				run_autotest();
 				// Test runs: LocalState/spu_sample samples the SPU threads every tick and logs every 10 s
 				if (g_uwp_spu_sample)

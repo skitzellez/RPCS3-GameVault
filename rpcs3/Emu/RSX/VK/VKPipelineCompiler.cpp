@@ -40,7 +40,8 @@ u32 g_uwp_shader_bg_workers = 3;
 // draws or more) at most g_uwp_shader_bg_play_workers build saved pipelines, and none start one while the game itself
 // waits for a pipeline; on menus and loading screens all g_uwp_shader_bg_workers work. LocalState/shader_bg_always = off.
 bool g_uwp_shader_bg_yield = true;
-u32 g_uwp_shader_bg_play_workers = 1; // LocalState/shader_bg_play_workers, 0-8 (0 = none while playing)
+// 0 = none while playing: one worker cost Twisted Metal 7.6-8.1 instead of 9.1-9.2 fps in the same scene (1740, 12-16).
+u32 g_uwp_shader_bg_play_workers = 0; // LocalState/shader_bg_play_workers, 0-8
 u32 g_uwp_shader_bg_play_draws = 400; // LocalState/shader_bg_play_draws (Twisted Metal: menu 340, match 500-2,200)
 // Build no more than fit under the pipeline limit, newest first, and evict a few per frame instead of 1/8 of them in one
 // frame: 4,494 saved pipelines went over the limit of 4,096, so 513-1,107 were thrown away again within 10 s or so.
@@ -815,6 +816,12 @@ void uwp_shader_bg_leave()
 {
 	vk::g_uwp_bg_active--;
 	vk::g_uwp_bg_done++;
+}
+
+// Frames with many draws within the last 3 s (uwp_main.cpp keeps slow checks out of the gameplay)
+bool uwp_game_is_played()
+{
+	return vk::uwp_playing();
 }
 
 // Hand-off timing (lv2.cpp): what the pipeline workers are doing; reset = the 10 s line, with totals since the last one

@@ -532,6 +532,8 @@ extern bool g_uwp_handoff;
 void uwp_handoff_spu_wait(spu_thread& spu, u32 kind, u64 t0, u32 raddr, u64 rtime);
 void uwp_handoff_raise(spu_thread& spu);
 void uwp_handoff_push_wait(u64 t0);
+extern atomic_t<u32> g_uwp_chain_watches; // uwp/app/uwp_chain.cpp: memory the main thread polls
+void uwp_chain_mfc(spu_thread& spu, bool after, u32* snap);
 
 namespace
 {
@@ -555,6 +557,29 @@ namespace
 		{
 			if (spu) [[unlikely]]
 				uwp_handoff_spu_wait(*spu, kind, t0, raddr, rtime);
+		}
+	};
+
+	// Around MFC commands that write main memory: did this one change what the main thread polls?
+	struct uwp_chain_scope
+	{
+		spu_thread* spu = nullptr;
+		u32 snap[24];
+
+		uwp_chain_scope(spu_thread& s) noexcept
+		{
+			if (g_uwp_handoff && g_uwp_chain_watches) [[unlikely]]
+			{
+				const u32 cmd = s.ch_mfc_cmd.cmd;
+				if ((cmd & 0xe0) == MFC_PUT_CMD || cmd == MFC_PUTLLC_CMD || cmd == MFC_PUTLLUC_CMD || cmd == MFC_PUTQLLUC_CMD || cmd == MFC_SDCRZ_CMD)
+					spu = &s, uwp_chain_mfc(s, false, snap);
+			}
+		}
+
+		~uwp_chain_scope()
+		{
+			if (spu) [[unlikely]]
+				uwp_chain_mfc(*spu, true, snap);
 		}
 	};
 }
@@ -4459,6 +4484,7 @@ bool spu_thread::process_mfc_cmd()
 {
 #ifdef RPCS3_UWP
 	uwp_handoff_scope uwp_handoff_(*this, ch_mfc_cmd.cmd == MFC_GETLLAR_CMD ? uwp_k_spu_getllar : uwp_k_none);
+	uwp_chain_scope uwp_chain_(*this);
 #endif
 
 	// Stall infinitely if MFC queue is full

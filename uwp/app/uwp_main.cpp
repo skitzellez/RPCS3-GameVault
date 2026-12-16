@@ -552,6 +552,17 @@ namespace
 
 		// Give the home's drive its id (first start with this version, or a new home)
 		// (only when no id exists yet: a home without the remembered id may be another drive that took the letter)
+		// 12-16: an app reinstall clears LocalState but the drive keeps its id: take that id back, never write a new one
+		// over it (a new id would leave any other copy that remembered the old one pointing nowhere)
+		if (use_home && home_id.empty() && fs::is_dir(home) && home == read_id(home_file))
+		{
+			if (std::string on_drive = read_id(id_path(home)); on_drive.size() == 32)
+			{
+				home_id = on_drive;
+				fs::write_file(id_file, fs::rewrite, home_id);
+				sys_log.always()("UWP: dev_hdd0 drive id %s kept from %s", home_id, id_path(home));
+			}
+		}
 		if (use_home && home_id.empty() && fs::is_dir(home) && home == read_id(home_file))
 		{
 			std::random_device rd;

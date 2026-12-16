@@ -72,6 +72,7 @@ namespace
 	std::map<u64, poll_site> s_sites;
 	std::map<u64, bool> s_dumped;
 	watch s_watches[c_watches];
+	std::map<u32, f64> s_semas; // ms the RSX waited on each semaphore address
 	std::map<std::string, f64> s_frame_alone; // this frame: ms with one SPU working, by what it ran
 	atomic_t<u64> s_flip_at{0};
 
@@ -370,6 +371,7 @@ void uwp_chain_tick()
 
 	const u32 phase = rsx::g_uwp_rsx_where.observe() >> 16;
 	const f64 at = (now - flip) / 1000.;
+	const u32 sema = rsx::g_uwp_sema_wait_addr.observe();
 
 	std::lock_guard lock(s_mutex);
 	auto& bin = s_bins[std::min<u32>(static_cast<u32>(at / 10.), c_bins - 1)];
@@ -379,8 +381,21 @@ void uwp_chain_tick()
 		bin.main_poll += ms;
 	else if (main_code && main_slept)
 		bin.main_wait += ms;
-	if (phase == rsx::uwp_phase_fifo_idle || phase == rsx::uwp_phase_semaphore || phase == rsx::uwp_phase_fifo_wait)
+	if (sema || phase == rsx::uwp_phase_fifo_idle || phase == rsx::uwp_phase_semaphore || phase == rsx::uwp_phase_fifo_wait)
 		bin.rsx_idle += ms;
+
+	if (sema)
+	{
+		s_semas[sema] += ms;
+
+		// Who releases it? Watched like the memory the main thread polls
+		if (const u32 n = g_uwp_chain_watches; n < c_watches && std::none_of(s_watches, s_watches + n, [&](const watch& w) { return w.addr == (sema & -4); }))
+		{
+			s_watches[n].from = 0, s_watches[n].last = read_guest32(sema);
+			s_watches[n].addr = sema & -4;
+			g_uwp_chain_watches = n + 1;
+		}
+	}
 
 	for (const auto& [label, pc] : running)
 	{
@@ -459,9 +474,12 @@ void uwp_chain_report(f64 nf)
 		for (u32 i = 0; i < n; i++)
 		{
 			auto& w = s_watches[i];
-			if (!w.changes && w.writers.empty())
+			const auto sema = s_semas.find(w.addr);
+			if (!w.changes && w.writers.empty() && sema == s_semas.end())
 				continue;
 			fmt::append(text, "\n  0x%x (read at 0x%x, now 0x%08x): changed %.1f x/frame", w.addr.load(), w.from, w.last, w.changes / nf);
+			if (sema != s_semas.end())
+				fmt::append(text, ", the RSX waited %.1f ms/frame on this semaphore", sema->second / nf);
 			std::vector<std::pair<u32, std::string>> by;
 			for (const auto& [who, c] : w.writers)
 				by.emplace_back(c, who);
@@ -475,7 +493,7 @@ void uwp_chain_report(f64 nf)
 		sys_log.always()("UWP chain polled memory (%u addresses watched):%s", n, text.empty() ? std::string(" none changed") : text);
 	}
 
-	s_labels.clear(), s_sites.clear();
+	s_labels.clear(), s_sites.clear(), s_semas.clear();
 	for (auto& bin : s_bins)
 		bin = {};
 }

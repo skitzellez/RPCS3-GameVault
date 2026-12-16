@@ -121,7 +121,7 @@ namespace
 			return "SPURS system service";
 		}
 
-		auto& cs = vm::_ref<CellSpurs>(spurs);
+		auto& cs = const_cast<CellSpurs&>(vm::_ref<CellSpurs>(spurs));
 		const auto& info = cs.wklInfo(wid);
 		const u32 arg = static_cast<u32>(info.arg), pm = static_cast<u32>(info.addr.addr());
 		const auto& names = cs.wklName(wid);

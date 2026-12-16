@@ -539,6 +539,10 @@ void uwp_spu_sample_tick(bool report)
 	struct per_spu { u64 samples = 0, waiting = 0, res = 0; std::unordered_map<u64, u64> hashes; std::string name; };
 	static std::map<u32, per_spu> s_spus;
 
+	// Only while a game runs: before boot the ID maps do not exist (1726 crashed in the menu)
+	if (!Emu.IsRunning() || !g_fxo->is_init<id_manager::id_map<named_thread<spu_thread>>>())
+		return;
+
 	idm::select<named_thread<spu_thread>>([&](u32 id, spu_thread& spu)
 	{
 		auto& p = s_spus[id];

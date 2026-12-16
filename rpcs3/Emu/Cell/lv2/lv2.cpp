@@ -1308,6 +1308,8 @@ public:
 // of wait: how many waits, how long, how long a woken PPU thread waited for one of the PPU slots ("PPU Threads"), how
 // long from being given its slot (or, for SPUs, from the mailbox/signal/event write) to running again on the host,
 // and who woke it. uwp_handoff_report (every 10 s) and uwp_handoff_frame (hitch frames, RSXThread.cpp) log it.
+LOG_CHANNEL(sys_log, "SYS");
+
 bool g_uwp_handoff = false;
 std::string uwp_pipeline_queue_text(bool reset); // VKPipelineCompiler.cpp
 

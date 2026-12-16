@@ -709,7 +709,14 @@ void uwp_append_game_patches(patch_engine& engine, const std::string& title_id)
 		sys_log.always()("UWP: Twisted Metal: SPU MLAA off (patch by Whatcookie); \"SPU executable hash: SPU-82b3... (<- 2)\" below means it was applied");
 	}
 
+	// Game Vault 12-16: on by default at level 2 (real matches on the Series X: 8.7 -> about 10.5 fps, picture normal).
+	// LocalState/tm_postfx_off holding 0 brings the blur back, 1 removes only the motion blur.
+	std::string postfx_text = "2";
 	if (fs::file f{g_uwp_chain_dir + "tm_postfx_off"})
+		postfx_text = f.to_string();
+	if (postfx_text.find('0') != umax)
+		sys_log.always()("UWP: Twisted Metal: post-processing blur kept on (LocalState/tm_postfx_off holds 0)");
+	else
 	{
 		// Game Vault 12-16: the SPU post-processing (SpuPostFX thread, 'PostFxJobQueue') takes about two of the six SPUs.
 		// Two of its passes only run when the game switches them on, each through its own setter that keeps a flag the
@@ -719,8 +726,7 @@ void uwp_append_game_patches(patch_engine& engine, const std::string& title_id)
 		// The patch makes each setter always store "off" ("clrlwi r3,r3,24" -> "li r3,0"), so the game's own off path
 		// runs: those passes and the helper they share are not queued; bloom, colour grading and the final image remain.
 		// Found in the owner's game (BCUS98106 01.00); the hash below makes sure only that executable is changed.
-		const std::string text = f.to_string();
-		const int level = text.find('2') != umax ? 2 : 1;
+		const int level = postfx_text.find('1') != umax ? 1 : 2;
 		patch_engine::patch_info info;
 		info.description = "Game Vault: post-processing blur off";
 		info.author = "Game Vault";

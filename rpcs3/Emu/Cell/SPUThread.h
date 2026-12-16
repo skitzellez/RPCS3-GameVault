@@ -848,6 +848,11 @@ public:
 	// something to wake up for (mailbox, signal, event), and which thread
 	u64 uwp_raise_t = 0;
 	u32 uwp_waker = 0;
+	u32 uwp_site = 0; // Game Vault test runs (LocalState/spu_sample): which C++ path this SPU thread is in (SPUThread.cpp)
+	u32 uwp_mfc_pc[2]{umax, umax}; // Game Vault: the last two MFC command PCs (SPU delay penalty, acquire_pc_address)
+	// Game Vault: SPU LLVM indirect branch cache (SPULLVMRecompiler.cpp): 256 x {pc | 1 << 32, compiled program entered at pc}.
+	// Written by each compiled program after its code check passed; read by indirect branches (BI/BISL/returns).
+	alignas(64) std::array<u64, 512> uwp_btc{};
 #endif
 	bool unsavable = false; // Flag indicating whether saving the spu thread state is currently unsafe
 

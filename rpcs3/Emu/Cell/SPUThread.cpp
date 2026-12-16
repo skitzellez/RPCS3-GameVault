@@ -593,14 +593,90 @@ namespace
 // Game Vault: SPU delay penalty wait in microseconds (acquire_pc_address below); umax = RPCS3's ms sleeps. uwp_main.cpp sets it.
 u64 g_uwp_spu_penalty_us = umax;
 
-#ifdef RPCS3_UWP
+// Game Vault 12-16 (Twisted Metal: one SPU busy 80-99% = the frame's critical path, the 5 others waiting for work):
+// g_uwp_spu_penalty_block: an SPU held back by the delay penalty sleeps until a slot is free (release_pc_address
+// wakes it) instead of a yield loop that kept a host thread busy for the whole wait. LocalState/spu_penalty_yield = old loop.
+bool g_uwp_spu_penalty_block = true;
+// g_uwp_spu_penalty_repeat_only: only an SPU running the same MFC command again (one of its last two MFC command PCs,
+// i.e. a spin or retry loop) is held back. An SPU that comes back from other work (the busy one, back from its own DMA)
+// goes on at once. LocalState/spu_penalty_all = hold back every SPU, as RPCS3.
+bool g_uwp_spu_penalty_repeat_only = true;
+// Test runs: true while LocalState/spu_sample exists (uwp_main.cpp); SPU threads then note which C++ path they are in.
+bool g_uwp_spu_sites = false;
+// SPU LLVM indirect branch cache (SPULLVMRecompiler.cpp add_block_indirect); LocalState/spu_no_branch_cache = off.
+// Read when a program is compiled, so it is set before the game starts.
+bool g_uwp_spu_branch_cache = true;
+
+namespace spu::scheduler
+{
+	// Delay penalty waiters sleep on these (by PC); release_pc_address wakes them. Own cache lines: SPUs touch them often.
+	struct alignas(64) uwp_penalty_bucket
+	{
+		atomic_t<u32> waiters{0};
+		atomic_t<u32> seq{0};
+	};
+
+	static uwp_penalty_bucket g_uwp_penalty_buckets[64];
+}
+
+namespace
+{
+	// Marks spu_thread::uwp_site for the sampler while a C++ path runs (costs one predictable branch when sampling is off)
+	struct uwp_site_scope
+	{
+		spu_thread* spu = nullptr;
+		u32 old = 0;
+
+		uwp_site_scope(spu_thread& s, u32 kind, u32 detail) noexcept
+		{
+			if (g_uwp_spu_sites) [[unlikely]]
+			{
+				spu = &s;
+				old = s.uwp_site;
+				atomic_storage<u32>::release(s.uwp_site, kind << 16 | (detail & 0xffff));
+			}
+		}
+
+		~uwp_site_scope()
+		{
+			if (spu) [[unlikely]]
+				atomic_storage<u32>::release(spu->uwp_site, old);
+		}
+	};
+
+	std::string uwp_site_name(u32 site)
+	{
+		const u32 v = site & 0xffff;
+
+		switch (site >> 16)
+		{
+		case 1: return fmt::format("MFC %s", static_cast<MFC>(v));
+		case 2: return fmt::format("rdch %s", v < 128 ? spu_ch_name[v] : "?");
+		case 3: return fmt::format("wrch %s", v < 128 ? spu_ch_name[v] : "?");
+		case 4: return fmt::format("delay penalty (MFC %s)", static_cast<MFC>(v));
+		case 5: return fmt::format("stop 0x%x", v);
+		default: return fmt::format("site 0x%x", site);
+		}
+	}
+}
+
 #include <map>
 // Test runs (LocalState/spu_sample, needs "SPU Profiler: true" for the function names): uwp_main calls this every
 // 10 ms tick; every 10 s it logs, per SPU thread, how often it was waiting and which SPU functions it was in.
 // Finds what keeps one SPU at 99% while the others wait (Twisted Metal match, 12-16).
+// 12-16: also where the time goes outside the game's SPU code: "dispatcher" (block_hash 0, spu_runtime trampolines),
+// "entry check" (a compiled program checking the LS still holds its code), "C++" (MFC commands and channel
+// reads/writes run by RPCS3's C++, while running) and "waits in" (where the waiting samples were).
 void uwp_spu_sample_tick(bool report)
 {
-	struct per_spu { u64 samples = 0, waiting = 0, res = 0; std::unordered_map<u64, u64> hashes; std::string name; };
+	struct per_spu
+	{
+		u64 samples = 0, waiting = 0, res = 0, disp = 0, entry = 0, cpp = 0;
+		std::unordered_map<u64, u64> hashes;
+		std::map<std::string, u64> busy_sites, wait_sites;
+		std::string name;
+	};
+
 	static std::map<u32, per_spu> s_spus;
 
 	// Only while a game runs: before boot the ID maps do not exist (1726 crashed in the menu)
@@ -615,14 +691,31 @@ void uwp_spu_sample_tick(bool report)
 				p.name = *n;
 		p.samples++;
 		const auto state = +spu.state;
+		const u32 site = atomic_storage<u32>::load(spu.uwp_site);
 		if (::is_paused(state) || ::is_stopped(state) || state & cpu_flag::wait)
 		{
 			p.waiting++;
+			if (site)
+				p.wait_sites[uwp_site_name(site)]++;
+			else if (const char* func = spu.current_func; func && spu.start_time)
+				p.wait_sites[func]++;
+			else
+				p.wait_sites["other"]++;
 			return;
 		}
 		if (spu.raddr)
 			p.res++;
-		p.hashes[atomic_storage<u64>::load(spu.block_hash)]++;
+		const u64 hash = atomic_storage<u64>::load(spu.block_hash);
+		p.hashes[hash]++;
+		if (site)
+		{
+			p.cpp++;
+			p.busy_sites[uwp_site_name(site)]++;
+		}
+		else if (!hash)
+			p.disp++;
+		else if (!(hash & 0xffff))
+			p.entry++;
 	});
 
 	if (!report)
@@ -630,17 +723,30 @@ void uwp_spu_sample_tick(bool report)
 
 	for (auto& [id, p] : s_spus)
 	{
+		const double n = static_cast<double>(std::max<u64>(p.samples, 1));
 		std::vector<std::pair<u64, u64>> top(p.hashes.begin(), p.hashes.end());
 		std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
 		std::string text;
 		for (usz i = 0; i < top.size() && i < 6; i++)
-			fmt::append(text, " %s %.0f%%;", spu_block_hash{top[i].first}, 100. * top[i].second / std::max<u64>(p.samples, 1));
+			fmt::append(text, " %s %.0f%%;", spu_block_hash{top[i].first}, 100. * top[i].second / n);
+
+		auto top_sites = [&](const std::map<std::string, u64>& m)
+		{
+			std::vector<std::pair<std::string, u64>> v(m.begin(), m.end());
+			std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+			std::string out;
+			for (usz i = 0; i < v.size() && i < 5; i++)
+				fmt::append(out, " %s %.1f%%;", v[i].first, 100. * v[i].second / n);
+			return out;
+		};
+
 		spu_log.always()("UWP SPU sample: 0x%x %s: %u samples, waiting %.0f%%, holding a reservation %.0f%% | top:%s", id, p.name, p.samples,
-			100. * p.waiting / std::max<u64>(p.samples, 1), 100. * p.res / std::max<u64>(p.samples, 1), text);
+			100. * p.waiting / n, 100. * p.res / n, text);
+		spu_log.always()("UWP SPU sample: 0x%x %s: running: dispatcher %.1f%%, entry check %.1f%%, C++ %.1f%% (%s ) | waits in:%s", id, p.name,
+			100. * p.disp / n, 100. * p.entry / n, 100. * p.cpp / n, top_sites(p.busy_sites), top_sites(p.wait_sites));
 	}
 	s_spus.clear();
 }
-#endif
 #endif
 
 const extern spu_decoder<spu_itype> g_spu_itype;
@@ -675,6 +781,20 @@ namespace spu
 		{
 			const u32 pc_offset = pc >> 2;
 
+#ifdef RPCS3_UWP
+			// Game Vault 12-16: the penalty is there for SPUs spinning on the same command (SPURS kernels polling a
+			// lock line). An SPU whose last two MFC commands were elsewhere is coming back from work: let it through.
+			const bool uwp_repeat = spu.uwp_mfc_pc[0] == pc || spu.uwp_mfc_pc[1] == pc;
+			spu.uwp_mfc_pc[1] = spu.uwp_mfc_pc[0];
+			spu.uwp_mfc_pc[0] = pc;
+
+			if (!uwp_repeat && g_uwp_spu_penalty_repeat_only && g_uwp_spu_penalty_us != umax)
+			{
+				atomic_instruction_table[pc_offset]++;
+				return;
+			}
+#endif
+
 			if (atomic_instruction_table[pc_offset].observe() >= max_concurrent_instructions)
 			{
 				spu.state += cpu_flag::wait + cpu_flag::temp;
@@ -686,7 +806,33 @@ namespace spu
 				// microseconds instead, yielding the core; umax keeps RPCS3's millisecond sleeps.
 				if (const u64 wait_us = g_uwp_spu_penalty_us; wait_us != umax)
 				{
+					uwp_site_scope site(spu, 4, spu.ch_mfc_cmd.cmd);
 					const u64 start = get_system_time();
+
+					if (g_uwp_spu_penalty_block)
+					{
+						// Sleep until a slot at this PC frees up (release_pc_address) or the time is up, instead of
+						// keeping a host thread busy (6 SPU threads + PPU + RSX share the Xbox's 8 threads)
+						auto& bucket = g_uwp_penalty_buckets[pc_offset % 64];
+						bucket.waiters++;
+
+						while (true)
+						{
+							const u32 seq = bucket.seq.load();
+
+							if (atomic_instruction_table[pc_offset].observe() < max_concurrent_instructions)
+								break;
+
+							const u64 elapsed = get_system_time() - start;
+
+							if (elapsed >= wait_us)
+								break;
+
+							bucket.seq.wait(seq, atomic_wait_timeout{(wait_us - elapsed) * 1000});
+						}
+
+						bucket.waiters--;
+					}
 
 					while (atomic_instruction_table[pc_offset].observe() >= max_concurrent_instructions && get_system_time() - start < wait_us)
 					{
@@ -737,6 +883,14 @@ namespace spu
 			const u32 pc_offset = pc >> 2;
 
 			atomic_instruction_table[pc_offset]--;
+
+#ifdef RPCS3_UWP
+			if (auto& bucket = g_uwp_penalty_buckets[pc_offset % 64]; bucket.waiters) [[unlikely]]
+			{
+				bucket.seq++;
+				bucket.seq.notify_all();
+			}
+#endif
 		}
 
 		struct concurrent_execution_watchdog
@@ -4510,6 +4664,7 @@ bool spu_thread::process_mfc_cmd()
 #ifdef RPCS3_UWP
 	uwp_handoff_scope uwp_handoff_(*this, ch_mfc_cmd.cmd == MFC_GETLLAR_CMD ? uwp_k_spu_getllar : uwp_k_none);
 	uwp_chain_scope uwp_chain_(*this);
+	uwp_site_scope uwp_site_(*this, 1, ch_mfc_cmd.cmd);
 #endif
 
 	// Stall infinitely if MFC queue is full
@@ -5747,6 +5902,7 @@ s64 spu_thread::get_ch_value(u32 ch)
 #ifdef RPCS3_UWP
 	uwp_handoff_scope uwp_handoff_(*this, ch == SPU_RdEventStat ? uwp_k_spu_event : ch == SPU_RdInMbox ? uwp_k_spu_inmbox : ch == MFC_RdTagStat ? uwp_k_spu_tag
 		: ch == SPU_RdSigNotify1 || ch == SPU_RdSigNotify2 ? uwp_k_spu_snr : uwp_k_none);
+	uwp_site_scope uwp_site_(*this, 2, ch);
 #endif
 
 	if (ch < 128) spu_log.trace("get_ch_value(ch=%s)", spu_ch_name[ch]);
@@ -6379,6 +6535,10 @@ s64 spu_thread::get_ch_value(u32 ch)
 
 bool spu_thread::set_ch_value(u32 ch, u32 value)
 {
+#ifdef RPCS3_UWP
+	uwp_site_scope uwp_site_(*this, 3, ch);
+#endif
+
 	if (ch < 128) spu_log.trace("set_ch_value(ch=%s, value=0x%x)", spu_ch_name[ch], value);
 
 	switch (ch)
@@ -6862,6 +7022,7 @@ bool spu_thread::stop_and_signal(u32 code)
 {
 #ifdef RPCS3_UWP
 	uwp_handoff_scope uwp_handoff_(*this, uwp_k_spu_stop);
+	uwp_site_scope uwp_site_(*this, 5, code);
 #endif
 
 	auto set_status_npc = [&]()

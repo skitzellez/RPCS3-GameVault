@@ -90,8 +90,17 @@ void spu_llvm_set_compile_context(spu_llvm_compile_context* context) noexcept
 }
 #endif
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_spu_branch_cache; // SPUThread.cpp (LocalState/spu_no_branch_cache turns it off)
+#endif
+
 class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 {
+#ifdef RPCS3_UWP
+	// Game Vault: this program uses spu_thread::uwp_btc (set for each compile)
+	bool m_uwp_btc = false;
+#endif
+
 	// JIT Instance
 	jit_compiler m_jit{{}, jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string())};
 
@@ -1827,6 +1836,11 @@ public:
 		main_func->setCallingConv(CallingConv::GHC);
 		set_function(main_func);
 
+#ifdef RPCS3_UWP
+		// The branch cache relies on the code check at each program's entry (SPU Verification)
+		m_uwp_btc = g_uwp_spu_branch_cache && g_cfg.core.spu_verification && !m_interp_magn;
+#endif
+
 		init_luts();
 
 		// Start compilation
@@ -2671,6 +2685,20 @@ public:
 
 		// Increase block counter with statistics
 		m_ir->SetInsertPoint(label_body);
+
+#ifdef RPCS3_UWP
+		if (m_uwp_btc)
+		{
+			// Game Vault: the code check passed, so this program is right for this PC until the LS changes. Note it in the
+			// SPU thread's indirect branch cache (add_block_indirect), keyed by PC. If the LS changes later, the code check
+			// fails on the next entry and the dispatcher picks again, as before; the program entered then writes its own entry.
+			const auto idx = m_ir->CreateZExt(m_ir->CreateAnd(m_ir->CreateLShr(m_base_pc, 2), m_ir->getInt32(255)), get_type<u64>());
+			const auto off = m_ir->CreateAdd(m_ir->CreateShl(idx, 4), m_ir->getInt64(::offset32(&spu_thread::uwp_btc)));
+			const auto key = m_ir->CreateOr(m_ir->CreateZExt(m_base_pc, get_type<u64>()), m_ir->getInt64(1ull << 32));
+			m_ir->CreateStore(key, _ptr(m_thread, off));
+			m_ir->CreateStore(m_ir->CreatePtrToInt(main_func, get_type<u64>()), _ptr(m_thread, m_ir->CreateAdd(off, m_ir->getInt64(8))));
+		}
+#endif
 		const auto pbcount = spu_ptr(&spu_thread::block_counter);
 		m_ir->CreateStore(m_ir->CreateAdd(m_ir->CreateLoad(get_type<u64>(), pbcount), m_ir->getInt64(check_iterations)), pbcount);
 
@@ -10171,6 +10199,32 @@ public:
 			tail_chunk({m_dispatch->getFunctionType(), m_ir->CreateLoad(pptr->getResultElementType(), pptr)});
 			m_ir->SetInsertPoint(fail);
 		}
+
+#ifdef RPCS3_UWP
+		if (m_uwp_btc && m_function->getReturnType() == get_type<void>())
+		{
+			// Game Vault 12-16: indirect branches whose target changes (function returns, BISL calls through pointers) went
+			// through the dispatcher each time: tr_all, then the "ubertrampoline" that compares LS words to find the
+			// program (13-15% of the busy SPU's samples in a Twisted Metal match with SPU Block Size Safe). The SPU
+			// thread's branch cache, filled by each program after its code check, jumps to the program last entered at
+			// this PC. Its own code check still runs, so a stale entry costs one failed check and one dispatcher run.
+			const auto hit = llvm::BasicBlock::Create(m_context, "", m_function);
+			const auto miss = llvm::BasicBlock::Create(m_context, "", m_function);
+			const auto idx = m_ir->CreateZExt(m_ir->CreateAnd(m_ir->CreateLShr(addr.value, 2), m_ir->getInt32(255)), get_type<u64>());
+			const auto off = m_ir->CreateAdd(m_ir->CreateShl(idx, 4), m_ir->getInt64(::offset32(&spu_thread::uwp_btc)));
+			const auto key = m_ir->CreateOr(m_ir->CreateZExt(addr.value, get_type<u64>()), m_ir->getInt64(1ull << 32));
+			const auto cached = m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, off));
+			m_ir->CreateCondBr(m_ir->CreateICmpEQ(cached, key), hit, miss, m_md_likely);
+			m_ir->SetInsertPoint(hit);
+			const auto main_type = get_ftype<void, u8*, u8*, u64>();
+			const auto fn = m_ir->CreateIntToPtr(m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, m_ir->CreateAdd(off, m_ir->getInt64(8)))), get_type<u8*>());
+			const auto call = m_ir->CreateCall(main_type, fn, {m_thread, m_lsptr, m_ir->getInt64(0)});
+			call->setCallingConv(llvm::CallingConv::GHC);
+			call->setTailCall();
+			m_ir->CreateRetVoid();
+			m_ir->SetInsertPoint(miss);
+		}
+#endif
 
 		tail_chunk(nullptr);
 		m_ir->SetInsertPoint(cblock);

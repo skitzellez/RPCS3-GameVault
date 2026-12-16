@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Utilities/Thread.h"
 #include "VKProgramPipeline.h"
 #include "VKResourceManager.h"
 #include "vkutils/descriptors.h"

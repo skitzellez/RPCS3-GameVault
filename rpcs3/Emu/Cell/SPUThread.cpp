@@ -526,6 +526,10 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write, bool lock_rsx = tr
 extern thread_local u64 g_tls_fault_spu;
 
 #ifdef RPCS3_UWP
+bool g_uwp_dma_rsx_lock_all = false; // LocalState/dma_rsx_lock_all (uwp_main.cpp)
+#endif
+
+#ifdef RPCS3_UWP
 // Game Vault hand-off timing (lv2.cpp, LocalState/handoff_stats): SPU waits in channel reads, STOP and GETLLAR,
 // and how long after a mailbox/signal/event write the SPU ran again
 extern bool g_uwp_handoff;
@@ -2392,7 +2396,28 @@ void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8*
 		src = zero_buf;
 	}
 
+#ifdef RPCS3_UWP
+	// Game Vault 12-16 (host profiler, Twisted Metal match): with "RSX FIFO Fetch Accuracy: Atomic" (the default) every SPU
+	// PUT to main memory took the RSX I/O map locks (one shared lock per 8 KB, on a 512K-entry table) and freed them again,
+	// a few % of all SPU thread time. The RSX only reads main memory through its I/O map, and everything that takes those
+	// locks exclusively (FIFO fetch, RSX DMA, reports) works on mapped addresses, so a PUT to memory that is not mapped
+	// for the RSX (io[] holds -1 for each 1 MB of it) skips them. LocalState/dma_rsx_lock_all = lock every PUT, as RPCS3.
+	const bool uwp_rsx_lock_needed = [&]()
+	{
+		if (is_get || g_uwp_dma_rsx_lock_all || !args.size)
+			return true;
+		const auto render = rsx::get_current_renderer();
+		if (!render)
+			return true;
+		for (u32 mb = eal >> 20, end = (eal + args.size - 1) >> 20; mb <= end && mb < 4096; mb++)
+			if (render->iomap_table.io[mb].load() != umax)
+				return true;
+		return false;
+	}();
+	rsx::reservation_lock<false, 1> rsx_lock(eal, args.size, uwp_rsx_lock_needed && !is_get && (g_cfg.video.strict_rendering_mode || (g_cfg.core.rsx_fifo_accuracy && !g_cfg.core.spu_accurate_dma && eal < rsx::constants::local_mem_base)));
+#else
 	rsx::reservation_lock<false, 1> rsx_lock(eal, args.size, !is_get && (g_cfg.video.strict_rendering_mode || (g_cfg.core.rsx_fifo_accuracy && !g_cfg.core.spu_accurate_dma && eal < rsx::constants::local_mem_base)));
+#endif
 
 	// Make 128-byte GET & PUT atomic by default (fast check)
 	if (!is_get || g_cfg.core.spu_accurate_dma || u64{eal & 127} + args.size - 128 == 0)  [[unlikely]]

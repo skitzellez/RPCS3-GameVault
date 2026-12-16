@@ -1187,6 +1187,7 @@ namespace
 		u64 samples = 0;
 		std::map<std::string, u64> kinds;
 		std::map<u32, u64> rvas; // exe address / 64
+		std::map<std::pair<u32, u64>, u64> spu_code; // JIT job/task samples by guest LS page and that page's content hash
 	};
 
 	std::mutex s_prof_mutex;
@@ -1278,10 +1279,21 @@ namespace
 
 			// SPU guest PCs by host thread id (read without stopping anything; a little stale is fine)
 			std::map<DWORD, std::pair<u32, bool>> spu_pc;
+			std::map<DWORD, u64> spu_page; // FNV hash of the 256 bytes of LS at the PC's page (as tm_dump, to name the job program)
 			if (Emu.IsRunning() && g_fxo->is_init<id_manager::id_map<named_thread<spu_thread>>>())
 				idm::select<named_thread<spu_thread>>([&](u32, named_thread<spu_thread>& spu)
 				{
-					spu_pc[static_cast<DWORD>(thread_ctrl::get_native_id(spu))] = {spu.pc, !!(spu.state & cpu_flag::wait)};
+					const DWORD tid = static_cast<DWORD>(thread_ctrl::get_native_id(spu));
+					const u32 pc = spu.pc;
+					spu_pc[tid] = {pc, !!(spu.state & cpu_flag::wait)};
+					if (spu.ls && s_prof_on)
+					{
+						const u32 page = pc & 0x3ff00;
+						u64 hash = 0xcbf29ce484222325ull ^ page;
+						for (u32 i = 0; i < 256; i += 8)
+							hash = (hash ^ *reinterpret_cast<const u64*>(spu.ls + page + i)) * 0x100000001b3ull;
+						spu_page[tid] = hash;
+					}
 				});
 
 			std::lock_guard lock(s_prof_mutex);
@@ -1314,6 +1326,8 @@ namespace
 					{
 						const auto it = spu_pc.find(t.tid);
 						pc.kinds[it == spu_pc.end() ? "JIT (SPU unknown)" : it->second.first < 0x3000 ? "JIT SPURS kernel/policy" : "JIT job/task code"]++;
+						if (it != spu_pc.end() && pc.spu_code.size() < 4096)
+							pc.spu_code[{it->second.first & 0x3ff00, spu_page[t.tid]}]++;
 					}
 					else
 						pc.kinds["JIT"]++;
@@ -1378,6 +1392,18 @@ void uwp_host_prof_report()
 			text += " | top RPCS3 code (exe offsets):";
 			for (usz i = 0; i < rvas.size() && i < 15; i++)
 				fmt::append(text, " 0x%x %.1f%%", rvas[i].second << 6, 100. * rvas[i].first / n);
+			if (!pc.spu_code.empty())
+			{
+				std::vector<std::pair<u64, std::pair<u32, u64>>> code;
+				for (const auto& [k, v] : pc.spu_code)
+					code.emplace_back(v, k);
+				std::sort(code.rbegin(), code.rend());
+				text += " | top SPU code in JIT (guest LS page, page hash):";
+				for (usz i = 0; i < code.size() && i < 20; i++)
+					fmt::append(text, " 0x%05x/%016x %.1f%%", code[i].second.first, code[i].second.second, 100. * code[i].first / n);
+				for (usz i = 0; i < code.size() && i < 400; i++)
+					fmt::append(file, "spu 0x%05x %016x %u\n", code[i].second.first, code[i].second.second, code[i].first);
+			}
 			sys_log.always()("UWP host prof %s (%u samples):%s", names[c], pc.samples, text);
 
 			fmt::append(file, "== %s, %u samples, exe time stamp 0x%x\n", names[c], pc.samples, nt->FileHeader.TimeDateStamp);

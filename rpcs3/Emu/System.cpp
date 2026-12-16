@@ -68,6 +68,10 @@
 #include "llvm/Config/llvm-config.h"
 #endif
 
+#ifdef RPCS3_UWP
+void uwp_append_game_patches(patch_engine& engine, const std::string& title_id); // uwp/app/uwp_chain.cpp
+#endif
+
 LOG_CHANNEL(sys_log, "SYS");
 
 // Preallocate 32 MiB
@@ -1949,6 +1953,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			// Load patches from different locations
 			g_fxo->get<patch_engine>().append_global_patches();
 			g_fxo->get<patch_engine>().append_title_patches(m_title_id);
+#ifdef RPCS3_UWP
+			uwp_append_game_patches(g_fxo->get<patch_engine>(), m_title_id);
+#endif
 		}
 
 		// Set bdvd_dir

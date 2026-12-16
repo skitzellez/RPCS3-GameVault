@@ -150,7 +150,9 @@ extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
 void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
 void uwp_handoff_report(f64 secs); // lv2.cpp
-void uwp_chain_tick(); void uwp_log_cpu_topology(); // uwp_chain.cpp
+void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); // uwp_chain.cpp
+extern std::string g_uwp_chain_dir; // uwp_chain.cpp
+static bool g_uwp_tm_dump = false; // LocalState/tm_dump
 bool uwp_game_is_played(); // VKPipelineCompiler.cpp
 static bool g_uwp_mem_breakdown_always = false;
 static bool g_uwp_spu_sample = false;
@@ -1526,6 +1528,7 @@ namespace
 				g_uwp_shader_bg_play_workers = std::min<u32>(static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10)), 8);
 			if (fs::file f{g_local_dir + "shader_bg_play_draws"})
 				g_uwp_shader_bg_play_draws = std::max<u32>(static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10)), 1);
+			g_uwp_chain_dir = g_local_dir;
 			g_uwp_mem_breakdown_always = fs::is_file(g_local_dir + "mem_breakdown_always");
 			sys_log.always()("UWP: memory breakdown in the log: %s", g_uwp_mem_breakdown_always ? "always" : "not while the game is played");
 			if (fs::is_file(g_local_dir + "handoff_stats"))
@@ -1693,11 +1696,17 @@ namespace
 			for (u32 ticks = 1;; ticks++)
 			{
 				run_main_thread_queue();
-				if (g_uwp_handoff)
+				if (g_uwp_handoff || g_uwp_tm_dump)
 				{
 					// Hand-off timing: sample what the SPUs run every ~2 ms (Sleep(1) takes about that on the Xbox)
 					for (u32 i = 0; i < 5; i++)
-						Sleep(1), uwp_chain_tick();
+					{
+						Sleep(1);
+						if (g_uwp_handoff)
+							uwp_chain_tick();
+						if (g_uwp_tm_dump)
+							uwp_tm_dump_tick();
+					}
 				}
 				else
 				{
@@ -1731,6 +1740,7 @@ namespace
 				if (ticks % 100 == 25)
 				{
 					g_uwp_spu_sample = fs::is_file(g_local_dir + "spu_sample");
+					g_uwp_tm_dump = fs::is_file(g_local_dir + "tm_dump");
 					if (const bool hs = fs::is_file(g_local_dir + "handoff_stats"); hs != g_uwp_handoff)
 					{
 						g_uwp_handoff = hs;

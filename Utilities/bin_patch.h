@@ -167,6 +167,17 @@ public:
 
 	patch_engine();
 
+#ifdef RPCS3_UWP
+	// Game Vault: a patch that comes with the app (uwp/app/uwp_chain.cpp), already switched on by the caller
+	void append_builtin(const std::string& hash, patch_info info)
+	{
+		auto& container = m_map[hash];
+		container.hash = hash;
+		info.hash = hash;
+		container.patch_info_map[info.description] = std::move(info);
+	}
+#endif
+
 	patch_engine(const patch_engine&) = delete;
 
 	patch_engine& operator=(const patch_engine&) = delete;

@@ -24,12 +24,16 @@
 #include "Emu/RSX/uwp_rsx_sampler.h"
 #include "util/logs.hpp"
 #include "util/sysinfo.hpp"
+#include "Utilities/File.h"
+#include "Utilities/bin_patch.h"
 
 LOG_CHANNEL(sys_log, "SYS");
 
 extern "C" void* uwp_lazy_lookup(const wchar_t* dll, const char* name); // uwp_lazyresolve.c
 extern bool g_uwp_handoff; // lv2.cpp
+bool uwp_game_is_played(); // VKPipelineCompiler.cpp
 
+std::string g_uwp_chain_dir; // LocalState with a trailing slash (uwp_main.cpp)
 atomic_t<u32> g_uwp_chain_watches{0}; // SPUThread.cpp: watched addresses (process_mfc_cmd compares them around each write)
 
 namespace
@@ -312,7 +316,10 @@ void uwp_chain_poll(ppu_thread& ppu, u64 us, u64 asked)
 		}
 	}
 
-	sys_log.always()("%s", dump);
+	// Game code stays on the console: a file of its own, because RPCS3.log can be sent with reports
+	if (fs::file f{g_uwp_chain_dir + "handoff_code.txt", fs::write + fs::create + fs::append})
+		f.write(dump + "\n\n");
+	sys_log.always()("UWP chain: the main thread polls from 0x%x < 0x%x < 0x%x < 0x%x (code in LocalState/handoff_code.txt)", lr[0], lr[1], lr[2], lr[3]);
 }
 
 // SPUThread.cpp process_mfc_cmd, only with watches: before and after each command that writes main memory
@@ -669,4 +676,196 @@ void uwp_log_cpu_topology()
 	}
 	set_affinity(GetCurrentThread(), before);
 	sys_log.always()("UWP CPU topology: speed of CPU 0 while another one is busy (well under 100%% = they share a core):%s", text);
+}
+
+// ---- Twisted Metal (BCUS98106) ----
+
+// Emulator::Load, after the player's own patches. Nothing happens for other games or without the files.
+void uwp_append_game_patches(patch_engine& engine, const std::string& title_id)
+{
+	if (title_id != "BCUS98106")
+		return;
+
+	if (fs::is_file(g_uwp_chain_dir + "tm_mlaa_off"))
+	{
+		// SPU edge smoothing (EDGE MLAA) off: "Disable SPU MLAA" by Whatcookie, from RPCS3's community patch file.
+		// Found by the hash of the game's SPU program, so another version of the game is left alone.
+		patch_engine::patch_info info;
+		info.description = "Disable SPU MLAA (built in)";
+		info.author = "Whatcookie";
+		info.patch_version = "1.5";
+		info.titles["Twisted Metal"][title_id]["All"].enabled = true;
+		for (const auto& [offset, value] : {std::pair<u32, u32>{0x33b0, 0x40800017}, {0x373c, 0x4080001f}}) // il r23,0 / il r31,0
+		{
+			patch_engine::patch_data data;
+			data.type = patch_type::be32;
+			data.offset = offset;
+			data.original_offset = fmt::format("0x%08x", offset);
+			data.original_value = fmt::format("0x%08x", value);
+			data.value.long_value = value;
+			info.data_list.push_back(std::move(data));
+		}
+		engine.append_builtin(title_id + "-SPU-82b3399c8e6533ba991eedb0e139bf20c7783bac", std::move(info));
+		sys_log.always()("UWP: Twisted Metal: SPU MLAA off (patch by Whatcookie); \"SPU executable hash: SPU-82b3... (<- 2)\" below means it was applied");
+	}
+
+	if (fs::is_file(g_uwp_chain_dir + "tm_postfx_off"))
+		sys_log.always()("UWP: Twisted Metal: tm_postfx_off is not in this build yet, nothing changed");
+}
+
+// LocalState/tm_dump (test run): in a match, 60 s of samples of the SPU post-processing jobs, then the game's memory that
+// is needed to find the code that starts them, into LocalState/tm_dump_out. Copies of the owner's game for work on this
+// console only: no log or report takes files from there.
+namespace
+{
+	struct job_code
+	{
+		u32 page = 0, snaps = 0;
+		f64 ms = 0;
+	};
+
+	std::map<u64, job_code> s_jobs;
+	f64 s_job_ms = 0;
+	bool s_dump_done = false;
+
+	void copy_guest(std::vector<u8>& out, u32 from, u32 size)
+	{
+		out.assign(size, 0);
+		for (u32 at = 0; at < size; at += 4096)
+			if (vm::check_addr(from + at))
+				std::memcpy(out.data() + at, vm::get_super_ptr<u8>(from + at), std::min<u32>(4096, size - at)); // no page protection here
+	}
+
+	bool dump_range(const std::string& dir, const char* name, u32 from, u32 size)
+	{
+		std::vector<u8> data;
+		copy_guest(data, from, size);
+		return fs::write_file(dir + fmt::format("%s_%08x.bin", name, from), fs::rewrite, data);
+	}
+}
+
+void uwp_tm_dump_tick()
+{
+	static u64 s_last = 0;
+	const u64 now = get_system_time();
+	const f64 ms = s_last && now > s_last ? std::min<u64>(now - s_last, 20'000) / 1000. : 0.;
+	s_last = now;
+
+	if (s_dump_done || !ms || !Emu.IsRunning() || Emu.GetTitleID() != "BCUS98106" || !g_fxo->is_init<id_manager::id_map<named_thread<ppu_thread>>>() || !g_fxo->is_init<id_manager::id_map<named_thread<spu_thread>>>())
+		return;
+
+	if (!uwp_game_is_played())
+		return;
+
+	const std::string dir = g_uwp_chain_dir + "tm_dump_out/";
+	bool active = false;
+
+	idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
+	{
+		const auto st = +spu.state;
+		if (::is_stopped(st) || ::is_paused(st) || st & cpu_flag::wait || !spu.ls)
+			return;
+		bool idle;
+		if (spu_label(spu, idle).find("PostFx") == umax || idle)
+			return;
+
+		active = true;
+		const u32 page = spu.pc & 0x3ff00;
+		u64 hash = 0xcbf29ce484222325ull ^ page;
+		for (u32 i = 0; i < 256; i += 8)
+			hash = (hash ^ *reinterpret_cast<const u64*>(spu.ls + page + i)) * 0x100000001b3ull;
+
+		if (s_jobs.size() >= 2048 && !s_jobs.contains(hash))
+			return;
+		auto& job = s_jobs[hash];
+		job.page = page, job.ms += ms;
+
+		// Two copies of the local storage for each piece of code that takes real time, at different moments
+		static u32 s_files = 0;
+		if (s_files < 64 && ((job.snaps == 0 && job.ms >= 20) || (job.snaps == 1 && job.ms >= 200)))
+		{
+			std::vector<u8> data(spu.ls, spu.ls + SPU_LS_SIZE);
+			const auto* regs = reinterpret_cast<const u8*>(spu.gpr.data());
+			data.insert(data.end(), regs, regs + sizeof(spu.gpr));
+			if (!s_files)
+				fs::create_path(dir);
+			fs::write_file(dir + fmt::format("ls_%016x_%u_pc%05x.bin", hash, job.snaps, spu.pc), fs::rewrite, data);
+			job.snaps++, s_files++;
+		}
+	});
+
+	if (active)
+		s_job_ms += ms;
+
+	static u64 s_note = 0;
+	if (active && now - s_note >= 10'000'000)
+	{
+		s_note = now;
+		sys_log.always()("UWP: Twisted Metal dump: %.0f of 60 s of post-processing sampled, stay in the match", s_job_ms / 1000.);
+	}
+
+	if (s_job_ms < 60'000)
+		return;
+
+	s_dump_done = true;
+	fs::create_path(dir);
+
+	std::string index = fmt::format("post-processing sampled for %.0f ms\nSPU code by time (hash, LS page, ms, copies):\n", s_job_ms);
+	std::vector<std::pair<f64, u64>> order;
+	for (const auto& [hash, job] : s_jobs)
+		order.emplace_back(job.ms, hash);
+	std::sort(order.rbegin(), order.rend());
+	for (const auto& [t, hash] : order)
+		fmt::append(index, "%016x 0x%05x %.0f %u\n", hash, s_jobs[hash].page, t, s_jobs[hash].snaps);
+
+	idm::select<named_thread<ppu_thread>>([&](u32 id, ppu_thread& ppu)
+	{
+		const std::string name = ppu.get_name();
+		if (name.find("SpuPostFX") == umax && id != c_main_id)
+			return;
+		fmt::append(index, "\n%s cia=0x%x lr=0x%x\n registers:", name, ppu.cia, ppu.lr);
+		for (u32 i = 0; i < 32; i++)
+			fmt::append(index, " r%u=0x%x", i, ppu.gpr[i]);
+		index += "\n stack return addresses:";
+		for (u32 sp = static_cast<u32>(ppu.gpr[1]), n = 0; n < 16; n++)
+		{
+			const u32 next = read_guest32(sp + 4);
+			if (next <= sp || !vm::check_addr(next + 20))
+				break;
+			fmt::append(index, " 0x%x", read_guest32(next + 20));
+			sp = next;
+		}
+		index += "\n";
+	});
+
+	// The game's program and its data; the SPURS and job queue objects; the labels the RSX and the jobs use
+	bool ok = dump_range(dir, "main", 0x10000, 0x1bf0000);
+	ok &= dump_range(dir, "spurs", 0x40000000, 0x100000);
+	ok &= dump_range(dir, "labels", 0x50300000, 0x10000);
+
+	// Job descriptors: follow the pointers in the post-processing job queue (object at 0x40021380), two levels
+	std::map<u32, bool> seen;
+	std::vector<u32> todo;
+	const auto scan = [&](u32 from, u32 size)
+	{
+		for (u32 a = from; a < from + size; a += 4)
+			if (const u32 v = read_guest32(a) & ~0x3ffu; v >= 0x1c00000 && v - 0x40000000 >= 0x100000 && seen.size() < 4096 && vm::check_addr(v) && seen.emplace(v, true).second)
+				todo.push_back(v);
+	};
+	scan(0x40021000, 0x4000);
+	for (usz i = 0, first = todo.size(); i < first; i++)
+		scan(todo[i], 0x400);
+	std::vector<u8> blocks;
+	for (const u32 v : todo)
+	{
+		const be_t<u32> head = v;
+		const auto* bytes = reinterpret_cast<const u8*>(&head);
+		blocks.insert(blocks.end(), bytes, bytes + 4);
+		const u8* data = vm::get_super_ptr<u8>(v);
+		blocks.insert(blocks.end(), data, data + 0x400);
+	}
+	ok &= fs::write_file(dir + "job_blocks.bin", fs::rewrite, blocks);
+	ok &= fs::write_file(dir + "index.txt", fs::rewrite, index);
+
+	sys_log.always()("UWP: Twisted Metal dump %s: LocalState/tm_dump_out (%u code pieces, %u job blocks)", ok ? "done" : "FAILED to write a file", ::size32(s_jobs), ::size32(todo));
 }

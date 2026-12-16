@@ -1167,3 +1167,228 @@ void uwp_cpu_place_tick(u32 mode)
 	if (!text.empty())
 		sys_log.always()("UWP: CPU placement: %s", text);
 }
+
+// ---- Host profiler (LocalState/host_prof, read every second by uwp_main.cpp; test runs) ----
+// Twisted Metal (12-16): per ~90 ms frame the SPU threads use ~380 ms of host CPU, so the frame is bound by host CPU in
+// the SPU threads, but the guest-side sampler cannot say where in the emulator that time goes. A thread samples, about
+// every 1-2 ms, the instruction pointer of every SPU thread, the PPU main thread and the RSX thread (SuspendThread,
+// GetThreadContext, ResumeThread; nothing else happens while a thread is stopped) and sorts it into: JIT code (for SPU
+// threads split by the guest PC: SPURS kernel and policy modules below LS 0x3000, job/task code above), RPCS3's own code
+// (by address relative to the exe, resolved on the PC with the build's rpcs3_uwp.pdb), a wait in a system call, other
+// system code by DLL. Every 10 s: "UWP host prof" lines; all exe addresses go to LocalState/host_prof_out.txt.
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+namespace
+{
+	atomic_t<bool> s_prof_on{false}, s_prof_running{false};
+
+	struct prof_class
+	{
+		u64 samples = 0;
+		std::map<std::string, u64> kinds;
+		std::map<u32, u64> rvas; // exe address / 64
+	};
+
+	std::mutex s_prof_mutex;
+	prof_class s_prof[3]; // SPU threads, PPU main thread, RSX thread
+
+	void prof_loop()
+	{
+		using next_fn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+		using desc_fn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+		using susp_fn = DWORD(WINAPI*)(HANDLE);
+		using ctx_fn = BOOL(WINAPI*)(HANDLE, LPCONTEXT);
+		using file_fn = DWORD(WINAPI*)(HMODULE, LPWSTR, DWORD);
+		static const auto next_thread = reinterpret_cast<next_fn>(uwp_lazy_lookup(L"ntdll.dll", "NtGetNextThread"));
+		static const auto get_desc = reinterpret_cast<desc_fn>(uwp_lazy_lookup(L"kernel32.dll", "GetThreadDescription"));
+		static const auto suspend = reinterpret_cast<susp_fn>(uwp_lazy_lookup(L"kernel32.dll", "SuspendThread"));
+		static const auto resume = reinterpret_cast<susp_fn>(uwp_lazy_lookup(L"kernel32.dll", "ResumeThread"));
+		static const auto get_ctx = reinterpret_cast<ctx_fn>(uwp_lazy_lookup(L"kernel32.dll", "GetThreadContext"));
+		static const auto get_file = reinterpret_cast<file_fn>(uwp_lazy_lookup(L"kernel32.dll", "GetModuleFileNameW"));
+
+		if (!next_thread || !suspend || !resume || !get_ctx)
+		{
+			sys_log.always()("UWP host prof: not possible on this device (thread functions missing)");
+			s_prof_running = false;
+			return;
+		}
+
+		const u64 exe_base = reinterpret_cast<u64>(&__ImageBase);
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exe_base + __ImageBase.e_lfanew);
+		const u64 exe_size = nt->OptionalHeader.SizeOfImage;
+		sys_log.always()("UWP host prof: on; exe base %p, size 0x%x, time stamp 0x%x (match it with rpcs3_uwp.pdb of the same build)", reinterpret_cast<void*>(exe_base), exe_size, nt->FileHeader.TimeDateStamp);
+
+		struct target { HANDLE h; DWORD tid; u32 cls; };
+		std::vector<target> targets;
+		std::map<u64, std::string> regions; // 64 KB region -> what is there
+		u64 last_refresh = 0;
+
+		const auto narrow_text = [](const wchar_t* w) { std::string t; for (; w && *w && t.size() < 64; w++) t += *w < 0x7f ? static_cast<char>(*w) : '?'; return t; };
+
+		const auto region_of = [&](u64 rip) -> const std::string&
+		{
+			auto [it, added] = regions.try_emplace(rip >> 16);
+			if (added)
+			{
+				MEMORY_BASIC_INFORMATION mem{};
+				if (!VirtualQuery(reinterpret_cast<void*>(rip), &mem, sizeof(mem)))
+					it->second = "unknown";
+				else if (mem.Type == MEM_IMAGE)
+				{
+					wchar_t path[MAX_PATH]{};
+					if (get_file)
+						get_file(static_cast<HMODULE>(mem.AllocationBase), path, MAX_PATH);
+					const wchar_t* file = wcsrchr(path, L'\\');
+					it->second = narrow_text(file ? file + 1 : path);
+				}
+				else
+					it->second = (mem.Protect & 0xf0) ? "JIT" : "data?";
+			}
+			return it->second;
+		};
+
+		while (s_prof_on && !Emu.IsStopped())
+		{
+			const u64 now = get_system_time();
+
+			// Every second: the threads to sample, by name
+			if (now - last_refresh >= 1'000'000)
+			{
+				last_refresh = now;
+				for (auto& t : targets)
+					CloseHandle(t.h);
+				targets.clear();
+				for (HANDLE cur = nullptr, next = nullptr;; cur = next)
+				{
+					if (next_thread(GetCurrentProcess(), cur, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, 0, &next) < 0)
+						break;
+					std::string name;
+					if (PWSTR d = nullptr; get_desc && SUCCEEDED(get_desc(next, &d)) && d)
+						name = narrow_text(d), LocalFree(d);
+					const int cls = name.starts_with("SPU[") ? 0 : name.starts_with("PPU[0x1000000]") ? 1 : name == "rsx::thread" ? 2 : -1;
+					if (cls >= 0)
+					{
+						HANDLE dup = nullptr;
+						DuplicateHandle(GetCurrentProcess(), next, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
+						if (dup)
+							targets.push_back({dup, GetThreadId(next), static_cast<u32>(cls)});
+					}
+				}
+			}
+
+			// SPU guest PCs by host thread id (read without stopping anything; a little stale is fine)
+			std::map<DWORD, std::pair<u32, bool>> spu_pc;
+			if (Emu.IsRunning() && g_fxo->is_init<id_manager::id_map<named_thread<spu_thread>>>())
+				idm::select<named_thread<spu_thread>>([&](u32, named_thread<spu_thread>& spu)
+				{
+					spu_pc[static_cast<DWORD>(thread_ctrl::get_native_id(spu))] = {spu.pc, !!(spu.state & cpu_flag::wait)};
+				});
+
+			std::lock_guard lock(s_prof_mutex);
+			for (const auto& t : targets)
+			{
+				CONTEXT ctx{};
+				ctx.ContextFlags = CONTEXT_CONTROL;
+				if (suspend(t.h) == static_cast<DWORD>(-1))
+					continue;
+				const BOOL ok = get_ctx(t.h, &ctx);
+				resume(t.h);
+				if (!ok)
+					continue;
+
+				auto& pc = s_prof[t.cls];
+				pc.samples++;
+				const u64 rip = ctx.Rip;
+
+				if (rip - exe_base < exe_size)
+				{
+					pc.kinds["RPCS3 code"]++;
+					pc.rvas[static_cast<u32>((rip - exe_base) >> 6)]++;
+					continue;
+				}
+
+				const std::string& where = region_of(rip);
+				if (where == "JIT")
+				{
+					if (t.cls == 0)
+					{
+						const auto it = spu_pc.find(t.tid);
+						pc.kinds[it == spu_pc.end() ? "JIT (SPU unknown)" : it->second.first < 0x3000 ? "JIT SPURS kernel/policy" : "JIT job/task code"]++;
+					}
+					else
+						pc.kinds["JIT"]++;
+					continue;
+				}
+
+				// In a system call (syscall instruction just before): almost always a wait
+				const auto* code = reinterpret_cast<const u8*>(rip);
+				if (where.starts_with("ntdll") && rip >= 2 && code[-2] == 0x0f && code[-1] == 0x05)
+					pc.kinds["system call (waiting)"]++;
+				else
+					pc.kinds[where]++;
+			}
+
+			Sleep(1);
+		}
+
+		for (auto& t : targets)
+			CloseHandle(t.h);
+		s_prof_running = false;
+	}
+}
+
+// uwp_main.cpp, every second
+void uwp_host_prof_tick(bool on)
+{
+	s_prof_on = on;
+	if (on && !s_prof_running && Emu.IsRunning())
+	{
+		s_prof_running = true;
+		std::thread(prof_loop).detach();
+	}
+}
+
+// Every 10 s (uwp_main.cpp, also without handoff_stats)
+void uwp_host_prof_report()
+{
+	static constexpr const char* names[3] = {"SPU threads", "PPU main thread", "RSX thread"};
+	std::string file;
+	const u64 exe_base = reinterpret_cast<u64>(&__ImageBase);
+	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exe_base + __ImageBase.e_lfanew);
+	{
+		std::lock_guard lock(s_prof_mutex);
+		for (u32 c = 0; c < 3; c++)
+		{
+			auto& pc = s_prof[c];
+			if (!pc.samples)
+				continue;
+			const f64 n = static_cast<f64>(pc.samples);
+			std::vector<std::pair<u64, std::string>> kinds;
+			for (const auto& [k, v] : pc.kinds)
+				kinds.emplace_back(v, k);
+			std::sort(kinds.rbegin(), kinds.rend());
+			std::vector<std::pair<u64, u32>> rvas;
+			for (const auto& [k, v] : pc.rvas)
+				rvas.emplace_back(v, k);
+			std::sort(rvas.rbegin(), rvas.rend());
+
+			std::string text;
+			for (const auto& [v, k] : kinds)
+				fmt::append(text, " %s %.1f%%;", k, 100. * v / n);
+			text += " | top RPCS3 code (exe offsets):";
+			for (usz i = 0; i < rvas.size() && i < 15; i++)
+				fmt::append(text, " 0x%x %.1f%%", rvas[i].second << 6, 100. * rvas[i].first / n);
+			sys_log.always()("UWP host prof %s (%u samples):%s", names[c], pc.samples, text);
+
+			fmt::append(file, "== %s, %u samples, exe time stamp 0x%x\n", names[c], pc.samples, nt->FileHeader.TimeDateStamp);
+			for (const auto& [v, k] : kinds)
+				fmt::append(file, "kind %s %u\n", k, v);
+			for (usz i = 0; i < rvas.size() && i < 400; i++)
+				fmt::append(file, "rva 0x%x %u\n", rvas[i].second << 6, rvas[i].first);
+			pc = {};
+		}
+	}
+	if (!file.empty())
+		if (fs::file f{g_uwp_chain_dir + "host_prof_out.txt", fs::write + fs::create + fs::append})
+			f.write(file + "\n");
+}

@@ -968,3 +968,167 @@ void dump_memory(std::string dir, f64 job_ms)
 	sys_log.always()("UWP: Twisted Metal dump %s: LocalState/tm_dump_out (%u code pieces, %u job blocks)", ok ? "done" : "FAILED to write a file", ::size32(s_jobs), ::size32(todo));
 }
 }
+
+// ---- CPU placement (LocalState/cpu_place, read every second by uwp_main.cpp) ----
+// The Series X gives the app 4 cores with 2 logical CPUs each; a logical CPU runs at ~69% while its sibling is busy
+// ("UWP CPU topology", 12-16). Windows spreads threads, but the emulator has more busy threads (6 SPUs, RSX, PPU,
+// pipeline workers) than cores, so the thread a game waits on most shares its core. With cpu_place:
+//  1 = the busiest SPU thread gets a core of its own; every other thread of the app runs on the other 3 cores
+//  2 = the two busiest emulator threads (SPU, PPU or RSX) get a core each; the rest share the other 2
+// Re-ranked every 2 s from the threads' CPU time; a thread only loses its core to one at least 10% busier.
+// Missing file or 0: nothing set (and the threads get all CPUs back when it was on).
+void uwp_cpu_place_tick(u32 mode)
+{
+	using next_fn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+	using desc_fn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+	using affinity_fn = DWORD_PTR(WINAPI*)(HANDLE, DWORD_PTR);
+	using info_fn = BOOL(WINAPI*)(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, PDWORD);
+	static const auto next_thread = reinterpret_cast<next_fn>(uwp_lazy_lookup(L"ntdll.dll", "NtGetNextThread"));
+	static const auto get_desc = reinterpret_cast<desc_fn>(uwp_lazy_lookup(L"kernel32.dll", "GetThreadDescription"));
+	static const auto set_affinity = reinterpret_cast<affinity_fn>(uwp_lazy_lookup(L"kernel32.dll", "SetThreadAffinityMask"));
+	static const auto get_info = reinterpret_cast<info_fn>(uwp_lazy_lookup(L"kernel32.dll", "GetLogicalProcessorInformation"));
+
+	static u32 s_tick = 0, s_mode = 0;
+	static bool s_applied = false, s_logged_missing = false;
+	static std::map<DWORD, u64> s_prev;
+	static std::vector<DWORD> s_owner; // thread on each reserved core
+	static std::vector<u64> s_cores;   // masks of the physical cores, as Windows reports them
+
+	if (!next_thread || !set_affinity)
+	{
+		if (mode && !s_logged_missing)
+			sys_log.always()("UWP: CPU placement: not possible on this device (NtGetNextThread/SetThreadAffinityMask missing)");
+		s_logged_missing = true;
+		return;
+	}
+
+	if (s_cores.empty())
+	{
+		if (DWORD size = 0; get_info && !get_info(nullptr, &size) && size)
+		{
+			std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> info(size / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+			if (get_info(info.data(), &size))
+				for (const auto& e : info)
+					if (e.Relationship == RelationProcessorCore)
+						s_cores.push_back(static_cast<u64>(e.ProcessorMask));
+		}
+		if (s_cores.empty())
+			for (u32 i = 0; i + 1 < utils::get_thread_count(); i += 2)
+				s_cores.push_back(u64{3} << i);
+	}
+
+	u64 all = 0;
+	for (const u64 c : s_cores)
+		all |= c;
+
+	const u32 reserve = mode >= 2 ? 2 : mode ? 1 : 0;
+
+	if (mode != s_mode)
+	{
+		sys_log.always()("UWP: CPU placement %u: %s", mode, mode == 1 ? "the busiest SPU thread gets a core of its own" : mode >= 2 ? "the two busiest emulator threads get a core each" : "off (Windows places all threads)");
+		s_mode = mode;
+		s_owner.clear();
+		s_tick = 0;
+	}
+
+	if (!reserve && !s_applied)
+		return;
+
+	// Every 2 s
+	if (s_tick++ % 2)
+		return;
+
+	const auto narrow_text = [](const wchar_t* w) { std::string t; for (; w && *w && t.size() < 64; w++) t += *w < 0x7f ? static_cast<char>(*w) : '?'; return t; };
+
+	struct entry { DWORD tid; HANDLE h; u64 used; bool candidate; std::string name; };
+	std::vector<entry> threads;
+	std::map<DWORD, u64> now_times;
+	const auto ft = [](const FILETIME& t) { return (u64{t.dwHighDateTime} << 32 | t.dwLowDateTime) / 10; };
+
+	for (HANDLE cur = nullptr, next = nullptr;; cur = next)
+	{
+		const LONG status = next_thread(GetCurrentProcess(), cur, THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION, 0, 0, &next);
+		if (status < 0)
+			break;
+		FILETIME c, e, k, u;
+		const DWORD tid = GetThreadId(next);
+		u64 used = 0;
+		if (GetThreadTimes(next, &c, &e, &k, &u))
+		{
+			const u64 t = ft(k) + ft(u);
+			now_times[tid] = t;
+			if (const auto it = s_prev.find(tid); it != s_prev.end() && t >= it->second)
+				used = t - it->second;
+		}
+		std::string name;
+		if (PWSTR d = nullptr; get_desc && SUCCEEDED(get_desc(next, &d)) && d)
+			name = narrow_text(d), LocalFree(d);
+		const bool candidate = mode == 1 ? name.starts_with("SPU[") : name.starts_with("SPU[") || name.starts_with("PPU[") || name == "rsx::thread";
+		threads.push_back({tid, next, used, candidate, std::move(name)});
+	}
+	s_prev = std::move(now_times);
+
+	std::string text;
+	if (!reserve)
+	{
+		for (auto& t : threads)
+			set_affinity(t.h, static_cast<DWORD_PTR>(all));
+		s_applied = false, s_owner.clear();
+		text = "all threads on all CPUs again";
+	}
+	else
+	{
+		// Rank the candidates; keep an owner unless another one is at least 10% busier
+		std::vector<entry*> ranked;
+		for (auto& t : threads)
+			if (t.candidate)
+				ranked.push_back(&t);
+		std::sort(ranked.begin(), ranked.end(), [](const entry* a, const entry* b) { return a->used > b->used; });
+
+		std::vector<DWORD> owners;
+		for (usz i = 0; i < ranked.size() && owners.size() < reserve; i++)
+		{
+			entry* best = ranked[i];
+			if (std::find(owners.begin(), owners.end(), best->tid) != owners.end())
+				continue;
+			// Hysteresis: the old owner of this slot stays if it is within 10% of the new one
+			if (owners.size() < s_owner.size())
+			{
+				const DWORD old = s_owner[owners.size()];
+				const auto it = std::find_if(threads.begin(), threads.end(), [&](const entry& t) { return t.tid == old; });
+				if (it != threads.end() && std::find(owners.begin(), owners.end(), old) == owners.end() && it->used * 11 >= best->used * 10)
+					best = &*it;
+			}
+			owners.push_back(best->tid);
+		}
+
+		u64 reserved_mask = 0;
+		for (usz i = 0; i < owners.size() && i < s_cores.size() - 1; i++)
+			reserved_mask |= s_cores[s_cores.size() - 1 - i];
+
+		const bool changed = owners != s_owner;
+		s_owner = owners;
+		const f64 span_us = 2'000'000.;
+
+		for (auto& t : threads)
+		{
+			const auto pos = std::find(owners.begin(), owners.end(), t.tid);
+			const usz i = pos - owners.begin();
+			const u64 mask = pos != owners.end() && i < s_cores.size() - 1 ? s_cores[s_cores.size() - 1 - i] : all & ~reserved_mask;
+			set_affinity(t.h, static_cast<DWORD_PTR>(mask ? mask : all));
+			if (pos != owners.end())
+				fmt::append(text, "%s%s (%.0f%%) on CPUs 0x%x", text.empty() ? "" : ", ", t.name, 100. * t.used / span_us, mask);
+		}
+		s_applied = true;
+		if (!changed)
+			text.clear();
+		else
+			fmt::append(text, "; the other %u threads on CPUs 0x%x", ::size32(threads) - ::size32(owners), all & ~reserved_mask);
+	}
+
+	for (auto& t : threads)
+		CloseHandle(t.h);
+
+	if (!text.empty())
+		sys_log.always()("UWP: CPU placement: %s", text);
+}

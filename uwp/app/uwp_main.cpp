@@ -150,7 +150,7 @@ extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
 void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
 void uwp_handoff_report(f64 secs); // lv2.cpp
-void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); // uwp_chain.cpp
+void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); void uwp_cpu_place_tick(u32 mode); // uwp_chain.cpp
 extern std::string g_uwp_chain_dir; // uwp_chain.cpp
 static bool g_uwp_tm_dump = false; // LocalState/tm_dump
 bool uwp_game_is_played(); // VKPipelineCompiler.cpp
@@ -1752,6 +1752,12 @@ namespace
 				{
 					g_uwp_spu_sample = fs::is_file(g_local_dir + "spu_sample");
 					g_uwp_tm_dump = fs::is_file(g_local_dir + "tm_dump");
+					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live
+					{
+						fs::file cp{g_local_dir + "cpu_place"};
+						const std::string v = cp ? cp.to_string() : std::string();
+						uwp_cpu_place_tick(v.find('2') != umax ? 2 : v.find('1') != umax ? 1 : 0);
+					}
 					if (const bool hs = fs::is_file(g_local_dir + "handoff_stats"); hs != g_uwp_handoff)
 					{
 						g_uwp_handoff = hs;

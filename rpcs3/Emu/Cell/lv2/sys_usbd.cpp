@@ -354,6 +354,10 @@ static void LIBUSB_CALL log_cb(libusb_context* /*ctx*/, enum libusb_log_level le
 
 void usb_handler_thread::perform_scan()
 {
+	// No USB library (Xbox): there are no real devices to look for
+	if (!ctx)
+		return;
+
 	// look if any device which we could be interested in is actually connected
 	libusb_device** list = nullptr;
 	const auto ndev = libusb_get_device_list(ctx, &list);
@@ -471,12 +475,13 @@ usb_handler_thread::usb_handler_thread()
 	if (int res = libusb_init(&ctx); res < 0)
 #endif
 	{
-		sys_usbd.error("Failed to initialize sys_usbd: %s", libusb_error_name(res));
-		return;
+		// Real USB devices cannot be used then (always so in an Xbox app), but the emulated ones do not need the library
+		sys_usbd.error("Failed to initialize libusb: %s. Only emulated USB devices are available.", libusb_error_name(res));
+		ctx = nullptr;
 	}
 
 #if SYS_USBD_HOTPLUG_SUPPORTED
-	if (libusb_has_capability(LIBUSB_CAP_HAS_HOTPLUG))
+	if (ctx && libusb_has_capability(LIBUSB_CAP_HAS_HOTPLUG))
 	{
 		if (int res = libusb_hotplug_register_callback(ctx, static_cast<libusb_hotplug_event>(LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED |
 			LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT), static_cast<libusb_hotplug_flag>(0), LIBUSB_HOTPLUG_MATCH_ANY, LIBUSB_HOTPLUG_MATCH_ANY,
@@ -661,7 +666,7 @@ void usb_handler_thread::operator()()
 	{
 		usb_hotplug_timeout = get_system_time() + 4'000'000ull;
 	}
-	while (ctx && thread_ctrl::state() != thread_state::aborting)
+	while (thread_ctrl::state() != thread_state::aborting)
 	{
 		const u64 now = get_system_time();
 		if (now > usb_hotplug_timeout)
@@ -674,7 +679,8 @@ void usb_handler_thread::operator()()
 		}
 
 		// Process asynchronous requests that are pending
-		libusb_handle_events_timeout_completed(ctx, &lusb_tv, nullptr);
+		if (ctx)
+			libusb_handle_events_timeout_completed(ctx, &lusb_tv, nullptr);
 
 		u64 delay = 1'000;
 

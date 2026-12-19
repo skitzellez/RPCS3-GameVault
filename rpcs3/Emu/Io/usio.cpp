@@ -211,6 +211,39 @@ void usb_device_usio::save_backup()
 	usio_backup_file.trunc(file_size);
 }
 
+bool usb_device_usio::note_first(u8 operation, u8 channel, u16 reg)
+{
+	// Backup memory is read and written at many addresses: one line per page is enough
+	const u32 key = (u32{operation} << 24) | (u32{channel} << 16) | (channel >= static_cast<u8>(usio_channel::sram_base) ? 0 : reg);
+	return m_noted_requests.size() < 100 && m_noted_requests.insert(key).second;
+}
+
+// Called with g_pad_mutex held
+void usb_device_usio::note_input(const char* layout, u64 digital_1, u64 digital_2, u16 coins)
+{
+	if (!m_noted_pads)
+	{
+		m_noted_pads = true;
+		std::string pads;
+		for (const auto& pad : pad::get_pad_thread()->GetPads())
+			pads += pad->is_connected() ? '1' : '0';
+		usio_log.notice("UWP: Arcade board: the game reads the controls (layout %s, mode %s, pads connected %s, input allowed %d)", layout, g_cfg.io.usio_mode.get(), pads, is_input_allowed());
+	}
+
+	if (digital_1 == m_last_digital[0] && digital_2 == m_last_digital[1] && coins == m_last_coins)
+		return;
+
+	m_last_digital[0] = digital_1;
+	m_last_digital[1] = digital_2;
+	m_last_coins = coins;
+
+	if (m_noted_inputs < 60)
+	{
+		m_noted_inputs++;
+		usio_log.notice("UWP: Arcade board: controls sent (layout %s): 0x%x 0x%x, coins %d", layout, digital_1, digital_2, coins);
+	}
+}
+
 void usb_device_usio::translate_input_taiko()
 {
 	std::lock_guard lock(pad::g_pad_mutex);
@@ -301,6 +334,8 @@ void usb_device_usio::translate_input_taiko()
 
 	std::memcpy(response.data(), &digital_input, sizeof(u16));
 	std::memcpy(response.data() + 16, &m_io_status[0].coin_counter, sizeof(u16));
+
+	note_input("Taiko", digital_input, 0, m_io_status[0].coin_counter);
 }
 
 void usb_device_usio::translate_input_tekken()
@@ -500,6 +535,8 @@ void usb_device_usio::translate_input_tekken()
 	std::memcpy(response.data(), &digital_input_lm, sizeof(u16));
 
 	response[2] = 0b00010000; // DIP switches, 8 in total
+
+	note_input("Tekken", digital_input[0], digital_input[1], m_io_status[0].coin_counter);
 }
 
 void usb_device_usio::emulate_card_reader(std::vector<u8>& buf, u16 reg)
@@ -609,7 +646,8 @@ void usb_device_usio::usio_write(u8 channel, u16 reg, std::vector<u8>& data)
 		}
 		default:
 		{
-			usio_log.trace("Unhandled channel 0 register write(reg: 0x%04X, size: 0x%04X, data: %s)", reg, data.size(), fmt::buf_to_hexstring(data.data(), data.size()));
+			if (note_first(0xF1, channel, reg))
+				usio_log.warning("UWP: Arcade board: NOT HANDLED write(register 0x%04X, size 0x%X)", reg, data.size());
 			break;
 		}
 		}
@@ -680,7 +718,8 @@ void usb_device_usio::usio_read(u8 channel, u16 reg, u16 size)
 		}
 		default:
 		{
-			usio_log.trace("Unhandled channel 0 register read(reg: 0x%04X, size: 0x%04X)", reg, size);
+			if (note_first(0xF0, channel, reg))
+				usio_log.warning("UWP: Arcade board: NOT ANSWERED read(register 0x%04X, size 0x%X)", reg, size);
 			break;
 		}
 		}
@@ -766,6 +805,8 @@ void usb_device_usio::interrupt_transfer(u32 buf_size, u8* buf, u32 endpoint, Us
 			if (usio_length == 0)
 			{
 				expecting_data = false;
+				if (note_first(USIO_COMMAND_WRITE, usio_channel, usio_register))
+					usio_log.notice("UWP: Arcade board: first write(channel 0x%02X, register 0x%04X, size 0x%X, data %s)", usio_channel, usio_register, usio_data.size(), fmt::buf_to_hexstring(usio_data.data(), std::min<usz>(usio_data.size(), 32)));
 				usio_write(usio_channel, usio_register, usio_data);
 			}
 			return;
@@ -783,6 +824,10 @@ void usb_device_usio::interrupt_transfer(u32 buf_size, u8* buf, u32 endpoint, Us
 		usio_channel  = cmd.op_channel & 0xF;
 		usio_register = cmd.reg;
 		usio_length   = cmd.length;
+
+		// Shows in the report whether the game keeps talking to the board or gave up
+		if (++m_command_count == 1 || m_command_count == 100 || m_command_count == 10'000 || m_command_count == 100'000)
+			usio_log.notice("UWP: Arcade board: %d commands from the game so far", m_command_count);
 
 		// Write has to be checked first, because it contains the read bit
 		if ((cmd.op_channel & USIO_COMMAND_WRITE) == USIO_COMMAND_WRITE)
@@ -802,10 +847,14 @@ void usb_device_usio::interrupt_transfer(u32 buf_size, u8* buf, u32 endpoint, Us
 			response_seek = 0;
 			response.clear();
 			usio_read(usio_channel, usio_register, usio_length);
+			if (note_first(USIO_COMMAND_READ, usio_channel, usio_register))
+				usio_log.notice("UWP: Arcade board: first read(channel 0x%02X, register 0x%04X, size 0x%X, answer %s)", usio_channel, usio_register, usio_length, fmt::buf_to_hexstring(response.data(), std::min<usz>(response.size(), 32)));
 		}
 		else if ((cmd.op_channel & USIO_COMMAND_INIT) == USIO_COMMAND_INIT)
 		{
 			usio_log.trace("UsioInit(Channel: 0x%02X, Register: 0x%04X, Length: 0x%04X)", usio_channel, usio_register, usio_length);
+			if (note_first(USIO_COMMAND_INIT, usio_channel, usio_register))
+				usio_log.notice("UWP: Arcade board: first init(channel 0x%02X, register 0x%04X, size 0x%X)", usio_channel, usio_register, usio_length);
 			usio_init(usio_channel, usio_register, usio_length);
 		}
 		else

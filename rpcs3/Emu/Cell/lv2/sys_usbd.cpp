@@ -997,6 +997,7 @@ void usb_handler_thread::connect_usb_device(std::shared_ptr<usb_device> dev, boo
 			handled_devices.emplace(dev->assigned_number, std::pair(UsbInternalDevice{0x00, narrow<u8>(dev->assigned_number), 0x02, 0x40}, dev));
 			send_message(SYS_USBD_ATTACH, dev->assigned_number);
 			sys_usbd.success("USB device(VID=0x%04x, PID=0x%04x) matches up with LDD <%s>, assigned as handled_device=0x%x", dev->device._device.idVendor, dev->device._device.idProduct, name, dev->assigned_number);
+			sys_usbd.notice("UWP: USB: <%s> found and connected (VID 0x%04x, PID 0x%04x)", name, dev->device._device.idVendor, dev->device._device.idProduct);
 			return;
 		}
 	}
@@ -1260,6 +1261,9 @@ error_code sys_usbd_register_extra_ldd(ppu_thread& ppu, u32 handle, vm::cptr<cha
 		return CELL_EINVAL;
 
 	std::string_view product{s_product.get_ptr(), slen_product};
+
+	// Game Vault: which USB device the game looks for, for the player report
+	sys_usbd.notice("UWP: USB: the game looks for <%s> (VID 0x%04x, PID 0x%04x-0x%04x)", product, id_vendor, id_product_min, id_product_max);
 
 	if (usbh.add_ldd(product, id_vendor, id_product_min, id_product_max))
 		return CELL_OK;

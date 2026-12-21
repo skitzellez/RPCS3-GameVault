@@ -1245,7 +1245,9 @@ namespace uwp_frontend
 		};
 
 		// Installs one package on the calling (worker) thread; on_progress gets 0..1000.
-		package_outcome install_package_file(const std::string& path, const std::function<void(u32)>& on_progress)
+		// skip_installed (Install All): a game that this same package installed before, and that is still there in this or
+		// a newer version, stays as it is. Installing it again would take long and undo its updates.
+		package_outcome install_package_file(const std::string& path, const std::function<void(u32)>& on_progress, bool skip_installed = false)
 		{
 			package_outcome out;
 			std::deque<package_reader> readers;
@@ -1263,6 +1265,34 @@ namespace uwp_frontend
 				out.error = "The package is damaged or not a PS3 package.";
 				return out;
 			}
+
+			// Games (not DLC or updates) are noted on the PS3 drive once installed: an update alone also leaves a
+			// PARAM.SFO and an EBOOT.BIN, so those don't tell that the game itself is there.
+			const std::string title_id = std::string(psf::get_string(readers[0].get_psf(), "TITLE_ID"));
+			const std::string app_ver = std::string(psf::get_string(readers[0].get_psf(), "APP_VER"));
+			const bool is_game = !title_id.empty() && psf::get_string(readers[0].get_psf(), "CATEGORY") != "GD";
+			const std::string note_file = rpcs3::utils::get_hdd0_dir() + "gv_installed_games.txt";
+			const std::string note = fmt::format("%s %s %u\n", title_id, app_ver, pkg_size);
+			std::string notes;
+			if (fs::file f{note_file})
+				notes = f.to_string();
+			const bool noted = ("\n" + notes).find("\n" + note) != umax;
+
+			if (skip_installed && is_game && noted)
+			{
+				const std::string game_dir = rpcs3::utils::get_hdd0_dir() + "game/" + title_id + "/";
+				if (fs::file sfo{game_dir + "PARAM.SFO"}; sfo && fs::is_file(game_dir + "USRDIR/EBOOT.BIN"))
+				{
+					const std::string installed = std::string(psf::get_string(psf::load_object(sfo, game_dir + "PARAM.SFO"), "APP_VER"));
+					if (std::strtod(installed.c_str(), nullptr) >= std::strtod(app_ver.c_str(), nullptr))
+					{
+						out.already = true;
+						out.error = fmt::format("The game is installed already (version %s).", installed);
+						return out;
+					}
+				}
+			}
+
 			if (known_free && hdd.avail_free < pkg_size + (64u << 20))
 			{
 				out.drive_full = true;
@@ -1295,6 +1325,8 @@ namespace uwp_frontend
 			}
 			else if (result.error != package_install_result::error_type::no_error)
 				out.error = "The package couldn't be installed.";
+			else if (is_game && !noted)
+				fs::write_file(note_file, fs::rewrite, notes + note);
 			return out;
 		}
 
@@ -1422,7 +1454,7 @@ namespace uwp_frontend
 					const package_outcome outcome = install_package_file(item.path, [&](u32 done)
 					{
 						prog->done = static_cast<u32>((done_bytes * 1000 + item.size * std::min<u32>(done, 1000)) / total_bytes);
-					});
+					}, true);
 					done_bytes += item.size;
 					prog->done = static_cast<u32>(done_bytes * 1000 / total_bytes);
 
@@ -1454,7 +1486,7 @@ namespace uwp_frontend
 
 				std::string text = fmt::format("%u of %u packages are installed.", installed + already, packages.size());
 				if (already)
-					text += fmt::format("\n%u of them were already up to date.", already);
+					text += already == 1 ? "\n1 of them was already installed." : fmt::format("\n%u of them were already installed.", already);
 				if (!licenses.empty())
 					text += fmt::format("\n%u of %u licenses are installed.", licenses_ok, licenses.size());
 				if (!failed.empty())
@@ -1474,7 +1506,7 @@ namespace uwp_frontend
 
 				ui_log.notice("UI: Install All done: %u installed, %u already there, %u licenses, %u failed", installed, already, licenses_ok, failed.size());
 				g_installing = false;
-				set_status(failed.empty() ? "Everything is installed" : fmt::format("%u files couldn't be installed", failed.size()), failed.empty() ? col_ok : col_err);
+				set_status(failed.empty() ? "Everything is installed" : failed.size() == 1 ? "1 file couldn't be installed" : fmt::format("%u files couldn't be installed", failed.size()), failed.empty() ? col_ok : col_err);
 				post_modal(failed.empty() ? "Everything Is Installed" : "Some Files Were Not Installed", text);
 				rescan();
 			}).detach();

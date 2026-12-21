@@ -502,13 +502,28 @@ namespace uwp_frontend
 			enum class kind
 			{
 				firmware, // PS3UPDAT.PUP
+				all,      // "Install All": every package and license in the list
 				package,  // .pkg (games, updates, DLC)
 				license,  // .rap (license for a PSN package)
 			} type;
 			std::string path;
 			u64 size = 0;
 			std::string title; // from the package header, when it has one
+			// Install All's order: games first, then DLC and updates by version (an update can need the one before it).
+			bool addon = false;
+			double version = 0;
 		};
+
+		const char* install_kind_name(install_entry::kind type)
+		{
+			switch (type)
+			{
+			case install_entry::kind::firmware: return "Firmware";
+			case install_entry::kind::all: return "Everything below";
+			case install_entry::kind::package: return "Package";
+			default: return "License";
+			}
+		}
 
 		enum class tab : u32
 		{
@@ -768,6 +783,8 @@ namespace uwp_frontend
 				else if (ext == ".PKG")
 				{
 					std::string title;
+					bool addon = false;
+					double version = 0;
 					package_reader reader(path);
 					if (reader.is_valid())
 					{
@@ -775,8 +792,10 @@ namespace uwp_frontend
 						if (const std::string_view id = psf::get_string(reader.get_psf(), "TITLE_ID"); !id.empty())
 							title = fmt::format("%s  (%s)", title.empty() ? e.name : title, id);
 						std::replace(title.begin(), title.end(), '\n', ' ');
+						addon = psf::get_string(reader.get_psf(), "CATEGORY") == "GD";
+						version = std::strtod(std::string(psf::get_string(reader.get_psf(), "APP_VER")).c_str(), nullptr);
 					}
-					out.push_back({install_entry::kind::package, path, e.size, title.empty() ? e.name : title});
+					out.push_back({install_entry::kind::package, path, e.size, title.empty() ? e.name : title, addon, version});
 				}
 				else if (ext == ".RAP")
 				{
@@ -830,7 +849,23 @@ namespace uwp_frontend
 
 			games.insert(games.end(), programs.begin(), programs.end());
 
-			// Firmware first, then packages, then licenses.
+			// Two or more packages: a row that installs them all, with the licenses.
+			u32 packages = 0, licenses = 0;
+			u64 package_bytes = 0;
+			for (const install_entry& i : installs)
+			{
+				if (i.type == install_entry::kind::package)
+				{
+					packages++;
+					package_bytes += i.size;
+				}
+				else if (i.type == install_entry::kind::license)
+					licenses++;
+			}
+			if (packages > 1)
+				installs.push_back({install_entry::kind::all, licenses ? fmt::format("%u packages and %u licenses", packages, licenses) : fmt::format("%u packages", packages), package_bytes, "Install All"});
+
+			// Firmware first, then Install All, then packages, then licenses.
 			std::stable_sort(installs.begin(), installs.end(), [](const install_entry& a, const install_entry& b) { return a.type < b.type; });
 
 			const std::string fw = utils::get_firmware_version();
@@ -1201,6 +1236,68 @@ namespace uwp_frontend
 		}
 
 		// ---- Package (.pkg) install ----
+		struct package_outcome
+		{
+			std::string error; // empty: installed
+			bool already = false; // with an error: this update, or a newer one, is installed already
+			bool drive_full = false;
+			std::deque<std::string> booted; // what the package installed that can be started
+		};
+
+		// Installs one package on the calling (worker) thread; on_progress gets 0..1000.
+		package_outcome install_package_file(const std::string& path, const std::function<void(u32)>& on_progress)
+		{
+			package_outcome out;
+			std::deque<package_reader> readers;
+			readers.emplace_back(path);
+
+			// A full drive is a fatal file::write error in the installer thread, which closes the
+			// app; check the space first. The installed files take about as much as the package.
+			fs::stat_t pkg{};
+			fs::device_stat hdd{};
+			const bool known_free = fs::get_stat(path, pkg) && fs::statfs(rpcs3::utils::get_hdd0_dir(), hdd);
+			const u64 pkg_size = pkg.size;
+
+			if (!readers[0].is_valid())
+			{
+				out.error = "The package is damaged or not a PS3 package.";
+				return out;
+			}
+			if (known_free && hdd.avail_free < pkg_size + (64u << 20))
+			{
+				out.drive_full = true;
+				out.error = fmt::format("The USB drive is full: the package needs about %u MB, but only %u MB are free. Free some space and try again.",
+					(pkg_size >> 20) + 64, hdd.avail_free >> 20);
+				return out;
+			}
+
+			package_install_result result{};
+			named_thread worker("PKG Installer", [&]()
+			{
+				result = package_reader::extract_data(readers, out.booted, false);
+			});
+			while (worker <= thread_state::aborting)
+			{
+				on_progress(static_cast<u32>(readers[0].get_progress(1000)));
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
+			worker();
+
+			if (result.error == package_install_result::error_type::app_version)
+			{
+				const auto& v = result.version;
+				out.already = !v.installed.empty() && std::strtod(v.installed.c_str(), nullptr) >= std::strtod(v.app_ver.c_str(), nullptr);
+				if (out.already)
+					out.error = fmt::format("Version %s of the game is installed already, and this update is version %s.", v.installed, v.app_ver);
+				else
+					out.error = fmt::format("This update is for version %s of the game, but version %s is installed. Install the game or the earlier updates first.",
+						v.expected, v.installed.empty() ? "(none)" : v.installed);
+			}
+			else if (result.error != package_install_result::error_type::no_error)
+				out.error = "The package couldn't be installed.";
+			return out;
+		}
+
 		// boot_after (a .pkg started from Game Vault): the game it installs starts right after, instead of a message
 		void start_package_install(const std::string& path, const std::string& title, bool boot_after = false)
 		{
@@ -1221,49 +1318,9 @@ namespace uwp_frontend
 
 			std::thread([path, title, boot_after, prog = g_job.get()]()
 			{
-				std::string error;
-				std::deque<std::string> booted;   // what the package installed that can be started
-				std::deque<package_reader> readers;
-				readers.emplace_back(path);
-
-				// A full drive is a fatal file::write error in the installer thread, which closes the
-				// app; check the space first. The installed files take about as much as the package.
-				fs::stat_t pkg{};
-				fs::device_stat hdd{};
-				const bool known_free = fs::get_stat(path, pkg) && fs::statfs(rpcs3::utils::get_hdd0_dir(), hdd);
-				const u64 pkg_size = pkg.size;
-
-				if (!readers[0].is_valid())
-				{
-					error = "The package is damaged or not a PS3 package.";
-				}
-				else if (known_free && hdd.avail_free < pkg_size + (64u << 20))
-				{
-					error = fmt::format("The USB drive is full: the package needs about %u MB, but only %u MB are free. Free some space and try again.",
-						(pkg_size >> 20) + 64, hdd.avail_free >> 20);
-				}
-				else
-				{
-					package_install_result result{};
-					std::deque<std::string> bootables;
-					named_thread worker("PKG Installer", [&]()
-					{
-						result = package_reader::extract_data(readers, bootables, false);
-					});
-					while (worker <= thread_state::aborting)
-					{
-						prog->done = static_cast<u32>(readers[0].get_progress(1000));
-						std::this_thread::sleep_for(std::chrono::milliseconds(50));
-					}
-					worker();
-					booted = bootables;
-
-					if (result.error == package_install_result::error_type::app_version)
-						error = fmt::format("This update is for version %s of the game, but version %s is installed. Install the game or the earlier updates first.",
-							result.version.expected, result.version.installed.empty() ? "(none)" : result.version.installed);
-					else if (result.error != package_install_result::error_type::no_error)
-						error = "The package couldn't be installed.";
-				}
+				package_outcome outcome = install_package_file(path, [prog](u32 done) { prog->done = done; });
+				const std::string& error = outcome.error;
+				const std::deque<std::string>& booted = outcome.booted; // what the package installed that can be started
 
 				// Licenses that sit next to the package (common for PSN packages on USB drives).
 				u32 licenses = 0;
@@ -1304,6 +1361,121 @@ namespace uwp_frontend
 					set_status("Package installation failed", col_err);
 					post_modal("Package installation failed", error + "\n\nDetails are in RPCS3.log (LocalState/rpcs3).");
 				}
+				rescan();
+			}).detach();
+		}
+
+		// ---- Install All: every listed package one after the other, then the licenses ----
+		// One that fails is named at the end and does not stop the others.
+		void start_install_all(std::vector<install_entry> items)
+		{
+			if (!g_host.no_storage.empty())
+			{
+				set_status("Connect a USB drive to install games", col_err);
+				post_modal("No USB drive", g_host.no_storage);
+				return;
+			}
+
+			if (g_installing.exchange(true))
+				return;
+
+			std::vector<install_entry> packages, licenses;
+			u64 total_bytes = 0;
+			for (install_entry& i : items)
+			{
+				if (i.type == install_entry::kind::package)
+				{
+					total_bytes += i.size;
+					packages.push_back(std::move(i));
+				}
+				else if (i.type == install_entry::kind::license)
+					licenses.push_back(std::move(i));
+			}
+			std::stable_sort(packages.begin(), packages.end(), [](const install_entry& a, const install_entry& b)
+			{
+				return a.addon != b.addon ? b.addon : a.version < b.version;
+			});
+
+			g_job = std::make_unique<uwp_firmware::progress>();
+			g_job->total = 1000;
+			g_job_title = fmt::format("Installing %u packages", packages.size());
+			set_status(g_job_title + "...", col_warn);
+
+			std::thread([packages = std::move(packages), licenses = std::move(licenses), total_bytes = std::max<u64>(total_bytes, 1), prog = g_job.get()]()
+			{
+				const auto file_name = [](const std::string& path) { return path.substr(path.rfind('/') + 1); };
+				u32 installed = 0, already = 0, licenses_ok = 0;
+				u64 done_bytes = 0;
+				bool full = false;
+				std::vector<std::string> failed;
+
+				for (usz n = 0; n < packages.size(); n++)
+				{
+					const install_entry& item = packages[n];
+					{
+						// The title belongs to the UI thread.
+						std::lock_guard lock(g_data_mutex);
+						g_pending_ui.push_back([text = fmt::format("Installing %u of %u: %s", n + 1, packages.size(), item.title)]() { g_job_title = text; });
+						g_data_serial++;
+					}
+
+					const package_outcome outcome = install_package_file(item.path, [&](u32 done)
+					{
+						prog->done = static_cast<u32>((done_bytes * 1000 + item.size * std::min<u32>(done, 1000)) / total_bytes);
+					});
+					done_bytes += item.size;
+					prog->done = static_cast<u32>(done_bytes * 1000 / total_bytes);
+
+					if (outcome.error.empty())
+					{
+						installed++;
+						ui_log.success("UI: Install All: installed %s (%u of %u)", item.path, n + 1, packages.size());
+					}
+					else if (outcome.already)
+					{
+						already++;
+						ui_log.notice("UI: Install All: skipped %s (%s)", item.path, outcome.error);
+					}
+					else
+					{
+						full = full || outcome.drive_full;
+						failed.push_back(file_name(item.path));
+						ui_log.error("UI: Install All: failed %s (%s)", item.path, outcome.error);
+					}
+				}
+
+				for (const install_entry& item : licenses)
+				{
+					if (install_license(item.path).empty())
+						licenses_ok++;
+					else
+						failed.push_back(file_name(item.path));
+				}
+
+				std::string text = fmt::format("%u of %u packages are installed.", installed + already, packages.size());
+				if (already)
+					text += fmt::format("\n%u of them were already up to date.", already);
+				if (!licenses.empty())
+					text += fmt::format("\n%u of %u licenses are installed.", licenses_ok, licenses.size());
+				if (!failed.empty())
+				{
+					constexpr usz max_named = 5;
+					text += full ? "\n\nThe USB drive is full. Free some space and install these again:" : "\n\nNot installed:";
+					for (usz i = 0; i < std::min(failed.size(), max_named); i++)
+						text += "\n" + failed[i];
+					if (failed.size() > max_named)
+						text += fmt::format("\nand %u more", failed.size() - max_named);
+					text += "\n\nDetails are in RPCS3.log (LocalState/rpcs3).";
+				}
+				else
+				{
+					text += "\n\nInstalled games are on the Games tab.";
+				}
+
+				ui_log.notice("UI: Install All done: %u installed, %u already there, %u licenses, %u failed", installed, already, licenses_ok, failed.size());
+				g_installing = false;
+				set_status(failed.empty() ? "Everything is installed" : fmt::format("%u files couldn't be installed", failed.size()), failed.empty() ? col_ok : col_err);
+				post_modal(failed.empty() ? "Everything Is Installed" : "Some Files Were Not Installed", text);
 				rescan();
 			}).detach();
 		}
@@ -2001,6 +2173,16 @@ namespace uwp_frontend
 					text += fmt::format("\n\nFirmware %s is installed now and will be replaced.", installed);
 				return std::make_unique<modal>(modal{"Install firmware", text, "Install", [path = item.path]() { start_firmware_install(path); }});
 			}
+			if (item.type == install_entry::kind::all)
+			{
+				std::vector<install_entry> items;
+				{
+					std::lock_guard lock(g_data_mutex);
+					items = g_installs;
+				}
+				return std::make_unique<modal>(modal{"Install All", fmt::format("Install %s (%s)?\n\nThey install one after the other. This can take a while, so leave the drive connected.", item.path, size),
+					"Install All", [items = std::move(items)]() { start_install_all(items); }});
+			}
 			if (item.type == install_entry::kind::package)
 			{
 				return std::make_unique<modal>(modal{"Install package", fmt::format("Install %s\nfrom %s (%s)?\n\nLicense (.rap) files in the same folder are installed too.", item.title, item.path, size),
@@ -2694,7 +2876,7 @@ namespace uwp_frontend
 				for (int i = scroll; i < std::min<int>(::size32(g_installs), scroll + list_visible); i++)
 				{
 					const install_entry& it = g_installs[i];
-					const std::string_view kind = it.type == install_entry::kind::firmware ? "Firmware" : it.type == install_entry::kind::package ? "Package" : "License";
+					const std::string_view kind = install_kind_name(it.type);
 					draw_list_row(cv, y + (i - scroll) * row_h, row_h - 8, i == sel, it.title, fmt::format("%s  ·  %.1f MB  ·  %s", kind, it.size / 1048576.0, it.path));
 				}
 				draw_footer(cv, "A  Install      Y  Refresh      LB/RB  Tabs");
@@ -3493,7 +3675,7 @@ namespace uwp_frontend
 		out.installs.clear();
 		for (const install_entry& i : g_installs)
 		{
-			out.installs.push_back({i.title, i.type == install_entry::kind::firmware ? "Firmware" : i.type == install_entry::kind::package ? "Package" : "License", i.path, i.size});
+			out.installs.push_back({i.title, install_kind_name(i.type), i.path, i.size});
 		}
 		out.firmware = g_fw_version;
 		out.status = g_status_text;

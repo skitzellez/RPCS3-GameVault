@@ -1950,9 +1950,8 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			// Initialize patch engine
 			g_fxo->need<patch_engine>();
 
-			// Load patches from different locations
-			g_fxo->get<patch_engine>().append_global_patches();
-			g_fxo->get<patch_engine>().append_title_patches(m_title_id);
+			// Load patches
+			g_fxo->get<patch_engine>().load_patches();
 #ifdef RPCS3_UWP
 			uwp_append_game_patches(g_fxo->get<patch_engine>(), m_title_id);
 #endif

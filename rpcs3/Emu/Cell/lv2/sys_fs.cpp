@@ -211,6 +211,23 @@ bool verify_mself(const fs::file& mself_file)
 }
 
 // TODO: May not be thread-safe (or even, process-safe)
+// RPCS3 for Game Vault: a file error of the Xbox that no case expects. It used to stop the whole game ("unknown error");
+// now the game gets an ordinary PS3 answer and the log keeps the real one. looking = the call only looks for the file:
+// one the console will not show is "not there" to the game.
+static CellError host_file_error(const char* func, fs::error error, const std::string& local_path, bool looking)
+{
+	sys_fs.error("%s(): host error %s, going on (local=%s)", func, error, local_path);
+
+	switch (error)
+	{
+	case fs::error::inval:
+	case fs::error::toolong: return CELL_ENOENT; // a name this drive cannot hold
+	case fs::error::acces: return looking ? CELL_ENOENT : CELL_EACCES;
+	case fs::error::nospace: return CELL_ENOSPC;
+	default: return CELL_EIO;
+	}
+}
+
 bool has_non_directory_components(std::string_view path, bool ends_with_delim_dot_or_dotdot)
 {
 	std::string sub_path{path};
@@ -1327,7 +1344,7 @@ lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s3
 				return {CELL_ENOTDIR};
 			}
 
-			fmt::throw_exception("unknown error %s (local=%s)", error, local_path);
+			return {host_file_error("lv2_file::open_raw", error, local_path, true)};
 		}
 		}
 	}
@@ -1842,7 +1859,7 @@ error_code sys_fs_opendir(ppu_thread& ppu, vm::cptr<char> path, vm::ptr<u32> fd)
 				return { CELL_ENOTDIR, path };
 			}
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_opendir", error, local_path, true);
 		}
 		}
 	}
@@ -2115,7 +2132,7 @@ error_code sys_fs_stat(ppu_thread& ppu, vm::cptr<char> path, vm::ptr<CellFsStat>
 				return { CELL_ENOTDIR, path };
 			}
 
-			fmt::throw_exception("unknown error %s (local=%s)", error, local_path);
+			return host_file_error("sys_fs_stat", error, local_path, true);
 		}
 		}
 	}
@@ -2266,7 +2283,7 @@ error_code sys_fs_mkdir(ppu_thread& ppu, vm::cptr<char> path, s32 mode)
 				return { CELL_ENOTDIR, path };
 			}
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_mkdir", error, local_path, false);
 		}
 		}
 	}
@@ -2338,7 +2355,7 @@ error_code sys_fs_rename(ppu_thread& ppu, vm::cptr<char> from, vm::cptr<char> to
 				return {CELL_ENOTDIR, from};
 			}
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_rename", error, local_from, false);
 		}
 		}
 	}
@@ -2400,7 +2417,7 @@ error_code sys_fs_rmdir(ppu_thread& ppu, vm::cptr<char> path)
 				return { CELL_ENOTDIR, vpath };
 			}
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_rmdir", error, local_path, false);
 		}
 		}
 	}
@@ -2468,7 +2485,7 @@ error_code sys_fs_unlink(ppu_thread& ppu, vm::cptr<char> path)
 				return { CELL_ENOTDIR, path };
 			}
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_unlink", error, local_path, false);
 		}
 		}
 	}
@@ -3325,7 +3342,7 @@ error_code sys_fs_get_block_size(ppu_thread& ppu, vm::cptr<char> path, vm::ptr<u
 				return { CELL_ENOTDIR, path };
 			}
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_get_block_size", error, local_path, false);
 		}
 		}
 	}
@@ -3398,7 +3415,7 @@ error_code sys_fs_truncate(ppu_thread& ppu, vm::cptr<char> path, u64 size)
 				return { CELL_ENOTDIR, path };
 			}
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_truncate", error, local_path, false);
 		}
 		}
 	}
@@ -3523,7 +3540,7 @@ error_code sys_fs_chmod(ppu_thread&, vm::cptr<char> path, s32 mode)
 				return { CELL_ENOTDIR, path };
 			}
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_chmod", error, local_path, false);
 		}
 		}
 	}
@@ -3680,7 +3697,7 @@ error_code sys_fs_utime(ppu_thread& ppu, vm::cptr<char> path, vm::cptr<CellFsUti
 			}
 #endif
 
-			fmt::throw_exception("unknown error %s", error);
+			return host_file_error("sys_fs_utime", error, local_path, false);
 		}
 		}
 	}

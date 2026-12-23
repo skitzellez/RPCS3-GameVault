@@ -10259,9 +10259,10 @@ public:
 			const auto cached = m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, off));
 			m_ir->CreateCondBr(m_ir->CreateICmpEQ(cached, key), hit, miss, m_md_likely);
 			m_ir->SetInsertPoint(hit);
-			const auto main_type = get_ftype<void, u8*, u8*, u64>();
+			const auto main_type = spu_function_type<void, u64>();
 			const auto fn = m_ir->CreateIntToPtr(m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, m_ir->CreateAdd(off, m_ir->getInt64(8)))), get_type<u8*>());
-			const auto call = m_ir->CreateCall(main_type, fn, {m_thread, m_lsptr, m_ir->getInt64(0)});
+			// entered directly, not through the trampolines that clear it: no patch address
+			const auto call = m_ir->CreateCall(main_type, fn, spu_call_args(m_ir->getInt64(0)));
 			call->setCallingConv(llvm::CallingConv::GHC);
 			call->setTailCall();
 			m_ir->CreateRetVoid();

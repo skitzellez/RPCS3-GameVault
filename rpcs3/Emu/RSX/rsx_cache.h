@@ -479,7 +479,8 @@ namespace rsx
 
 			if (fs::stat_t s{}; !fs::get_stat(vp_name, s) || s.size != vp.data.size() * sizeof(u32))
 			{
-				fs::write_file(vp_name, fs::rewrite, vp.data);
+				// (pointer and size: on a full drive the shader is not kept; the container form would end the emulator)
+				fs::write_file(vp_name, fs::rewrite, vp.data.data(), vp.data.size() * sizeof(u32));
 			}
 
 			const u32 state_params[] =

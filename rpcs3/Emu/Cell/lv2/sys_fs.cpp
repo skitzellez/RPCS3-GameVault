@@ -14,6 +14,7 @@
 #include "Emu/system_utils.hpp"
 #include "Emu/System.h"
 #include "Emu/Cell/lv2/sys_process.h"
+#include "Emu/RSX/Overlays/overlay_message.h"
 
 #include <span>
 #include <shared_mutex>
@@ -1705,6 +1706,21 @@ error_code sys_fs_write(ppu_thread& ppu, u32 fd, vm::cptr<void> buf, u64 nbytes,
 	{
 		// UWP (Game Vault): the game hears "no space" instead of the app closing on a failed host write.
 		sys_fs.error("sys_fs_write(): only 0x%llx of 0x%llx bytes written to '%s' (host '%s'): %s", written, nbytes, file->name.data(), file->real_path, write_error);
+
+#ifdef RPCS3_UWP
+		// The player hears it too (at most once a minute): a game that installs itself on a full drive stopped or closed
+		// without a word, and was started again and again.
+		if (write_error == fs::error::nospace)
+		{
+			static atomic_t<u64> s_told{0};
+			const u64 now = get_system_time();
+
+			if (const u64 last = s_told; (!last || now - last > 60'000'000) && s_told.compare_and_swap_test(last, now))
+			{
+				rsx::overlays::queue_message(std::string("The drive with your PS3 files is full. Free some space on it, then start this game again."), 15'000'000);
+			}
+		}
+#endif
 		return CELL_ENOSPC;
 	}
 

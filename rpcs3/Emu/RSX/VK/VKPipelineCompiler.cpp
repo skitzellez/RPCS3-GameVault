@@ -110,7 +110,18 @@ namespace vk
 	{
 		const std::string tmp = path + ".tmp";
 		uwp_saver_set_phase(uwp_saver_writing);
-		const bool written = fs::write_file(tmp, fs::rewrite, data);
+		// Not fs::write_file: on a full drive it ended the emulator (Tekken Tag Tournament 2, 12-22). Whole or not at all.
+		bool written = false;
+		if (fs::file out{tmp, fs::rewrite})
+		{
+			written = out.write(data.data(), data.size()) == data.size();
+		}
+		if (!written)
+		{
+			const fs::error why = fs::g_tls_error;
+			fs::remove_file(tmp);
+			fs::g_tls_error = why;
+		}
 		const auto wrote = get_system_time();
 		uwp_saver_set_phase(uwp_saver_renaming);
 		if (written && fs::rename(tmp, path, true))

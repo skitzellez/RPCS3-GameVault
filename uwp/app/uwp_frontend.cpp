@@ -1226,8 +1226,21 @@ namespace uwp_frontend
 			}
 			fs::create_path(exdata);
 			const std::string to = exdata + name.substr(0, name.find_last_of('.')) + ".rap";
-			if (!fs::write_file(to, fs::rewrite, from.to_vector<u8>()))
+			const std::vector<u8> license = from.to_vector<u8>();
+			if (!fs::write_file(to, fs::rewrite, license))
 			{
+				// one that is there already and may not be written over: fine if it is the same, else made anew
+				const auto err = fs::g_tls_error;
+				if (fs::file have{to}; have && have.to_vector<u8>() == license)
+				{
+					return {};
+				}
+				if (fs::remove_file(to) && fs::write_file(to, fs::rewrite, license))
+				{
+					ui_log.success("UI: installed license %s", to);
+					return {};
+				}
+				fs::g_tls_error = err;
 				ui_log.error("UI: can't write license %s (%s)", to, fs::g_tls_error);
 				return "The license couldn't be saved.";
 			}

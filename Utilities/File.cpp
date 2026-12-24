@@ -2526,7 +2526,40 @@ fs::file::file(const std::string& path, bs_t<open_mode> mode)
 		share |= FILE_SHARE_WRITE;
 	}
 
+#ifdef RPCS3_UWP
+	HANDLE handle = CreateFileW(to_wchar(path).get(), access, share, nullptr, disp, FILE_ATTRIBUTE_NORMAL, NULL);
+
+	// RPCS3 for Game Vault: the Xbox now and then refuses a file on a USB drive for a moment (access denied or in use)
+	// and gives it right after. A game that asked took it for missing. A real file that is only read is asked for again
+	// for up to 1.5 s; files that stay refused use that up only a few times per run.
+	if (handle == INVALID_HANDLE_VALUE && !(mode & fs::write) && disp == OPEN_EXISTING)
+	{
+		static std::atomic<u32> s_stayed_refused{0};
+		const DWORD first = GetLastError();
+		WIN32_FILE_ATTRIBUTE_DATA there{};
+
+		if ((first == ERROR_ACCESS_DENIED || first == ERROR_SHARING_VIOLATION) && s_stayed_refused < 8 &&
+			GetFileAttributesExW(to_wchar(path).get(), GetFileExInfoStandard, &there) && !(there.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+		{
+			for (int i = 0; i < 15 && handle == INVALID_HANDLE_VALUE; i++)
+			{
+				Sleep(100);
+				handle = CreateFileW(to_wchar(path).get(), access, share, nullptr, disp, FILE_ATTRIBUTE_NORMAL, NULL);
+			}
+
+			if (handle == INVALID_HANDLE_VALUE)
+			{
+				s_stayed_refused++;
+			}
+		}
+		else
+		{
+			SetLastError(first);
+		}
+	}
+#else
 	const HANDLE handle = CreateFileW(to_wchar(path).get(), access, share, nullptr, disp, FILE_ATTRIBUTE_NORMAL, NULL);
+#endif
 
 	if (handle == INVALID_HANDLE_VALUE)
 	{

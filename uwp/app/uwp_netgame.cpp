@@ -229,9 +229,19 @@ namespace uwp_netgame
 					return true;
 				}
 				bool ok = m_ctx && m_api->stat(m_ctx, p.c_str(), &st) >= 0;
-				// a name that isn't there fails too: once more on a fresh connection only when the connection is gone
-				if (!ok && !m_ctx && connect_locked())
-					ok = m_api->stat(m_ctx, p.c_str(), &st) >= 0;
+				// a name that isn't there fails too: once more on a fresh connection only when the connection is gone. The
+				// PC drops a connection nobody used for some minutes (a game's first start prepares that long), and every
+				// file was "not found" from then on (Demon's Souls, 12-24): the game's own folder tells the two apart
+				if (!ok)
+				{
+					smb2_stat_64 root{};
+					const bool alive = m_ctx && p != m_base && m_api->stat(m_ctx, m_base.c_str(), &root) >= 0;
+					if (!alive)
+					{
+						net_log.warning("the connection is gone (asked for %s), connecting again", p);
+						ok = connect_locked() && m_api->stat(m_ctx, p.c_str(), &st) >= 0;
+					}
+				}
 				if (ok && m_stats.size() < 8192)
 					m_stats.emplace(p, st);
 				return ok;

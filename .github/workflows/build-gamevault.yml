@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 350
     env:
       MESA_VERSION: 26.2.5
+      MESA_SHA256: 794b3d1729075dae7ebd47c7283b7ca0cdb5dec668f7f11cc0a5d82f6138a0a5
       FFMPEG_TAG: n8.1
       DXC_VERSION: 1.8.2505.32
     steps:
@@ -36,6 +37,17 @@ jobs:
           for t in dlltool windres nm strip ar ranlib objdump; do sudo ln -sf /usr/bin/llvm-$t-18 /usr/local/bin/llvm-$t; done
           pip install --break-system-packages ziglang==0.17.1 "meson>=1.4,<2"
           python3 -m ziglang version
+
+      - name: Mesa source (first, so a bad download doesn't cost a whole build)
+        run: |
+          for n in 1 2 3 4; do
+            for h in https://archive.mesa3d.org https://mesa.freedesktop.org/archive; do
+              curl -fsSL --retry 3 -m 300 -o ../mesa.tar.xz $h/mesa-$MESA_VERSION.tar.xz || true
+              if echo "$MESA_SHA256  ../mesa.tar.xz" | sha256sum -c -; then exit 0; fi
+            done
+            sleep 30
+          done
+          exit 1
 
       - name: LLVM cache key
         id: llvmkey
@@ -106,7 +118,7 @@ jobs:
 
       - name: Mesa Dozen (vulkan_dzn.dll)
         run: |
-          curl -sL https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz | tar xJ -C ..
+          tar xJf ../mesa.tar.xz -C ..
           git -C ../mesa-$MESA_VERSION init -q && git -C ../mesa-$MESA_VERSION add -A >/dev/null && git -C ../mesa-$MESA_VERSION -c user.name=ci -c user.email=ci@ci commit -qm base
           # the cross file names his paths; point it at this checkout and build dir
           sed -i "s#/home/claude/RPCS3/rpcs3/uwp/toolchain#$PWD/uwp/toolchain#g; s#/home/claude/uwp-port/build#$(realpath ../build-uwp)#g" uwp/toolchain/meson-cross-uwp.ini

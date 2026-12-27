@@ -92,8 +92,29 @@ namespace
 		return left;
 	}
 
+	// The watched device. No reference is held: only used inside its own calls, or while Dozen holds it.
+	ID3D12Device* g_dev;
+
+	// The first create call that failed, and whether the device was still there then: a call that fails on a
+	// live device can be the cause of a lost one, a call on a lost device is only its victim.
+	char g_first_fail[320];
+	std::atomic<unsigned> g_fails{0};
+
+	void note_failure(HRESULT hr, kind k, unsigned long long bytes)
+	{
+		if (g_fails++)
+			return;
+		const HRESULT removed = g_dev ? g_dev->lpVtbl->GetDeviceRemovedReason(g_dev) : S_OK;
+		std::lock_guard lock(g_lock);
+		std::snprintf(g_first_fail, sizeof(g_first_fail), "%s of %llu bytes failed (0x%08lx), device %s (0x%08lx), %lld live, %.1f MB of that kind",
+			kind_names[k], bytes, static_cast<unsigned long>(hr), FAILED(removed) ? "already lost" : "still fine", static_cast<unsigned long>(removed),
+			g_counters[k].live.load(), g_counters[k].bytes.load() / 1048576.0);
+	}
+
 	void track(HRESULT hr, void** out, kind k, unsigned long long bytes)
 	{
+		if (FAILED(hr))
+			note_failure(hr, k, bytes);
 		if (FAILED(hr) || !out || !*out)
 			return;
 
@@ -359,6 +380,7 @@ extern "C" void uwp_d3d12_watch_install()
 	}
 
 	g_live = new std::unordered_map<void*, entry>();
+	g_dev = dev;
 	ID3D12DeviceVtbl* vt = dev->lpVtbl;
 	g_orig = new ID3D12DeviceVtbl(*vt);
 
@@ -422,6 +444,18 @@ extern "C" void uwp_d3d12_watch_install()
 
 	std::snprintf(g_status, sizeof(g_status), "watching device %p (vtable %p, ID3D12Device%u)", static_cast<void*>(dev), static_cast<void*>(vt), version);
 	dev->lpVtbl->Release(dev); // the runtime keeps one device per adapter: Dozen holds it too
+}
+
+// Call only while Dozen holds the device (straight after one of its calls).
+extern "C" bool uwp_d3d12_device_lost()
+{
+	return g_dev && FAILED(g_dev->lpVtbl->GetDeviceRemovedReason(g_dev));
+}
+
+extern "C" void uwp_d3d12_first_failure(char* buf, std::size_t size)
+{
+	std::lock_guard lock(g_lock);
+	std::snprintf(buf, size, "%s (%u failed calls)", g_first_fail[0] ? g_first_fail : "no create call failed", g_fails.load());
 }
 
 // "D3D12 live: <kind> N/X MB ..." for the memory log (created counts after the slash in brackets).

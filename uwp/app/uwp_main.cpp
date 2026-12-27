@@ -124,6 +124,7 @@ extern std::string g_android_cache_dir;
 extern void ppu_precompile(std::vector<std::string>& dir_queue, std::vector<ppu_module<lv2_obj>*>* loaded_modules, bool is_fast_compilation);
 extern thread_local bool g_ppu_precompile_prx_only;
 
+extern bool (*g_uwp_gpu_lost)(); // descriptors.cpp
 extern u32 g_uwp_desc_pool_max; // VKProgramPipeline.cpp
 extern bool g_uwp_deferred_shader_compile; // VKProgramPipeline.cpp
 extern u32 g_uwp_pipeline_limit; // VKPresent.cpp
@@ -659,6 +660,8 @@ namespace
 
 	extern "C" void uwp_heap_guard_summary(char* buf, std::size_t size, unsigned top);
 	extern "C" void uwp_d3d12_watch_summary(char* buf, std::size_t size);
+	extern "C" void uwp_d3d12_first_failure(char* buf, std::size_t size);
+	extern "C" bool uwp_d3d12_device_lost();
 
 	// What the committed memory of this process is, by kind, from a walk of the address space.
 	// Guest memory is counted in the sudo view only (the base view maps the same sections).
@@ -1338,6 +1341,7 @@ namespace
 			// (LocalState/ext_host_mem) while it is a suspect for the startup heap corruption.
 			if (fs::is_file(g_local_dir + "ext_host_mem"))
 				_putenv_s("DZN_EXT_HOST_MEM", "1");
+			g_uwp_gpu_lost = &uwp_d3d12_device_lost;
 			// Dozen reuses command buffers' internal D3D12 buffers; LocalState/no_dzn_bufpool turns that off (A/B).
 			if (fs::is_file(g_local_dir + "no_dzn_bufpool"))
 				_putenv_s("DZN_NO_BUFPOOL", "1");
@@ -2789,6 +2793,12 @@ namespace
 				// misleading Vulkan "out of video/host memory" (50 Cent, SAW 2, PS Home on .75-.77).
 				if (hr_present != last_hr)
 				{
+					// Before the fatal line: the log can end right after it.
+					char d3d12[1536];
+					uwp_d3d12_first_failure(d3d12, sizeof(d3d12));
+					sys_log.error("UWP D3D12: first failure: %s", d3d12);
+					uwp_d3d12_watch_summary(d3d12, sizeof(d3d12));
+					sys_log.error("UWP D3D12: %s", d3d12);
 					const HRESULT reason = g.dev->GetDeviceRemovedReason();
 					sys_log.fatal("UWP: the GPU device was lost (%s, 0x%08x)",
 						reason == DXGI_ERROR_DEVICE_HUNG ? "device hung" : reason == DXGI_ERROR_DEVICE_RESET ? "device reset" :

@@ -3,6 +3,10 @@
 #include "garbage_collector.h"
 #include "util/logs.hpp"
 
+#ifdef RPCS3_UWP
+bool (*g_uwp_gpu_lost)() = nullptr; // set by uwp_main.cpp
+#endif
+
 namespace vk
 {
 	// Error handler callback
@@ -304,11 +308,37 @@ namespace vk
 			const auto [result, subpool] = new_subpool();
 			if (result != VK_SUCCESS)
 			{
-				if (retries-- && (result == VK_ERROR_FRAGMENTATION_EXT))
+				if (result == VK_ERROR_FRAGMENTATION_EXT && retries-- > 0)
 				{
 					rsx_log.warning("Descriptor pool creation failed with fragmentation error. Will attempt to recover.");
 					vk::on_descriptor_pool_fragmentation(!retries);
 					continue;
+				}
+
+#ifdef RPCS3_UWP
+				// Dozen also reports a lost device as "out of memory" here. Nothing to retry then, and waiting on it could hang.
+				const bool gpu_lost = g_uwp_gpu_lost && g_uwp_gpu_lost();
+#else
+				const bool gpu_lost = false;
+#endif
+				if (!gpu_lost && (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_POOL_MEMORY))
+				{
+					// Ask for half as much, and once even the smallest is refused, wait for the GPU and take a used pool again.
+					const u32 refused = m_create_info.maxSets;
+					if (refused > m_autoscaling_config.min_pool_size)
+					{
+						m_autoscaling_config.max_pool_size = std::max(refused / 2u, m_autoscaling_config.min_pool_size);
+						m_autoscaling_config.current_size = m_autoscaling_config.max_pool_size;
+						rsx_log.warning("Descriptor pool of %u sets refused, trying %u (%s)", refused, m_autoscaling_config.max_pool_size, get_descriptor_pool_stats());
+						continue;
+					}
+
+					if (retries-- > 0)
+					{
+						rsx_log.warning("Descriptor pool of %u sets refused, waiting for a used one (%s)", refused, get_descriptor_pool_stats());
+						vk::on_descriptor_pool_fragmentation(!retries);
+						continue;
+					}
 				}
 
 				vk::die_with_error(result);

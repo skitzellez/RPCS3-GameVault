@@ -297,6 +297,9 @@ public:
 
 	// Handle pool creation failure due to fragmentation
 	void on_descriptor_pool_fragmentation(bool is_fatal);
+#ifdef RPCS3_UWP
+	void uwp_rescue_polled_targets(rsx::FIFO::state state);
+#endif
 
 	// Conditional rendering
 	void on_begin_conditional_rendering(const std::vector<rsx::reports::occlusion_query_info*>& sources) override;

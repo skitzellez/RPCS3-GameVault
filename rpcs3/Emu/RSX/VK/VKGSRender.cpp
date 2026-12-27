@@ -2041,6 +2041,77 @@ void VKGSRender::on_sync_hint(rsx::FIFO::interrupt_hint hint, rsx::reports::sync
 	}
 }
 
+#ifdef RPCS3_UWP
+// RPCS3 for Game Vault: some games draw a small "the GPU is here" value into memory and poll it. When the poll lands
+// between the lock of that render target and its draw, the old value is copied out, the page stays open and the game waits
+// forever with nothing left for the RSX to do. Half a second without a draw and an empty FIFO: lock
+// the tiny render targets again, so that the next poll fetches what was really drawn.
+void VKGSRender::uwp_rescue_polled_targets(rsx::FIFO::state state)
+{
+	static u64 s_draw_tag = 0, s_idle_since = 0;
+	static bool s_done = false;
+
+	if (state != rsx::FIFO::state::empty || s_draw_tag != m_ctx->ROP_sync_timestamp)
+	{
+		s_draw_tag = m_ctx->ROP_sync_timestamp;
+		s_idle_since = 0;
+		s_done = false;
+		return;
+	}
+
+	if (s_done || !s_draw_tag || !g_cfg.video.write_color_buffers)
+	{
+		return;
+	}
+
+	const u64 now = get_system_time();
+	if (!s_idle_since)
+	{
+		s_idle_since = now;
+		return;
+	}
+
+	if (now - s_idle_since < 500'000)
+	{
+		return;
+	}
+
+	s_done = true;
+	const auto resources = res();
+	if (!resources)
+	{
+		return;
+	}
+
+	std::string text;
+	u32 count = 0;
+	resources->surface_cache.uwp_for_each_render_target([&](vk::render_target* surface)
+	{
+		const auto range = surface->get_memory_range();
+		if (range.length() > 4096 || !surface->last_use_tag || !vm::check_addr(range.start, vm::page_readable, range.length()))
+		{
+			return;
+		}
+
+		const u32 before = *reinterpret_cast<const be_t<u32>*>(vm::get_super_ptr<u8>(range.start));
+		resources->texture_cache.lock_memory_region(
+			*m_current_command_buffer, surface, range, false,
+			surface->get_surface_width<rsx::surface_metrics::pixels>(), surface->get_surface_height<rsx::surface_metrics::pixels>(), surface->get_rsx_pitch(),
+			surface);
+		if (count++ < 6)
+		{
+			fmt::append(text, " 0x%x (%u bytes, memory 0x%x, was locked %d)", range.start, range.length(), before, surface->is_locked());
+		}
+	});
+
+	static u32 s_logged = 0;
+	if (count && s_logged++ < 20)
+	{
+		rsx_log.warning("UWP: nothing drawn for 0.5 s with an empty FIFO, %u small render targets locked again:%s", count, text);
+	}
+}
+#endif
+
 bool VKGSRender::on_local_task(rsx::FIFO::state state)
 {
 	if (m_queue_status & flush_queue_state::deadlock)
@@ -2089,6 +2160,9 @@ bool VKGSRender::on_local_task(rsx::FIFO::state state)
 			}
 			m_ctx->graphics_state.clear(rsx::pipeline_state::framebuffer_reads_dirty);
 		}
+#ifdef RPCS3_UWP
+		uwp_rescue_polled_targets(state);
+#endif
 	}
 
 	return true;

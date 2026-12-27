@@ -929,6 +929,18 @@ namespace rsx
 				std::forward<Args>(extra_params)...);
 		}
 
+	public:
+		// Game Vault: every colour surface the store holds
+		template <typename F>
+		void uwp_for_each_render_target(F&& func)
+		{
+			for (auto it = m_render_targets_storage.begin_range(utils::address_range32::start_length(0, 0xffff'0000)); it != m_render_targets_storage.end(); ++it)
+			{
+				func(Traits::get(it->second));
+			}
+		}
+
+	protected:
 		std::tuple<rsx::simple_array<surface_type>, rsx::simple_array<surface_type>>
 		find_overlapping_set(const utils::address_range32& range) const
 		{

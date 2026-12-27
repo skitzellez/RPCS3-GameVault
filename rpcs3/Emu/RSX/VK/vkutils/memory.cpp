@@ -4,6 +4,11 @@
 #include "Emu/RSX/Utils/algorithm.hpp"
 #include "Emu/system_config.h"
 
+#ifdef RPCS3_UWP
+#include "Emu/RSX/RSXThread.h"
+#include "Emu/RSX/VK/VKHelpers.h"
+#endif
+
 namespace vk
 {
 	memory_type_info::memory_type_info(u32 index, u64 size)
@@ -181,12 +186,21 @@ namespace vk
 			for (u32 i = 0; i < memory_properties.memoryHeapCount; ++i)
 			{
 				const u64 max_sz = (memory_properties.memoryHeaps[i].flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+#ifdef RPCS3_UWP
+					// VMA's budget is 80% of this limit, so the budget is the cap itself: ordinary allocations stop there
+					// (WITHIN_BUDGET below) and the rest is the reserve
+					? vram_allocation_limit * 5 / 4
+#else
 					? vram_allocation_limit
+#endif
 					: VK_WHOLE_SIZE;
 
 				heap_limits.push_back(max_sz);
 			}
 			allocatorInfo.pHeapSizeLimit = heap_limits.data();
+#ifdef RPCS3_UWP
+			m_uwp_reserve = true;
+#endif
 		}
 
 		CHECK_RESULT(vmaCreateAllocator(&allocatorInfo, &m_allocator));
@@ -224,6 +238,10 @@ namespace vk
 		VmaAllocationCreateInfo create_info = {};
 		VkResult error_code = VK_ERROR_UNKNOWN;
 
+#ifdef RPCS3_UWP
+		bool use_reserve = false;
+#endif
+
 		auto do_vma_alloc = [&]() -> std::tuple<VkResult, u32>
 		{
 			for (const auto& memory_type_index : *request.memory_type)
@@ -233,6 +251,10 @@ namespace vk
 				mem_req.alignment = request.alignment;
 				create_info.memoryTypeBits = 1u << memory_type_index;
 				create_info.flags = m_allocation_flags;
+#ifdef RPCS3_UWP
+				if (m_uwp_reserve && !use_reserve)
+					create_info.flags |= VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+#endif
 
 				error_code = vmaAllocateMemory(m_allocator, &mem_req, &create_info, &vma_alloc, nullptr);
 				if (error_code == VK_SUCCESS)
@@ -257,7 +279,14 @@ namespace vk
 		if (request.recover_vmem_on_fail)
 		{
 			const auto severity = (request.throw_on_fail) ? rsx::problem_severity::fatal : rsx::problem_severity::severe;
-			if (error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
+#ifdef RPCS3_UWP
+			// Freeing memory is not allowed here (it would end the emulator): straight to the reserve
+			const auto renderer = rsx::get_current_renderer();
+			const bool can_free = !vk::is_uninterruptible() && renderer && renderer->is_current_thread();
+#else
+			constexpr bool can_free = true;
+#endif
+			if (error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY && can_free &&
 				vmm_handle_memory_pressure(severity))
 			{
 				// Out of memory. Try again.
@@ -275,6 +304,24 @@ namespace vk
 		{
 			return VK_NULL_HANDLE;
 		}
+
+#ifdef RPCS3_UWP
+		// The cap is ours, not the console's: players' games ended here with 1-2 GB of the app's 5 GB still free.
+		// The next frame boundary trims the caches back under the cap.
+		if (m_uwp_reserve && error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY)
+		{
+			use_reserve = true;
+			const auto [status, type] = do_vma_alloc();
+			if (status == VK_SUCCESS)
+			{
+				static atomic_t<u32> s_used = 0;
+				if (const u32 n = ++s_used; (n & (n - 1)) == 0)
+					rsx_log.warning("UWP: video memory over the cap, %u KB taken from the reserve (%u times so far)", request.size >> 10, n);
+				vmm_notify_memory_allocated(vma_alloc, type, request.size, request.pool);
+				return vma_alloc;
+			}
+		}
+#endif
 
 		rsx_log.error("Memory allocation failed: error=%d size=0x%llx align=0x%llx pool=%d", static_cast<int>(error_code), request.size, request.alignment, static_cast<int>(request.pool));
 		die_with_error(error_code);
@@ -326,6 +373,13 @@ namespace vk
 	f32 mem_allocator_vma::get_memory_usage()
 	{
 		vmaGetHeapBudgets(m_allocator, stats.data());
+#ifdef RPCS3_UWP
+		if (m_uwp_reserve)
+		{
+			// As before the reserve: the budget is 80% of the cap
+			for (auto& info : stats) info.budget = info.budget * 4 / 5;
+		}
+#endif
 
 		// Filter out the Re-BAR heap
 		if (::size32(stats) > m_rebar_heap_idx)
@@ -352,6 +406,12 @@ namespace vk
 	{
 		std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
 		vmaGetHeapBudgets(m_allocator, budgets.data());
+#ifdef RPCS3_UWP
+		if (m_uwp_reserve)
+		{
+			for (auto& info : budgets) info.budget = info.budget * 4 / 5;
+		}
+#endif
 
 		if (::size32(budgets) > m_rebar_heap_idx)
 		{
@@ -383,6 +443,12 @@ namespace vk
 	{
 		std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
 		vmaGetHeapBudgets(m_allocator, budgets.data());
+#ifdef RPCS3_UWP
+		if (m_uwp_reserve)
+		{
+			for (auto& info : budgets) info.budget = info.budget * 4 / 5;
+		}
+#endif
 
 		std::string result;
 		for (u32 i = 0; i < budgets.size(); i++)

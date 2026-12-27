@@ -238,7 +238,9 @@ namespace vk
 			program(program&& other) = delete;
 			~program();
 
-			program& link(VkPipelineCache pipeline_cache, bool separate_stages);
+			// may_fail (Xbox): out of memory leaves the program unlinked instead of ending the emulator
+			program& link(VkPipelineCache pipeline_cache, bool separate_stages, bool may_fail = false);
+			bool linked() const { return m_linked; }
 			program& bind(const vk::command_buffer& cmd, VkPipelineBindPoint bind_point);
 
 #ifdef RPCS3_UWP

@@ -311,7 +311,16 @@ namespace vk
 		op_flags flags)
 	{
 		auto program = std::make_unique<glsl::program>(*m_device, create_info, vs_inputs, fs_inputs);
-		program->link(m_pipeline_cache, flags & SEPARATE_SHADER_OBJECTS);
+		program->link(m_pipeline_cache, flags & SEPARATE_SHADER_OBJECTS, !!(flags & MAY_FAIL));
+#ifdef RPCS3_UWP
+		if (!program->linked())
+		{
+			static atomic_t<u32> s_failed = 0;
+			if (const u32 n = ++s_failed; n <= 20 || (n & (n - 1)) == 0)
+				rsx_log.error("UWP: a graphics pipeline could not be made, its draws are skipped (%u so far)", n);
+			return {};
+		}
+#endif
 		return program;
 	}
 
@@ -433,7 +442,8 @@ namespace vk
 		info.basePipelineHandle = VK_NULL_HANDLE;
 		info.renderPass = vk::get_renderpass(*m_device, create_info.renderpass_key);
 
-		return int_compile_graphics_pipe(info, vs_inputs, fs_inputs, flags);
+		// Game shaders: every caller of this one handles a missing program
+		return int_compile_graphics_pipe(info, vs_inputs, fs_inputs, flags | MAY_FAIL);
 	}
 
 	std::unique_ptr<glsl::program> pipe_compiler::int_compile_graphics_pipe(

@@ -9,6 +9,10 @@
 
 #include "../Program/SPIRVCommon.h"
 
+#include <chrono>
+#include <functional>
+#include <thread>
+
 #ifdef RPCS3_UWP
 u32 g_uwp_desc_pool_max = 4096;
 // New vertex/fragment programs are only decompiled on the RSX thread; their GLSL -> SPIR-V
@@ -245,7 +249,21 @@ namespace vk
 			return *this;
 		}
 
-		program& program::link(VkPipelineCache pipeline_cache, bool separate_objects)
+#ifdef RPCS3_UWP
+		// RPCS3 for Game Vault: Dozen answers "out of memory" for every pipeline it cannot make, also a shader it cannot
+		// translate. A second try helps when memory was short for a moment. false: the caller lives without the pipeline.
+		static bool uwp_retry_pipeline(VkResult& result, const std::function<VkResult()>& create)
+		{
+			for (u32 attempt = 0; attempt < 2 && (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY); attempt++)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+				result = create();
+			}
+			return result == VK_SUCCESS;
+		}
+#endif
+
+		program& program::link(VkPipelineCache pipeline_cache, bool separate_objects, bool may_fail)
 		{
 			auto p_graphics_info = std::get_if<VkGraphicsPipelineCreateInfo>(&m_info);
 			auto p_compute_info = !p_graphics_info ? std::get_if<VkComputePipelineCreateInfo>(&m_info) : nullptr;
@@ -315,7 +333,23 @@ namespace vk
 			{
 				VkGraphicsPipelineCreateInfo create_info = *p_graphics_info;
 				create_info.layout = m_pipeline_layout;
+#ifdef RPCS3_UWP
+				const auto create = [&]() { return vkCreateGraphicsPipelines(m_device, pipeline_cache, 1, &create_info, nullptr, &m_pipeline); };
+				VkResult result = create();
+				if (!uwp_retry_pipeline(result, create))
+				{
+					if (!may_fail || (result != VK_ERROR_OUT_OF_HOST_MEMORY && result != VK_ERROR_OUT_OF_DEVICE_MEMORY))
+					{
+						CHECK_RESULT(result);
+					}
+
+					// Not linked: pipe_compiler drops it and the draws that need it are skipped
+					m_pipeline = VK_NULL_HANDLE;
+					return *this;
+				}
+#else
 				CHECK_RESULT(vkCreateGraphicsPipelines(m_device, pipeline_cache, 1, &create_info, nullptr, &m_pipeline));
+#endif
 			}
 			else
 			{

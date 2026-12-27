@@ -60,7 +60,8 @@ namespace vk
 			COMPILE_INLINE = 1,
 			COMPILE_DEFERRED = 2,
 			SEPARATE_SHADER_OBJECTS = 4,
-			USE_LAST_PROVOKING_VERTEX = 8
+			USE_LAST_PROVOKING_VERTEX = 8,
+			MAY_FAIL = 16 // Game Vault: the caller can do without the pipeline
 		};
 
 		using op_flags = rsx::flags32_t;

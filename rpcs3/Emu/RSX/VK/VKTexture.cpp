@@ -1201,7 +1201,9 @@ namespace vk
 				caps.supports_hw_deswizzle = caps.supports_byteswap;
 				caps.supports_zero_copy = caps.supports_byteswap;
 #ifdef RPCS3_UWP
-				if (!g_uwp_texture_dma_upload && !rsx::get_current_renderer()->get_backend_config().supports_passthrough_dma)
+				// Not for data that is already in a GPU buffer: without zero copy it takes the CPU path below, which such
+				// data cannot use ("Cannot allocate CPU memory for GPU-only data" ended Uncharted 3)
+				if (!(image_setup_flags & source_is_gpu_resident) && !g_uwp_texture_dma_upload && !rsx::get_current_renderer()->get_backend_config().supports_passthrough_dma)
 				{
 					caps.supports_zero_copy = false;
 				}

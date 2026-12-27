@@ -106,6 +106,9 @@ namespace vk
 	protected:
 		VkDevice m_device;
 		VkFlags  m_allocation_flags;
+#ifdef RPCS3_UWP
+		bool     m_uwp_reserve = false; // the heap limit holds 25% more than the cap, for allocations that would end the game
+#endif
 	};
 
 

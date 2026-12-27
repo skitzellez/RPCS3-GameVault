@@ -538,6 +538,27 @@ static FILETIME from_time(s64 _time)
 	return result;
 }
 
+// RPCS3 for Game Vault: a USB drive that wakes up or drops out for a moment fails a read, and one failed read ended the
+// game. Tried again for up to 3 seconds; other errors are answered at once.
+static BOOL uwp_read_file(HANDLE handle, void* data, DWORD size, DWORD* nread, OVERLAPPED* ovl)
+{
+	const OVERLAPPED at = *ovl;
+	BOOL ok = ReadFile(handle, data, size, nread, ovl);
+#ifdef RPCS3_UWP
+	for (u32 attempt = 0; !ok && attempt < 30; attempt++)
+	{
+		const DWORD e = GetLastError();
+		if (e != ERROR_NOT_READY && e != ERROR_IO_DEVICE && e != ERROR_SEM_TIMEOUT && e != ERROR_CRC && e != ERROR_GEN_FAILURE)
+			break;
+		Sleep(100);
+		*ovl = at;
+		*nread = 0;
+		ok = ReadFile(handle, data, size, nread, ovl);
+	}
+#endif
+	return ok;
+}
+
 static fs::error to_error(DWORD e)
 {
 	switch (e)
@@ -1014,7 +1035,7 @@ namespace fs
 				// The kernel can't fault in lazily committed guest pages (sys_vm memory).
 				utils::memory_commit_lazy(data, size);
 #endif
-				ensure(ReadFile(m_handle, data, size, &nread, &ovl) || GetLastError() == ERROR_HANDLE_EOF); // "file::read"
+				ensure(uwp_read_file(m_handle, data, size, &nread, &ovl) || GetLastError() == ERROR_HANDLE_EOF); // "file::read"
 				nread_sum += nread;
 				m_pos += nread;
 
@@ -1046,7 +1067,7 @@ namespace fs
 				// The kernel can't fault in lazily committed guest pages (sys_vm memory).
 				utils::memory_commit_lazy(data, size);
 #endif
-				ensure(ReadFile(m_handle, data, size, &nread, &ovl) || GetLastError() == ERROR_HANDLE_EOF); // "file::read"
+				ensure(uwp_read_file(m_handle, data, size, &nread, &ovl) || GetLastError() == ERROR_HANDLE_EOF); // "file::read"
 				nread_sum += nread;
 
 				if (nread < size)

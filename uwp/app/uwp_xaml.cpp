@@ -1105,9 +1105,9 @@ namespace uwp_xaml
 				if (!have && !snap.scanning)
 				{
 					set_text(t_games_empty,
-						"No games found.\n\n"
-						"Copy a game folder (with PS3_GAME inside, or PARAM.SFO + USRDIR) or an .iso into the app's LocalState\\games folder with the Device Portal's File explorer, "
-						"or put games in a GAMES folder on a USB drive. Press Y to look again.");
+						"No Games Found\n\n"
+						"Put your PS3 games in a folder named GAMES on the USB drive: game folders (with PS3_GAME inside) or .iso files. "
+						"Then press Y to look again.");
 				}
 			}
 

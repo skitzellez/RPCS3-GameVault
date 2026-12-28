@@ -842,6 +842,9 @@ namespace uwp_frontend
 		void publish_scan(std::vector<game_entry> games, const std::vector<game_entry>& programs, std::vector<install_entry> installs, bool final_pass)
 		{
 			std::sort(games.begin(), games.end(), [](const game_entry& a, const game_entry& b) { return a.title < b.title; });
+			// Only the PS3's own menu to show: say where games go.
+			if (final_pass && games.empty() && programs.empty() && g_host.no_storage.empty() && !g_installing)
+				set_status("No games found. Put them in a folder named GAMES on the USB drive, then press Y.", col_dim);
 
 			// The PS3 system menu (XMB) once firmware is installed, as desktop RPCS3's "Boot VSH".
 			if (const std::string vsh = g_cfg_vfs.get_dev_flash() + "vsh/module/vsh.self"; fs::is_file(vsh))
@@ -928,9 +931,12 @@ namespace uwp_frontend
 				if (!e.is_directory && is_program_file(e.name))
 					programs.push_back({e.name, "program  ·  boot folder", boot_dir + e.name, nullptr, {}, {}, "Program", "boot folder"});
 			}
+			// The bundled test programs (dump_stack.elf ...) stood in every player's list. An empty LocalState/show_tests
+			// file shows them.
+			const bool show_tests = fs::is_file(g_host.local_dir + "show_tests");
 			for (const auto& e : fs::dir(g_host.package_dir + "test/"))
 			{
-				if (!e.is_directory && is_program_file(e.name))
+				if (show_tests && !e.is_directory && is_program_file(e.name))
 					programs.push_back({e.name, "bundled test program", g_host.package_dir + "test/" + e.name, nullptr, {}, {}, "Test program", "bundled with the app"});
 			}
 
@@ -2904,9 +2910,9 @@ namespace uwp_frontend
 				if (g_games.empty())
 				{
 					cv.paragraph(margin_x, top + 20, g_scanning ? "Looking for games..." :
-						"No games found.\n\n"
-						"Copy a game folder (with PS3_GAME inside, or PARAM.SFO + USRDIR) or an .iso into the app's LocalState\\games folder with the Device Portal's File explorer, "
-						"or put games in a GAMES folder on a USB drive. Press Y to look again.", 30, col_dim, canvas_width - margin_x * 2);
+						"No Games Found\n\n"
+						"Put your PS3 games in a folder named GAMES on the USB drive: game folders (with PS3_GAME inside) or .iso files. "
+						"Then press Y to look again.", 30, col_dim, canvas_width - margin_x * 2);
 				}
 				else
 				{

@@ -3399,8 +3399,12 @@ namespace uwp_frontend
 				hint = "Its files could not be read. They may still be encrypted or damaged, or it may not be a PS3 game. Use a decrypted PS3 copy.\n\n";
 			else if (result == game_boot_result::decryption_error)
 				hint = "A PlayStation Network game needs its license file (.rap). Put it next to the .pkg and install the game again, or copy it into RPCS3\\dev_hdd0\\home\\00000001\\exdata on the games drive.\n\n";
+			else if (result == game_boot_result::disc_key_missing)
+				hint = "This disc image is encrypted and its key file is missing. Put the .dkey or .key file next to the .iso with the same name, or use a decrypted copy.\n\n";
+			else if (result == game_boot_result::disc_key_invalid)
+				hint = "The key file next to this disc image belongs to another disc. Use the key of this exact version, or a decrypted copy.\n\n";
 			else if (result == game_boot_result::install_failed)
-				hint = "The package could not be installed. It may be incomplete or damaged: download it again.\n\n";
+				hint = "The game's files could not be installed. They may be incomplete or damaged, or the drive may be full.\n\n";
 			post_modal("Couldn't start the game", fmt::format("RPCS3 reported: %s\n\n%sDetails are in RPCS3.log (LocalState/rpcs3).", result, hint));
 			return false;
 		}

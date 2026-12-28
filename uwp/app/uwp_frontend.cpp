@@ -3395,7 +3395,7 @@ namespace uwp_frontend
 			}
 			// Game Vault: what to do, for the stops players hit most (players' logs 11-20..12-04)
 			std::string hint;
-			if (result == game_boot_result::invalid_file_or_folder)
+			if (result == game_boot_result::invalid_file_or_folder || result == game_boot_result::nothing_to_boot)
 				hint = "Its files could not be read. They may still be encrypted or damaged, or it may not be a PS3 game. Use a decrypted PS3 copy.\n\n";
 			else if (result == game_boot_result::decryption_error)
 				hint = "A PlayStation Network game needs its license file (.rap). Put it next to the .pkg and install the game again, or copy it into RPCS3\\dev_hdd0\\home\\00000001\\exdata on the games drive.\n\n";

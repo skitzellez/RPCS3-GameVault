@@ -1718,7 +1718,10 @@ namespace
 					target = what;
 				else
 					target = find_boot_target();
-				if (!uwp_frontend::boot(target))
+				// (LocalState/autoboot_back, test runs: started as by Game Vault, with this link as the way back)
+				if (fs::file back{g_local_dir + "autoboot_back"})
+					uwp_frontend::boot_from_link(target, fmt::trim(back.to_string(), " \t\r\n"), "");
+				else if (!uwp_frontend::boot(target))
 					g_state = shell_state::failed;
 			}
 

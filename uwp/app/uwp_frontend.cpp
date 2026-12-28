@@ -838,14 +838,14 @@ namespace uwp_frontend
 			return true;
 		}
 
-		// Publishes a scan result: sorted games (XMB on top), then loose and bundled programs.
+		// Publishes a scan result: sorted games, then the PS3's own menu (XMB), then loose and bundled programs.
 		void publish_scan(std::vector<game_entry> games, const std::vector<game_entry>& programs, std::vector<install_entry> installs, bool final_pass)
 		{
 			std::sort(games.begin(), games.end(), [](const game_entry& a, const game_entry& b) { return a.title < b.title; });
 
 			// The PS3 system menu (XMB) once firmware is installed, as desktop RPCS3's "Boot VSH".
 			if (const std::string vsh = g_cfg_vfs.get_dev_flash() + "vsh/module/vsh.self"; fs::is_file(vsh))
-				games.insert(games.begin(), {"PS3 System Menu (XMB)", "from the installed firmware", vsh, nullptr, {}, utils::get_firmware_version(), "System software", "installed firmware"});
+				games.push_back({"PS3 Home Menu (Not a Game)", "optional, games do not need it", vsh, nullptr, {}, utils::get_firmware_version(), "System software", "installed firmware"});
 
 			games.insert(games.end(), programs.begin(), programs.end());
 
@@ -2175,8 +2175,18 @@ namespace uwp_frontend
 		}
 
 		// Boots a Games-tab entry the way the menu does and remembers it as the last played game.
-		void start_game_entry(const game_entry& game)
+		void start_game_entry(const game_entry& game, bool asked = false)
 		{
+			// The PS3's own menu stood first in the list and looked like something every game needs; its first start
+			// takes very long and a player sat through it by accident (12-26). It asks first now.
+			if (!asked && game.kind == "System software" && !g_in_game)
+			{
+				std::lock_guard lock(g_data_mutex);
+				g_pending_modal = std::make_unique<modal>(modal{"Open the PS3 Home Menu?",
+					"This is the PS3's own menu, not a game. Your games start without it.\n\nThe first start can take a very long time.",
+					"Open Menu", [game]() { start_game_entry(game, true); }, "Go Back"});
+				return;
+			}
 			// A second press while the first boot is still queued would boot again over the running game.
 			if (g_in_game.exchange(true))
 			{

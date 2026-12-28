@@ -3422,6 +3422,14 @@ namespace uwp_frontend
 	{
 		g_paused_by_menu = false;
 		g_paused_by_suspend = false;
+		// The game asked for another program (sys_game_process_exitspawn: a collection's menu starting one of its
+		// games, Gran Turismo, Resistance): the core boots it right after this stop. Not the game's end: taken for one,
+		// Game Vault came back instead of the game the player picked.
+		if (Emu.after_kill_callback && !g_back_link.empty())
+		{
+			ui_log.warning("Game Vault: the game starts another program of its own, staying");
+			return;
+		}
 		if (g_in_game.exchange(false))
 		{
 			ui_log.notice("UI: emulation stopped, back to the menu");

@@ -517,6 +517,8 @@ void lv2_exitspawn(ppu_thread& ppu, std::vector<std::string>& argv, std::vector<
 			if (res != game_boot_result::no_errors)
 			{
 				sys_process.fatal("Failed to boot from exitspawn! (path=\"%s\", error=%s)", path, res);
+				// The Xbox app stayed for this program (uwp_frontend, on_emulation_stopped): nothing is left to stay for
+				g_emu_callbacks.on_stop();
 			}
 		};
 

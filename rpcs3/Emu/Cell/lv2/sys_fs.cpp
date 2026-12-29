@@ -3245,6 +3245,33 @@ error_code sys_fs_lseek(ppu_thread& ppu, u32 fd, s64 offset, s32 whence, vm::ptr
 	return CELL_OK;
 }
 
+#ifdef RPCS3_UWP
+// Game Vault: a flush to a USB drive can take over 10 seconds and holds the lock of the whole mount meanwhile, so every
+// file access of the game waits (Ratchet & Clank: Tools of Destruction, PlayStation All-Stars in players' logs).
+// Sony's file library asks for it all the time on /dev_hdd1, the system cache: nothing there has to outlive the game, so
+// it is left to the system. Everything else (saves, game data) is flushed as before.
+static bool uwp_flush_needed(const lv2_file& file)
+{
+	return !(file.mp->flags & lv2_mp_flag::cache);
+}
+
+static void uwp_sync(lv2_file& file)
+{
+	if (!uwp_flush_needed(file))
+	{
+		return;
+	}
+
+	const u64 start = get_system_time();
+	file.file.sync();
+
+	if (const u64 took = get_system_time() - start; took > 500'000)
+	{
+		sys_fs.warning("UWP: writing '%s' to the drive took %.1f s", file.name.data(), took / 1e6);
+	}
+}
+#endif
+
 error_code sys_fs_fdatasync(ppu_thread& ppu, u32 fd)
 {
 	sys_fs.trace("sys_fs_fdadasync(fd=%d)", fd);
@@ -3265,7 +3292,11 @@ error_code sys_fs_fdatasync(ppu_thread& ppu, u32 fd)
 		return CELL_EBADF;
 	}
 
+#ifdef RPCS3_UWP
+	uwp_sync(*file);
+#else
 	file->file.sync();
+#endif
 	return CELL_OK;
 }
 
@@ -3289,7 +3320,11 @@ error_code sys_fs_fsync(ppu_thread& ppu, u32 fd)
 		return CELL_EBADF;
 	}
 
+#ifdef RPCS3_UWP
+	uwp_sync(*file);
+#else
 	file->file.sync();
+#endif
 	return CELL_OK;
 }
 

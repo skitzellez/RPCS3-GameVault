@@ -838,6 +838,8 @@ iso_file_encrypted::iso_file_encrypted(fs::file&& image, const std::string& path
 }
 
 #ifdef RPCS3_UWP
+atomic_t<u64> g_uwp_iso_missing{0};
+
 // Game Vault: where the image was cut short by an unfinished copy, the game waits forever for data that never comes
 // (God of War Collection, Marvel: Ultimate Alliance, GTA V in players' logs). Tell the player, at most once a minute.
 static void uwp_note_failed_read(const fs::file& image, const std::string& name, u64 offset, u64 size)
@@ -857,9 +859,14 @@ static void uwp_note_failed_read(const fs::file& image, const std::string& name,
 
 	if (const u64 last = s_told; (!last || now - last > 60'000'000) && s_told.compare_and_swap_test(last, now))
 	{
+		if (cut_short)
+		{
+			g_uwp_iso_missing = 0; // The message at the start of the game would say the same
+		}
+
 		rsx::overlays::queue_message(std::string(cut_short
 			? "This game file is not complete: a part the game needs is missing. Copy the game to your drive again."
-			: "The drive with this game could not be read. Check the drive and its cable, then start the game again."), 20'000'000);
+			: "The drive with this game could not be read. Check the drive and its cable, then start the game again."), 60'000'000);
 	}
 }
 #endif
@@ -2219,10 +2226,6 @@ std::unique_ptr<fs::dir_base> iso_device::open_dir(const std::string& path)
 
 // Set while an image is loaded, so that a boot failing over its decryption key can be told apart
 static atomic_t<iso_key_status> s_iso_key_status = iso_key_status::OK;
-
-#ifdef RPCS3_UWP
-atomic_t<u64> g_uwp_iso_missing{0};
-#endif
 
 void load_iso(const std::string& path)
 {

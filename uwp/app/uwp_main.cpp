@@ -161,15 +161,17 @@ namespace vk { extern bool g_uwp_flush_spin; void uwp_handshake_wait(u32& i); } 
 // priority and two normal ones, while as many threads as there are cores compute. How long it takes, spinning and sleeping.
 static void uwp_flush_test()
 {
-	for (const bool spin : {true, false, true, false})
+	for (const u32 mode : {8u, 108u, 6u, 106u, 3u, 103u, 8u, 108u}) // computing threads; +100 = sleeping waits
 	{
+		const bool spin = mode < 100;
 		static atomic_t<bool> s_pending;
+		static atomic_t<u32> s_wake;
 		static atomic_t<int> s_waiters;
 		static atomic_t<bool> s_stop;
 		s_pending = false, s_waiters = 0, s_stop = false;
 		using test_thread = named_thread<std::function<void()>>;
 		std::vector<std::unique_ptr<test_thread>> threads;
-		for (u32 i = 0; i < 8; i++)
+		for (u32 i = 0; i < mode % 100; i++)
 			threads.emplace_back(std::make_unique<test_thread>("Flush test load", [] { while (!s_stop) utils::pause(); }));
 
 		constexpr u32 rounds = 400;
@@ -180,7 +182,7 @@ static void uwp_flush_test()
 			threads.emplace_back(std::make_unique<test_thread>("Flush test game", [&, t]
 			{
 				const u64 begin = get_system_time();
-				for (u32 i = 0; i < rounds && get_system_time() - begin < 20'000'000; i++)
+				for (u32 i = 0; i < rounds && get_system_time() - begin < 12'000'000; i++)
 				{
 					const u64 start = get_system_time();
 					{
@@ -188,6 +190,8 @@ static void uwp_flush_test()
 						s_pending = true;
 						s_waiters++;
 					}
+					s_wake++;
+					s_wake.notify_one();
 					if (spin)
 						utils::spin_wait(s_pending, [](bool v) { return !v; });
 					else
@@ -220,15 +224,16 @@ static void uwp_flush_test()
 							vk::uwp_handshake_wait(k);
 					s_queue.unlock();
 				}
-				utils::pause();
+				if (const u32 seen = s_wake; !s_pending && left)
+					thread_ctrl::wait_on(s_wake, seen, 1000);
 			}
 		});
 		rsx();
 		s_stop = true;
 		for (auto& t : threads)
 			(*t)();
-		sys_log.always()("UWP flush test, %s: %u handshakes, %.2f ms on average, worst %.1f ms; over 10 ms: %u, over 1 s: %u",
-			spin ? "spinning" : "sleeping", n.load(), sum / 1000. / std::max<u32>(n, 1), worst / 1000., over_10ms.load(), over_1s.load());
+		sys_log.always()("UWP flush test, %u computing, %s: %u handshakes, %.2f ms on average, worst %.1f ms; over 10 ms: %u, over 1 s: %u",
+			mode % 100, spin ? "spinning" : "sleeping", n.load(), sum / 1000. / std::max<u32>(n, 1), worst / 1000., over_10ms.load(), over_1s.load());
 	}
 }
 

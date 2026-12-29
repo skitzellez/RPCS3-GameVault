@@ -335,6 +335,11 @@ namespace utils
 #endif
 	}
 
+#ifdef RPCS3_UWP
+	// Test (uwp_main.cpp, LocalState/mwaitx_test): the wait below without its time limit, as RPCS3 has it
+	inline bool g_uwp_mwaitx_no_limit = false;
+#endif
+
 	template <typename T, usz Align, typename Pred>
 #if defined(ARCH_X64) && !defined(_MSC_VER)
 	__attribute__((target("waitpkg,mwaitx")))
@@ -401,6 +406,15 @@ namespace utils
 					return;
 				}
 
+#ifdef RPCS3_UWP
+				// With a time limit (~13 us, then the loop looks again). MWAITX can miss the write it waits for (AMD erratum
+				// "MWAIT or MWAITX instructions may fail to correctly exit from the monitor event pending state"); then only
+				// an interrupt ends it. A PC has a timer tick every ms at most, an Xbox core can go without one for seconds:
+				// a game thread and the RSX thread waited for each other for 5 s at a time (Blur, Soulcalibur V).
+				if (!g_uwp_mwaitx_no_limit)
+					_mm_mwaitx(2, 0, 50'000);
+				else
+#endif
 				_mm_mwaitx(0, 0, 0);
 			}
 			else

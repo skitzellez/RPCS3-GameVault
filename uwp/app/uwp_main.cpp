@@ -55,6 +55,7 @@
 #include "Utilities/Thread.h"
 #include "util/logs.hpp"
 #include "util/sysinfo.hpp"
+#include "util/asm.hpp"
 #include "util/video_source.h"
 #include "Utilities/date_time.h"
 #include "Emu/RSX/Overlays/overlay_message.h"
@@ -154,6 +155,49 @@ void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
 extern u32 g_uwp_spin_yield; // vm.cpp
 extern bool g_uwp_gpu_prof; // VKRenderPass.cpp
+// Test (LocalState/mwaitx_test): how late a thread in utils::spin_wait notices a write, with and without the time limit
+static void uwp_mwaitx_test()
+{
+	for (const bool no_limit : {true, false, true, false})
+	{
+		struct alignas(64) line_t { atomic_t<u32> n{0}; atomic_t<u32> seen{0}; };
+		static line_t s_line;
+		static atomic_t<u64> s_at;
+		s_line.n = 0, s_line.seen = 0;
+		utils::g_uwp_mwaitx_no_limit = no_limit;
+
+		constexpr u32 rounds = 20000;
+		u64 worst = 0, sum = 0;
+		u32 over_100us = 0, over_1ms = 0, over_10ms = 0;
+		std::thread waiter([&]
+		{
+			for (u32 i = 1; i <= rounds; i++)
+			{
+				utils::spin_wait(s_line.n, [i](u32 v) { return v >= i; });
+				const u64 late = get_system_time() - s_at;
+				worst = std::max(worst, late), sum += late;
+				over_100us += late > 100, over_1ms += late > 1000, over_10ms += late > 10000;
+				s_line.seen = i;
+			}
+		});
+
+		for (u32 i = 1; i <= rounds; i++)
+		{
+			// The gaps between two writes: 0 to 300 us
+			for (const u64 until = get_system_time() + (i * 7919u) % 300; get_system_time() < until;)
+				utils::pause();
+			s_at = get_system_time();
+			s_line.n = i;
+			while (s_line.seen != i)
+				utils::pause();
+		}
+		waiter.join();
+		sys_log.always()("UWP mwaitx test, %s: %u wake-ups, late by %.1f us on average, worst %.1f ms; over 100 us: %u, over 1 ms: %u, over 10 ms: %u",
+			no_limit ? "no time limit" : "with time limit", rounds, 1. * sum / rounds, worst / 1000., over_100us, over_1ms, over_10ms);
+	}
+	utils::g_uwp_mwaitx_no_limit = false;
+}
+
 namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFIFO.cpp
 extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
@@ -1816,6 +1860,11 @@ namespace
 					rsx::g_uwp_fifo_get_ahead = fs::is_file(g_local_dir + "fifo_get_ahead");
 					g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
 					g_uwp_user_cmd_test = fs::is_file(g_local_dir + "user_cmd_test");
+					if (static bool s_mwaitx_tested = false; !s_mwaitx_tested && fs::is_file(g_local_dir + "mwaitx_test"))
+					{
+						s_mwaitx_tested = true;
+						std::thread(uwp_mwaitx_test).detach();
+					}
 					rsx::g_uwp_idle_reports = !fs::is_file(g_local_dir + "idle_reports_off");
 					// LocalState/spin_yield: waits for guest memory give up their core (vm.cpp); no file = the default
 					{

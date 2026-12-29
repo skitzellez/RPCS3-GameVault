@@ -1238,11 +1238,38 @@ namespace
 		u64 samples = 0;
 		std::map<std::string, u64> kinds;
 		std::map<u32, u64> rvas; // exe address / 64
+		std::map<std::pair<std::string, u32>, u64> outside; // RSX thread: system function, and the exe address / 16 that called it
+		std::map<std::pair<u32, u32>, u64> inside; // RSX thread: exe address / 64, caller / 16
 		std::map<std::pair<u32, u64>, u64> spu_code; // JIT job/task samples by guest LS page and that page's content hash
 	};
 
 	std::mutex s_prof_mutex;
 	prof_class s_prof[3]; // SPU threads, PPU main thread, RSX thread
+
+	// "win32u.dll!NtGdiDdDDIxxx": the exported function that starts nearest before the address
+	std::string prof_export_name(u64 rip, const std::string& file)
+	{
+		MEMORY_BASIC_INFORMATION mem{};
+		if (!VirtualQuery(reinterpret_cast<void*>(rip), &mem, sizeof(mem)) || mem.Type != MEM_IMAGE)
+			return file;
+		const u8* base = static_cast<const u8*>(mem.AllocationBase);
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+		const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+		if (!dir.VirtualAddress || !dir.Size)
+			return file;
+		const auto* exp = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
+		const auto* names = reinterpret_cast<const DWORD*>(base + exp->AddressOfNames);
+		const auto* ords = reinterpret_cast<const WORD*>(base + exp->AddressOfNameOrdinals);
+		const auto* funcs = reinterpret_cast<const DWORD*>(base + exp->AddressOfFunctions);
+		const u32 rva = static_cast<u32>(rip - reinterpret_cast<u64>(base));
+		u32 best = 0;
+		const char* name = nullptr;
+		for (u32 i = 0; i < exp->NumberOfNames; i++)
+			if (const u32 at = funcs[ords[i]]; at <= rva && at >= best)
+				best = at, name = reinterpret_cast<const char*>(base + names[i]);
+		// Far from the export: a function without a name
+		return name && rva - best < 0x400 ? file + "!" + name : file;
+	}
 
 	void prof_loop()
 	{
@@ -1355,6 +1382,19 @@ namespace
 				if (suspend(t.h) == static_cast<DWORD>(-1))
 					continue;
 				const BOOL ok = get_ctx(t.h, &ctx);
+				// RSX thread outside the exe: a copy of the top of its stack, to find our function that made the call.
+				// No heap use while the thread is stopped (it may hold the heap lock).
+				static u64 stack[1024];
+				usz stack_n = 0;
+				if (ok && t.cls == 2)
+				{
+					MEMORY_BASIC_INFORMATION mem{};
+					if (VirtualQuery(reinterpret_cast<void*>(ctx.Rsp), &mem, sizeof(mem)) && mem.State == MEM_COMMIT)
+					{
+						stack_n = std::min<usz>(std::size(stack), (reinterpret_cast<u64>(mem.BaseAddress) + mem.RegionSize - ctx.Rsp) / 8);
+						std::memcpy(stack, reinterpret_cast<const void*>(ctx.Rsp), stack_n * 8);
+					}
+				}
 				resume(t.h);
 				if (!ok)
 					continue;
@@ -1363,14 +1403,41 @@ namespace
 				pc.samples++;
 				const u64 rip = ctx.Rip;
 
+				// The first return address into the exe on the copied stack (comes after a call instruction)
+				const auto caller_of = [&]() -> u32
+				{
+					for (usz i = 0; i < stack_n; i++)
+					{
+						const u64 at = stack[i];
+						if (at - exe_base - 0x1000 >= exe_size - 0x1000)
+							continue;
+						MEMORY_BASIC_INFORMATION mem{};
+						if (!VirtualQuery(reinterpret_cast<void*>(at - 8), &mem, sizeof(mem)) || !(mem.Protect & 0xf0))
+							continue;
+						const auto* b = reinterpret_cast<const u8*>(at);
+						if (b[-5] == 0xe8 || (b[-6] == 0xff && (b[-5] & 0x38) == 0x10) || (b[-3] == 0xff && (b[-2] & 0x38) == 0x10) || (b[-2] == 0xff && (b[-1] & 0x38) == 0x10))
+							return static_cast<u32>((at - exe_base) >> 4);
+					}
+					return 0;
+				};
+
 				if (rip - exe_base < exe_size)
 				{
+					if (t.cls == 2 && pc.inside.size() < 20000)
+						pc.inside[{static_cast<u32>((rip - exe_base) >> 6), caller_of()}]++;
 					pc.kinds["RPCS3 code"]++;
 					pc.rvas[static_cast<u32>((rip - exe_base) >> 6)]++;
 					continue;
 				}
 
 				const std::string& where = region_of(rip);
+				if (t.cls == 2)
+				{
+					const u32 caller = caller_of();
+					const std::string from = where.starts_with("win32u") || where.starts_with("ntdll") || where.starts_with("KERNELBASE") ? prof_export_name(rip, where) : where;
+					if (pc.outside.size() < 4096)
+						pc.outside[{from, caller}]++;
+				}
 				if (where == "JIT")
 				{
 					if (t.cls == 0)
@@ -1460,7 +1527,11 @@ void uwp_host_prof_report()
 			fmt::append(file, "== %s, %u samples, exe time stamp 0x%x\n", names[c], pc.samples, nt->FileHeader.TimeDateStamp);
 			for (const auto& [v, k] : kinds)
 				fmt::append(file, "kind %s %u\n", k, v);
-			for (usz i = 0; i < rvas.size() && i < 400; i++)
+			for (const auto& [k, v] : pc.inside)
+				fmt::append(file, "in 0x%x 0x%x %u\n", k.first << 6, k.second << 4, v);
+			for (const auto& [k, v] : pc.outside)
+				fmt::append(file, "out %s 0x%x %u\n", k.first, k.second << 4, v);
+			for (usz i = 0; i < rvas.size() && i < 1500; i++)
 				fmt::append(file, "rva 0x%x %u\n", rvas[i].second << 6, rvas[i].first);
 			pc = {};
 		}

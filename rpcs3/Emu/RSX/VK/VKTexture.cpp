@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#ifdef RPCS3_UWP
+#include "Emu/RSX/uwp_rsx_sampler.h"
+#endif
 #include "VKAsyncScheduler.h"
 #include "VKCompute.h"
 #include "VKDMA.h"
@@ -18,6 +21,20 @@
 
 namespace vk
 {
+#ifdef RPCS3_UWP
+	static void uwp_note_copy(bool to_image, const vk::image* image, const VkBufferImageCopy& region, u32 where)
+	{
+		const VkImageAspectFlags aspect = region.imageSubresource.aspectMask;
+		if (region.bufferImageHeight || (image->aspect() & VK_IMAGE_ASPECT_COLOR_BIT && vk::get_format_texel_width(image->format()) == 0))
+			return;
+		const VkFormat fmt = image->format();
+		if (fmt >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && fmt <= VK_FORMAT_BC7_SRGB_BLOCK)
+			return; // uploads of those are always aligned (rsx::upload_texture_subresource)
+		const u32 texel = aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : image->aspect() & VK_IMAGE_ASPECT_DEPTH_BIT ? (fmt == VK_FORMAT_D16_UNORM ? 2 : 4) : vk::get_format_texel_width(fmt);
+		rsx::uwp_note_image_copy(to_image, fmt, texel, region.imageExtent.width, region.imageExtent.height, region.bufferRowLength, region.bufferOffset, where);
+	}
+#endif
+
 #ifdef RPCS3_UWP
 	// Spartan: RPCS3's "zero-copy" texture upload reads the texture from a DMA block, a buffer mirroring guest
 	// memory. Without passthrough DMA (off on the Xbox) a DMA block is a host-visible copy: load_dma memcpys the
@@ -150,6 +167,9 @@ namespace vk
 		default:
 		{
 			ensure(!options.swap_bytes); // "Implicit byteswap option not supported for speficied format"
+#ifdef RPCS3_UWP
+			uwp_note_copy(false, src, region, 1);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, dst->value, 1, &region);
 
 			if (options.sync_region)
@@ -181,6 +201,9 @@ namespace vk
 			VkBufferImageCopy region2;
 			region2 = region;
 			region2.bufferOffset = z32_offset;
+#ifdef RPCS3_UWP
+			uwp_note_copy(false, src, region2, 2);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, dst->value, 1, &region2);
 
 			// 2. Pre-compute barrier
@@ -239,6 +262,9 @@ namespace vk
 			sub_regions[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 			sub_regions[1].bufferOffset = s_offset;
 			sub_regions[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+#ifdef RPCS3_UWP
+			for (u32 uwp_i = 0; uwp_i < 2; uwp_i++) uwp_note_copy(false, src, sub_regions[uwp_i], 3);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, dst->value, 2, sub_regions);
 
 			// 2. Interleave the separated data blocks with a compute job
@@ -315,6 +341,9 @@ namespace vk
 		{
 		default:
 		{
+#ifdef RPCS3_UWP
+			uwp_note_copy(true, dst, region, 4);
+#endif
 			vkCmdCopyBufferToImage(cmd, src->value, dst->value, dst->current_layout, 1, &region);
 			break;
 		}
@@ -356,6 +385,9 @@ namespace vk
 			// 5. Copy the depth data to image
 			VkBufferImageCopy region2 = region;
 			region2.bufferOffset = z32_offset;
+#ifdef RPCS3_UWP
+			uwp_note_copy(true, dst, region2, 5);
+#endif
 			vkCmdCopyBufferToImage(cmd, src->value, dst->value, dst->current_layout, 1, &region2);
 			break;
 		}
@@ -420,6 +452,9 @@ namespace vk
 			sub_regions[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 			sub_regions[1].bufferOffset = s_offset;
 			sub_regions[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+#ifdef RPCS3_UWP
+			for (u32 uwp_i = 0; uwp_i < 2; uwp_i++) uwp_note_copy(true, dst, sub_regions[uwp_i], 6);
+#endif
 			vkCmdCopyBufferToImage(cmd, src->value, dst->value, dst->current_layout, 2, sub_regions);
 			break;
 		}
@@ -813,12 +848,18 @@ namespace vk
 			dst_copy_info.imageSubresource = { aspect & transfer_flags, mip_layers.dst_mip_level, mip_layers.dst_layer, mip_layers.layer_count };
 
 			// 1. Copy unscaled to typeless surface
+#ifdef RPCS3_UWP
+			uwp_note_copy(false, src, src_copy_info, 7);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, scratch_buf->value, 1, &src_copy_info);
 			insert_buffer_memory_barrier(cmd, scratch_buf->value, 0, scratch_size, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 
 			VkBufferImageCopy copy_info{};
 			copy_info.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
 			copy_info.imageExtent = src_copy_info.imageExtent;
+#ifdef RPCS3_UWP
+			uwp_note_copy(true, typeless, copy_info, 8);
+#endif
 			vkCmdCopyBufferToImage(cmd, scratch_buf->value, typeless->value, VK_IMAGE_LAYOUT_GENERAL, 1, &copy_info);
 
 			// 2. Blit typeless surface to self and apply transform if necessary
@@ -841,9 +882,15 @@ namespace vk
 			// 3. Copy back the aspect bits
 			copy_info.imageExtent = { static_cast<u32>(dst_w), static_cast<u32>(dst_h), 1 };
 			copy_info.imageOffset = { 0, src_h, 0 };
+#ifdef RPCS3_UWP
+			uwp_note_copy(false, typeless, copy_info, 9);
+#endif
 			vkCmdCopyImageToBuffer(cmd, typeless->value, VK_IMAGE_LAYOUT_GENERAL, scratch_buf->value, 1, &copy_info);
 			insert_buffer_memory_barrier(cmd, scratch_buf->value, 0, scratch_size, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 
+#ifdef RPCS3_UWP
+			uwp_note_copy(true, dst, dst_copy_info, 10);
+#endif
 			vkCmdCopyBufferToImage(cmd, scratch_buf->value, dst->value, dst->current_layout, 1, &dst_copy_info);
 		};
 

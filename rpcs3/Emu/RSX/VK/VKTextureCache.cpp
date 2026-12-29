@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#ifdef RPCS3_UWP
+#include "Emu/RSX/uwp_rsx_sampler.h"
+#endif
 #include "Emu/RSX/VK/VKGSRenderTypes.hpp"
 #include "VKTextureCache.h"
 #include "VKCompute.h"
@@ -9,6 +12,20 @@
 
 namespace vk
 {
+#ifdef RPCS3_UWP
+	static void uwp_note_copy(bool to_image, const vk::image* image, const VkBufferImageCopy& region, u32 where)
+	{
+		const VkImageAspectFlags aspect = region.imageSubresource.aspectMask;
+		if (region.bufferImageHeight || (image->aspect() & VK_IMAGE_ASPECT_COLOR_BIT && vk::get_format_texel_width(image->format()) == 0))
+			return;
+		const VkFormat fmt = image->format();
+		if (fmt >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && fmt <= VK_FORMAT_BC7_SRGB_BLOCK)
+			return; // uploads of those are always aligned (rsx::upload_texture_subresource)
+		const u32 texel = aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : image->aspect() & VK_IMAGE_ASPECT_DEPTH_BIT ? (fmt == VK_FORMAT_D16_UNORM ? 2 : 4) : vk::get_format_texel_width(fmt);
+		rsx::uwp_note_image_copy(to_image, fmt, texel, region.imageExtent.width, region.imageExtent.height, region.bufferRowLength, region.bufferOffset, where);
+	}
+#endif
+
 #ifdef RPCS3_UWP
 	extern bool g_uwp_rt_readahead; // VKGSRender.cpp
 #endif
@@ -337,6 +354,9 @@ namespace vk
 			region.imageExtent = { transfer_width, transfer_height, 1 };
 
 			region.bufferOffset = dma_mapping.first;
+#ifdef RPCS3_UWP
+			uwp_note_copy(false, src, region, 11);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, dma_mapping.second->value, 1, &region);
 		}
 

@@ -45,6 +45,7 @@ atomic_t<u32> g_gv_cond_skipped{0}, g_gv_cond_gpu{0}, g_gv_cond_zero{0}, g_gv_co
 
 #include <algorithm>
 #include <mutex>
+#include <set>
 #include <span>
 #include <thread>
 #include <unordered_map>
@@ -99,6 +100,23 @@ namespace rsx
 	atomic_t<u64> g_uwp_tex_new_copies = 0, g_uwp_tex_dyn_copies = 0, g_uwp_tex_copy_px = 0, g_uwp_fb_barriers = 0;
 	atomic_t<u64> g_uwp_flushes = 0, g_uwp_flush_bytes = 0, g_uwp_flush_us = 0, g_uwp_flush_wait_us = 0;
 	atomic_t<u64> g_uwp_rt_readaheads = 0;
+	atomic_t<u64> g_uwp_line_copies[2]{};
+
+	void uwp_note_image_copy(bool to_image, u32 format, u32 texel_bytes, u32 width, u32 height, u32 row_length, u64 offset, u32 where)
+	{
+		const u32 pitch = (row_length ? row_length : width) * texel_bytes;
+		if (!(pitch % 256) && !(offset % 512)) [[likely]]
+			return;
+
+		g_uwp_line_copies[to_image] += height;
+
+		static std::mutex s_mutex;
+		static std::set<u64> s_seen;
+		std::lock_guard lock(s_mutex);
+		if (s_seen.size() < 60 && s_seen.emplace((u64{width} << 40) ^ (u64{height} << 24) ^ (u64{format} << 12) ^ (pitch % 256) ^ (u64{where} << 60) ^ (offset % 512 ? 1u << 9 : 0)).second)
+			rsx_log.warning("UWP line by line copy: %s, place %u, format %u (%u bytes), %ux%u, pitch %u (over by %u), offset over by %u",
+				to_image ? "to an image" : "to a buffer", where, format, texel_bytes, width, height, pitch, pitch % 256, offset % 512);
+	}
 	atomic_t<u32> g_uwp_sema_wait_addr = 0, g_uwp_sema_wait_value = 0;
 	static atomic_t<const thread_base*> g_uwp_rsx_thread_base = nullptr; // the running RSX thread, for its CPU time
 	uwp_fifo_counters g_uwp_fifo;
@@ -2695,8 +2713,8 @@ namespace rsx
 					rsx_log.success("UWP tex per frame: %.1f new copies, %.1f refreshed copies, %.2f Mpx copied, %.1f feedback barriers",
 						nc / frames, dc / frames, px / frames / 1e6, fb / frames);
 					const u64 fl = g_uwp_flushes.exchange(0), flb = g_uwp_flush_bytes.exchange(0), flu = g_uwp_flush_us.exchange(0), flw = g_uwp_flush_wait_us.exchange(0);
-					rsx_log.success("UWP copy-backs per frame: %.1f, %.0f KB, %.2f ms guest threads blocked (%.2f ms of it waiting for the RSX thread) | copied ahead %.1f",
-						fl / frames, flb / frames / 1024., flu / frames / 1000., flw / frames / 1000., g_uwp_rt_readaheads.exchange(0) / frames);
+					rsx_log.success("UWP copy-backs per frame: %.1f, %.0f KB, %.2f ms guest threads blocked (%.2f ms of it waiting for the RSX thread) | copied ahead %.1f | copied line by line: %.0f lines to buffers, %.0f to images",
+						fl / frames, flb / frames / 1024., flu / frames / 1000., flw / frames / 1000., g_uwp_rt_readaheads.exchange(0) / frames, g_uwp_line_copies[0].exchange(0) / frames, g_uwp_line_copies[1].exchange(0) / frames);
 				}
 				{
 					static uwp_fifo_counters s_win_fifo;

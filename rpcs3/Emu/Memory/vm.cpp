@@ -37,7 +37,7 @@ extern "C" __declspec(dllimport) void __stdcall Sleep(unsigned long ms);
 // With 8 CPUs and up to 9 SPU threads waiting like that, the one thread they all waited for got no core until Windows'
 // time slice ran out: 50-100 ms freezes. 0 = RPCS3's own spin, 1 = give the core away after ~20 us, 2 = and really
 // sleep after ~300 us. LocalState/spin_yield (test runs)
-u32 g_uwp_spin_yield = 0;
+u32 g_uwp_spin_yield = 1;
 atomic_t<u64> g_uwp_spin_yields{0}, g_uwp_spin_sleeps{0};
 
 void uwp_spin_wait(u32& i)

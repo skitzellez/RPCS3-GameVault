@@ -2773,6 +2773,7 @@ void VKGSRender::patch_transform_constants(rsx::context* /*ctx*/, u32 index, u32
 extern bool g_uwp_gpu_prof_frame; // VKRenderPass.cpp
 void uwp_gpu_prof_mark(const vk::command_buffer& cmd, std::string what, std::string group);
 void uwp_gpu_prof_batch(u32 query);
+void uwp_gpu_prof_note(const std::string& text);
 #endif
 
 void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore wait_semaphore, VkSemaphore signal_semaphore, VkPipelineStageFlags pipeline_stage_flags)
@@ -3213,6 +3214,28 @@ bool VKGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info
 		return false;
 
 	const u32 oldest = data.indices.front();
+#ifdef RPCS3_UWP
+	if (g_uwp_gpu_prof_frame) [[unlikely]]
+	{
+		static u32 s_q = umax, s_polls = 0;
+		static bool s_seen = false;
+		if (s_q != oldest)
+		{
+			s_q = oldest, s_polls = 0, s_seen = false;
+			uwp_gpu_prof_note(fmt::format("first look for query %u", oldest));
+		}
+		s_polls++;
+		if (!s_seen && data.command_buffer_to_wait->poke())
+		{
+			s_seen = true;
+			uwp_gpu_prof_note(fmt::format("its batch is done, look %u", s_polls));
+		}
+		const bool ok = m_occlusion_query_manager->check_query_status(oldest);
+		if (ok)
+			uwp_gpu_prof_note(fmt::format("query %u ready, look %u", oldest, s_polls));
+		return ok;
+	}
+#endif
 	return m_occlusion_query_manager->check_query_status(oldest);
 }
 

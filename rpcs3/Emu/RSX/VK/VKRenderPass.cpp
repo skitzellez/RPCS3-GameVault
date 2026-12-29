@@ -40,12 +40,11 @@ void uwp_gpu_prof_mark(const vk::command_buffer& cmd, std::string what, std::str
 
 // Batches of the stamped frame: how many occlusion queries each has, in how many runs of neighbours, and when it was sent
 static std::string s_prof_batches;
+static u64 s_prof_t0 = 0;
 
 void uwp_gpu_prof_batch(u32 query)
 {
 	static u32 s_n = 0, s_runs = 0, s_last_q = 0;
-	static u64 s_t0 = 0;
-
 	if (query != umax)
 	{
 		s_runs += !s_n || query != s_last_q + 1;
@@ -54,10 +53,13 @@ void uwp_gpu_prof_batch(u32 query)
 	}
 
 	const u64 now = get_system_time();
-	if (s_prof_batches.empty())
-		s_t0 = now;
-	fmt::append(s_prof_batches, " [+%.1f ms: %u queries in %u runs, stamp %u]", (now - s_t0) / 1000., s_n, s_runs, ::size32(s_prof_marks));
+	fmt::append(s_prof_batches, " [+%.1f ms: %u queries in %u runs, stamp %u]", (now - s_prof_t0) / 1000., s_n, s_runs, ::size32(s_prof_marks));
 	s_n = s_runs = 0;
+}
+
+void uwp_gpu_prof_note(const std::string& text)
+{
+	fmt::append(s_prof_batches, " {+%.1f ms: %s}", (get_system_time() - s_prof_t0) / 1000., text);
 }
 
 // Once per frame, in the first command buffer of the new frame, outside a render pass
@@ -133,6 +135,7 @@ void uwp_gpu_prof_frame(const vk::render_device& dev, const vk::command_buffer& 
 	vkCmdResetQueryPool(cmd, s_prof_pool, 0, c_prof_max);
 	s_prof_marks.clear();
 	s_prof_batches.clear();
+	s_prof_t0 = get_system_time();
 	s_prof_state = 1;
 	g_uwp_gpu_prof_frame = true;
 	uwp_gpu_prof_mark(cmd, "start", "start");

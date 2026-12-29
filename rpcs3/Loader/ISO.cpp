@@ -7,7 +7,7 @@
 #include "Emu/System.h"
 #include "Crypto/utils.h"
 #ifdef RPCS3_UWP
-#include "Emu/Cell/lv2/sys_time.h"
+#include "Emu/Cell/timers.hpp"
 #include "Emu/RSX/Overlays/overlay_message.h"
 
 #include <functional>

@@ -363,10 +363,14 @@ struct copy_unmodified_block_vtc
 		for (int d = 0; d < depth_4; d++)
 		{
 			// Copy one slice of the 3d texture
-			for (u32 i = 0; i < row_element_count; i += 1)
+			// The rows of dst can be padded (dst_pitch_in_block), those of src never are
+			for (u32 row = 0, i = 0; row < row_count; ++row)
 			{
-				// Copy one span (8 bytes for DXT1 or 16 bytes for DXT5)
-				dst[dst_offset + i] = src[src_offset + i * 4];
+				for (u32 col = 0; col < width_in_block; ++col, ++i)
+				{
+					// Copy one span (8 bytes for DXT1 or 16 bytes for DXT5)
+					dst[dst_offset + row * dst_pitch_in_block + col] = src[src_offset + i * 4];
+				}
 			}
 
 			dst_offset += plane_size;
@@ -388,10 +392,14 @@ struct copy_unmodified_block_vtc
 		for (int d = 0; d < vtc_tile_count; d++)
 		{
 			// Copy one slice of the 3d texture
-			for (u32 i = 0; i < row_element_count; i += 1)
+			// The rows of dst can be padded (dst_pitch_in_block), those of src never are
+			for (u32 row = 0, i = 0; row < row_count; ++row)
 			{
-				// Copy one span (8 bytes for DXT1 or 16 bytes for DXT5)
-				dst[dst_offset + i] = src[src_offset + i * vtc_tile_count];
+				for (u32 col = 0; col < width_in_block; ++col, ++i)
+				{
+					// Copy one span (8 bytes for DXT1 or 16 bytes for DXT5)
+					dst[dst_offset + row * dst_pitch_in_block + col] = src[src_offset + i * vtc_tile_count];
+				}
 			}
 
 			dst_offset += plane_size;

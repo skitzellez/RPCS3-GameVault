@@ -1,0 +1,497 @@
+--- a/src/microsoft/vulkan/dzn_private.h
++++ b/src/microsoft/vulkan/dzn_private.h
+@@ -46,6 +46,7 @@
+ #include "util/bitset.h"
+ #include "util/blob.h"
+ #include "util/hash_table.h"
++#include "util/vma.h"
+ #include "util/u_dynarray.h"
+ #include "util/simple_mtx.h"
+ #include "util/log.h"
+@@ -63,6 +64,13 @@
+ #include <unknwn.h>
+ #include <directx/d3d12.h>
+ #include "dzn_trace_macros.h"
++
++bool dzn_lost_check(struct ID3D12Device *dev, const char *what, struct ID3D12Resource *res, const void *desc, unsigned desc_size);
++void dzn_trace_dump(const void *list, unsigned last);
++
++/* The runtime sets every fence to UINT64_MAX when it removes the device. Reading one costs nothing;
++ * GetDeviceRemovedReason is a kernel call (9% of the RSX thread when made after every view). */
++#define DZN_LOST(device) ((device)->lost_fence && ID3D12Fence_GetCompletedValue((device)->lost_fence) == UINT64_MAX)
+ 
+ #include "spirv_to_dxil.h"
+ #include "dzn_abi_helper.h"
+@@ -268,6 +276,30 @@
+    uint64_t gpu_base;
+    uint32_t desc_count;
+    uint32_t desc_sz;
++   /* Set when this is a part of a shared block (CPU heaps, see dzn_heap_blocks) */
++   struct dzn_heap_block *block;
++   uint32_t block_first;
++};
++
++/* UWP port: making or releasing a D3D12 descriptor heap takes 5 to 8 ms on the Xbox. Every descriptor pool made one or
++ * two, and RPCS3 has pools per program and table: a new program, or one that comes back after a while, held the frame up
++ * by 20 ms and more, dozens at once by hundreds of ms. CPU heaps are therefore ranges of a few big ones that stay, and
++ * the shader visible heaps of command buffers go back to the device on reset for the next command buffer.
++ */
++struct dzn_heap_block {
++   struct list_head link;
++   struct dzn_device *device;
++   ID3D12DescriptorHeap *heap;
++   SIZE_T cpu_base;
++   struct util_vma_heap vma; /* descriptor index + 1 */
++};
++
++struct dzn_heap_blocks {
++   simple_mtx_t lock;
++   struct list_head blocks[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES];
++   struct list_head gpu_free[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES]; /* dzn_descriptor_heap_pool_entry */
++   ID3D12DescriptorHeap *clean[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES]; /* never written, see dzn_heap_blocks_clear */
++   bool no_cpu, no_gpu, no_clear; /* DZN_NO_HEAP_BLOCKS=1 (both), cpu, gpu, clear */
+ };
+ 
+ struct dzn_device_descriptor_heap {
+@@ -290,6 +322,7 @@
+    ID3D12Device12 *dev12;
+    ID3D12Device13 *dev13;
+    ID3D12DeviceConfiguration *dev_config;
++   ID3D12Fence *lost_fence; /* see DZN_LOST */
+ 
+    struct dzn_meta_indirect_draw indirect_draws[DZN_NUM_INDIRECT_DRAW_TYPES];
+    struct dzn_meta_triangle_fan_rewrite_index triangle_fan[DZN_NUM_INDEX_TYPE];
+@@ -323,6 +356,8 @@
+       uint64_t size;
+       bool disabled;
+    } internal_buf_pool;
++
++   struct dzn_heap_blocks heap_blocks;
+ 
+    /* UWP port: D3D12 compiles each PSO from DXIL again in every run (~0.75 s each on the Xbox,
+     * ~900 in a Portal 2 session). With DZN_PSO_LIBRARY set to a file path, PSOs are kept in an
+@@ -486,6 +521,12 @@
+ void
+ dzn_descriptor_heap_finish(struct dzn_descriptor_heap *heap);
+ 
++void
++dzn_heap_blocks_init(struct dzn_device *device);
++
++void
++dzn_heap_blocks_finish(struct dzn_device *device);
++
+ D3D12_CPU_DESCRIPTOR_HANDLE
+ dzn_descriptor_heap_get_cpu_handle(const struct dzn_descriptor_heap *heap, uint32_t slot);
+ 
+@@ -532,6 +573,7 @@
+ };
+ 
+ struct dzn_descriptor_heap_pool {
++   struct dzn_device *device;
+    const VkAllocationCallbacks *alloc;
+    D3D12_DESCRIPTOR_HEAP_TYPE type;
+    bool shader_visible;
+--- a/src/microsoft/vulkan/dzn_descriptor_set.c
++++ b/src/microsoft/vulkan/dzn_descriptor_set.c
+@@ -929,8 +929,159 @@
+ void
+ dzn_descriptor_heap_finish(struct dzn_descriptor_heap *heap)
+ {
++   if (heap->block) {
++      struct dzn_heap_blocks *blocks = &heap->block->device->heap_blocks;
++      simple_mtx_lock(&blocks->lock);
++      util_vma_heap_free(&heap->block->vma, (uint64_t)heap->block_first + 1, heap->desc_count);
++      simple_mtx_unlock(&blocks->lock);
++      heap->block = NULL;
++      return;
++   }
++
+    if (heap->heap)
+       ID3D12DescriptorHeap_Release(heap->heap);
++}
++
++void
++dzn_heap_blocks_init(struct dzn_device *device)
++{
++   struct dzn_heap_blocks *blocks = &device->heap_blocks;
++
++   simple_mtx_init(&blocks->lock, mtx_plain);
++   for (unsigned i = 0; i < D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES; i++) {
++      list_inithead(&blocks->blocks[i]);
++      list_inithead(&blocks->gpu_free[i]);
++   }
++   const char *off = getenv("DZN_NO_HEAP_BLOCKS");
++   blocks->no_cpu = off && (strstr(off, "1") || strstr(off, "cpu"));
++   blocks->no_gpu = off && (strstr(off, "1") || strstr(off, "gpu"));
++   blocks->no_clear = off && strstr(off, "clear");
++}
++
++/* A heap that was in use before still has the descriptors of its last owner, of any kind and of resources that may be
++ * gone. Slots a set never writes are copied for draws all the same. Give the range the content of a new heap.
++ * Called with the lock held.
++ */
++static void
++dzn_heap_blocks_clear(struct dzn_device *device, D3D12_DESCRIPTOR_HEAP_TYPE type,
++                      SIZE_T cpu_base, uint32_t desc_sz, uint32_t count)
++{
++   struct dzn_heap_blocks *blocks = &device->heap_blocks;
++   const uint32_t clean_count = 1024;
++
++   if (blocks->no_clear)
++      return;
++
++   if (!blocks->clean[type]) {
++      D3D12_DESCRIPTOR_HEAP_DESC desc = {
++         .Type = type,
++         .NumDescriptors = clean_count,
++         .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
++      };
++      if (FAILED(ID3D12Device1_CreateDescriptorHeap(device->dev, &desc,
++                                                    &IID_ID3D12DescriptorHeap,
++                                                    (void **)&blocks->clean[type]))) {
++         blocks->clean[type] = NULL;
++         return;
++      }
++   }
++
++   D3D12_CPU_DESCRIPTOR_HANDLE src = dzn_ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(blocks->clean[type]);
++   for (uint32_t i = 0; i < count; i += clean_count) {
++      D3D12_CPU_DESCRIPTOR_HANDLE dst = { .ptr = cpu_base + (SIZE_T)i * desc_sz };
++      ID3D12Device1_CopyDescriptorsSimple(device->dev, MIN2(count - i, clean_count), dst, src, type);
++   }
++}
++
++void
++dzn_heap_blocks_finish(struct dzn_device *device)
++{
++   struct dzn_heap_blocks *blocks = &device->heap_blocks;
++
++   if (!blocks->blocks[0].next)
++      return; /* never set up */
++
++   for (unsigned i = 0; i < D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES; i++) {
++      list_for_each_entry_safe(struct dzn_descriptor_heap_pool_entry, entry, &blocks->gpu_free[i], link) {
++         list_del(&entry->link);
++         dzn_descriptor_heap_finish(&entry->heap);
++         vk_free(&device->vk.alloc, entry);
++      }
++      list_for_each_entry_safe(struct dzn_heap_block, block, &blocks->blocks[i], link) {
++         list_del(&block->link);
++         util_vma_heap_finish(&block->vma);
++         ID3D12DescriptorHeap_Release(block->heap);
++         vk_free(&device->vk.alloc, block);
++      }
++      if (blocks->clean[i])
++         ID3D12DescriptorHeap_Release(blocks->clean[i]);
++   }
++   simple_mtx_destroy(&blocks->lock);
++}
++
++/* A range of a shared CPU block. False: the caller makes a heap of its own. */
++static bool
++dzn_heap_blocks_alloc(struct dzn_device *device,
++                      struct dzn_descriptor_heap *heap,
++                      D3D12_DESCRIPTOR_HEAP_TYPE type,
++                      uint32_t desc_count)
++{
++   struct dzn_heap_blocks *blocks = &device->heap_blocks;
++   const uint32_t block_size = type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? 32768 :
++                               type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER ? 16384 : 4096;
++
++   if (blocks->no_cpu || !desc_count || desc_count > block_size / 4)
++      return false;
++
++   simple_mtx_lock(&blocks->lock);
++
++   uint64_t addr = 0;
++   struct dzn_heap_block *found = NULL;
++   list_for_each_entry(struct dzn_heap_block, block, &blocks->blocks[type], link) {
++      addr = util_vma_heap_alloc(&block->vma, desc_count, 1);
++      if (addr) {
++         found = block;
++         break;
++      }
++   }
++
++   if (!found) {
++      D3D12_DESCRIPTOR_HEAP_DESC desc = {
++         .Type = type,
++         .NumDescriptors = block_size,
++         .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
++      };
++      struct dzn_heap_block *block =
++         vk_zalloc(&device->vk.alloc, sizeof(*block), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++
++      if (block && SUCCEEDED(ID3D12Device1_CreateDescriptorHeap(device->dev, &desc,
++                                                                &IID_ID3D12DescriptorHeap,
++                                                                (void **)&block->heap))) {
++         block->device = device;
++         block->cpu_base = dzn_ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(block->heap).ptr;
++         util_vma_heap_init(&block->vma, 1, block_size);
++         list_addtail(&block->link, &blocks->blocks[type]);
++         addr = util_vma_heap_alloc(&block->vma, desc_count, 1);
++         found = addr ? block : NULL;
++      } else if (block) {
++         vk_free(&device->vk.alloc, block);
++      }
++   }
++
++   if (found)
++      dzn_heap_blocks_clear(device, type, found->cpu_base + (SIZE_T)(addr - 1) * heap->desc_sz, heap->desc_sz, desc_count);
++
++   simple_mtx_unlock(&blocks->lock);
++
++   if (!found)
++      return false;
++
++   heap->block = found;
++   heap->block_first = (uint32_t)(addr - 1);
++   heap->heap = NULL;
++   heap->cpu_base = found->cpu_base + (SIZE_T)heap->block_first * heap->desc_sz;
++   heap->gpu_base = 0;
++   return true;
+ }
+ 
+ VkResult
+@@ -942,6 +1093,10 @@
+ {
+    heap->desc_count = desc_count;
+    heap->desc_sz = ID3D12Device1_GetDescriptorHandleIncrementSize(device->dev, type);
++   heap->block = NULL;
++
++   if (!shader_visible && dzn_heap_blocks_alloc(device, heap, type, desc_count))
++      return VK_SUCCESS;
+ 
+    D3D12_DESCRIPTOR_HEAP_DESC desc = {
+       .Type = type,
+@@ -951,6 +1106,7 @@
+                D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+    };
+ 
++   if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "something before CreateDescriptorHeap", NULL, &desc, sizeof(desc));
+    if (FAILED(ID3D12Device1_CreateDescriptorHeap(device->dev, &desc,
+                                                  &IID_ID3D12DescriptorHeap,
+                                                  (void **)&heap->heap))) {
+@@ -993,11 +1149,13 @@
+ {
+    struct dzn_physical_device *pdev = container_of(device->vk.physical, struct dzn_physical_device, vk);
+    if (device->dev11 && pdev->options14.AdvancedTextureOpsSupported)
+-      ID3D12Device11_CreateSampler2(device->dev11, &sampler->desc,
++      { ID3D12Device11_CreateSampler2(device->dev11, &sampler->desc,
+                                     dzn_descriptor_heap_get_cpu_handle(heap, desc_offset));
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateSampler2", NULL, &sampler->desc, sizeof(*(&sampler->desc))); }
+    else
+-      ID3D12Device1_CreateSampler(device->dev, (D3D12_SAMPLER_DESC *)&sampler->desc,
++      { ID3D12Device1_CreateSampler(device->dev, (D3D12_SAMPLER_DESC *)&sampler->desc,
+                                   dzn_descriptor_heap_get_cpu_handle(heap, desc_offset));
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateSampler", NULL, &sampler->desc, sizeof(*(&sampler->desc))); }
+ }
+ 
+ void
+@@ -1012,7 +1170,8 @@
+    struct dzn_image *image = container_of(iview->vk.image, struct dzn_image, vk);
+ 
+    if (writeable) {
+-      ID3D12Device1_CreateUnorderedAccessView(device->dev, image->res, NULL, &iview->uav_desc, view_handle);
++      { ID3D12Device1_CreateUnorderedAccessView(device->dev, image->res, NULL, &iview->uav_desc, view_handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateUnorderedAccessView (image)", image->res, &iview->uav_desc, sizeof(*(&iview->uav_desc))); }
+    } else if (cube_as_2darray &&
+               (iview->srv_desc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY ||
+                iview->srv_desc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURECUBE)) {
+@@ -1038,9 +1197,11 @@
+          srv_desc.Texture2DArray.ArraySize = 6;
+       }
+ 
+-      ID3D12Device1_CreateShaderResourceView(device->dev, image->res, &srv_desc, view_handle);
++      { ID3D12Device1_CreateShaderResourceView(device->dev, image->res, &srv_desc, view_handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateShaderResourceView (cube)", image->res, &srv_desc, sizeof(*(&srv_desc))); }
+    } else {
+-      ID3D12Device1_CreateShaderResourceView(device->dev, image->res, &iview->srv_desc, view_handle);
++      { ID3D12Device1_CreateShaderResourceView(device->dev, image->res, &iview->srv_desc, view_handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateShaderResourceView (image)", image->res, &iview->srv_desc, sizeof(*(&iview->srv_desc))); }
+    }
+ }
+ 
+@@ -1055,9 +1216,11 @@
+       dzn_descriptor_heap_get_cpu_handle(heap, desc_offset);
+ 
+    if (writeable)
+-      ID3D12Device1_CreateUnorderedAccessView(device->dev, bview->buffer->res, NULL, &bview->uav_desc, view_handle);
++      { ID3D12Device1_CreateUnorderedAccessView(device->dev, bview->buffer->res, NULL, &bview->uav_desc, view_handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateUnorderedAccessView (buffer view)", bview->buffer->res, &bview->uav_desc, sizeof(*(&bview->uav_desc))); }
+    else
+-      ID3D12Device1_CreateShaderResourceView(device->dev, bview->buffer->res, &bview->srv_desc, view_handle);
++      { ID3D12Device1_CreateShaderResourceView(device->dev, bview->buffer->res, &bview->srv_desc, view_handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateShaderResourceView (buffer view)", bview->buffer->res, &bview->srv_desc, sizeof(*(&bview->srv_desc))); }
+ }
+ 
+ void
+@@ -1082,7 +1245,8 @@
+          .BufferLocation = info->buffer->gpuva + info->offset,
+          .SizeInBytes = MIN2(ALIGN_POT(size, 256), D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 4 * sizeof(float)),
+       };
+-      ID3D12Device1_CreateConstantBufferView(device->dev, &cbv_desc, view_handle);
++      { ID3D12Device1_CreateConstantBufferView(device->dev, &cbv_desc, view_handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateConstantBufferView", info->buffer->res, &cbv_desc, sizeof(*(&cbv_desc))); }
+    } else if (writeable) {
+       D3D12_UNORDERED_ACCESS_VIEW_DESC uav_desc = {
+          .Format = DXGI_FORMAT_R32_TYPELESS,
+@@ -1093,7 +1257,8 @@
+             .Flags = D3D12_BUFFER_UAV_FLAG_RAW,
+          },
+       };
+-      ID3D12Device1_CreateUnorderedAccessView(device->dev, info->buffer->res, NULL, &uav_desc, view_handle);
++      { ID3D12Device1_CreateUnorderedAccessView(device->dev, info->buffer->res, NULL, &uav_desc, view_handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateUnorderedAccessView (buffer)", info->buffer->res, &uav_desc, sizeof(*(&uav_desc))); }
+    } else {
+       D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {
+          .Format = DXGI_FORMAT_R32_TYPELESS,
+@@ -1105,7 +1270,8 @@
+             .Flags = D3D12_BUFFER_SRV_FLAG_RAW,
+          },
+       };
+-      ID3D12Device1_CreateShaderResourceView(device->dev, info->buffer->res, &srv_desc, view_handle);
++      { ID3D12Device1_CreateShaderResourceView(device->dev, info->buffer->res, &srv_desc, view_handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateShaderResourceView (buffer)", info->buffer->res, &srv_desc, sizeof(*(&srv_desc))); }
+    }
+ }
+ 
+@@ -1896,7 +2062,7 @@
+ void
+ dzn_descriptor_heap_pool_finish(struct dzn_descriptor_heap_pool *pool)
+ {
+-   list_splicetail(&pool->active_heaps, &pool->free_heaps);
++   dzn_descriptor_heap_pool_reset(pool);
+    list_for_each_entry_safe(struct dzn_descriptor_heap_pool_entry, entry, &pool->free_heaps, link) {
+       list_del(&entry->link);
+       dzn_descriptor_heap_finish(&entry->heap);
+@@ -1915,7 +2081,9 @@
+           type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ||
+           type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+ 
+-   pool->alloc = alloc;
++   pool->device = device;
++   /* Shader visible heaps change hands between command buffers */
++   pool->alloc = shader_visible ? &device->vk.alloc : alloc;
+    pool->type = type;
+    pool->shader_visible = shader_visible;
+    list_inithead(&pool->active_heaps);
+@@ -1962,6 +2130,19 @@
+          }
+       }
+ 
++      if (!new_heap && pool->shader_visible && !device->heap_blocks.no_gpu) {
++         simple_mtx_lock(&device->heap_blocks.lock);
++         list_for_each_entry_safe(struct dzn_descriptor_heap_pool_entry, entry, &device->heap_blocks.gpu_free[pool->type], link) {
++            if (entry->heap.desc_count >= heap_desc_count) {
++               new_heap = entry;
++               list_del(&entry->link);
++               dzn_heap_blocks_clear(device, pool->type, entry->heap.cpu_base, entry->heap.desc_sz, entry->heap.desc_count);
++               break;
++            }
++         }
++         simple_mtx_unlock(&device->heap_blocks.lock);
++      }
++
+       if (!new_heap) {
+          new_heap =
+             vk_zalloc(pool->alloc, sizeof(*new_heap), 8,
+@@ -1973,7 +2154,7 @@
+             dzn_descriptor_heap_init(&new_heap->heap, device, pool->type,
+                                      heap_desc_count, pool->shader_visible);
+          if (result != VK_SUCCESS) {
+-            vk_free(&device->vk.alloc, new_heap);
++            vk_free(pool->alloc, new_heap);
+             return result;
+          }
+       }
+@@ -1993,7 +2174,16 @@
+ dzn_descriptor_heap_pool_reset(struct dzn_descriptor_heap_pool *pool)
+ {
+    pool->offset = 0;
+-   list_splicetail(&pool->active_heaps, &pool->free_heaps);
++   if (pool->shader_visible && !pool->device->heap_blocks.no_gpu) {
++      if (!list_is_empty(&pool->active_heaps)) {
++         struct dzn_heap_blocks *blocks = &pool->device->heap_blocks;
++         simple_mtx_lock(&blocks->lock);
++         list_splicetail(&pool->active_heaps, &blocks->gpu_free[pool->type]);
++         simple_mtx_unlock(&blocks->lock);
++      }
++   } else {
++      list_splicetail(&pool->active_heaps, &pool->free_heaps);
++   }
+    list_inithead(&pool->active_heaps);
+ }
+ 
+--- a/src/microsoft/vulkan/dzn_cmd_buffer.c
++++ b/src/microsoft/vulkan/dzn_cmd_buffer.c
+@@ -1786,7 +1786,8 @@
+       dsve->key = key;
+       dzn_descriptor_heap_pool_alloc_slots(&cmdbuf->dsvs.pool, device, 1, &heap, &slot);
+       dsve->handle = dzn_descriptor_heap_get_cpu_handle(heap, slot);
+-      ID3D12Device1_CreateDepthStencilView(device->dev, image->res, desc, dsve->handle);
++      { ID3D12Device1_CreateDepthStencilView(device->dev, image->res, desc, dsve->handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateDepthStencilView", image->res, desc, sizeof(*(desc))); }
+       _mesa_hash_table_insert(cmdbuf->dsvs.ht, &dsve->key, dsve);
+    } else {
+       dsve = he->data;
+@@ -1815,7 +1816,8 @@
+       rtve->key = key;
+       dzn_descriptor_heap_pool_alloc_slots(&cmdbuf->rtvs.pool, device, 1, &heap, &slot);
+       rtve->handle = dzn_descriptor_heap_get_cpu_handle(heap, slot);
+-      ID3D12Device1_CreateRenderTargetView(device->dev, image->res, desc, rtve->handle);
++      { ID3D12Device1_CreateRenderTargetView(device->dev, image->res, desc, rtve->handle);
++        if (DZN_LOST(device)) dzn_lost_check((struct ID3D12Device *)device->dev, "CreateRenderTargetView", image->res, desc, sizeof(*(desc))); }
+       he = _mesa_hash_table_insert(cmdbuf->rtvs.ht, &rtve->key, rtve);
+    } else {
+       rtve = he->data;
+--- a/src/microsoft/vulkan/dzn_device.c
++++ b/src/microsoft/vulkan/dzn_device.c
+@@ -2084,7 +2084,12 @@
+       }
+    }
+ 
++   dzn_lost_check((struct ID3D12Device *)device->dev, "something before ExecuteCommandLists", NULL, NULL, 0);
+    ID3D12CommandQueue_ExecuteCommandLists(queue->cmdqueue, info->command_buffer_count, cmdlists);
++   if (dzn_lost_check((struct ID3D12Device *)device->dev, "ExecuteCommandLists", NULL, NULL, 0)) {
++      for (uint32_t i = 0; i < info->command_buffer_count; i++)
++         dzn_trace_dump(cmdlists[i], 200);
++   }
+ 
+    for (uint32_t i = 0; i < info->command_buffer_count; i++) {
+       struct dzn_cmd_buffer* cmd_buffer =
+@@ -2235,6 +2240,7 @@
+    dzn_device_query_finish(device);
+    dzn_meta_finish(device);
+    dzn_device_internal_buf_pool_finish(device);
++   dzn_heap_blocks_finish(device);
+    dzn_pso_lib_finish(device);
+ 
+    dzn_foreach_pool_type(type) {
+@@ -2245,6 +2251,9 @@
+ 
+    if (device->dev_config)
+       ID3D12DeviceConfiguration_Release(device->dev_config);
++
++   if (device->lost_fence)
++      ID3D12Fence_Release(device->lost_fence);
+ 
+    if (device->dev)
+       ID3D12Device1_Release(device->dev);
+@@ -2346,6 +2355,8 @@
+    device->dev = pdev->dev;
+ 
+    ID3D12Device1_AddRef(device->dev);
++   if (FAILED(ID3D12Device1_CreateFence(device->dev, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&device->lost_fence)))
++      device->lost_fence = NULL;
+ 
+    if (pdev->dev10) {
+       device->dev10 = pdev->dev10;
+@@ -2468,6 +2479,7 @@
+       }
+    }
+ 
++   dzn_heap_blocks_init(device);
+    simple_mtx_init(&device->internal_buf_pool.lock, mtx_plain);
+    for (uint32_t b = 0; b < ARRAY_SIZE(device->internal_buf_pool.bufs); b++)
+       list_inithead(&device->internal_buf_pool.bufs[b]);

@@ -607,6 +607,7 @@ namespace uwp_frontend
 		host_info g_host;
 		atomic_t<bool> g_ready{false};
 		atomic_t<bool> g_in_game{false};
+		atomic_t<bool> g_booting{false}; // inside Emu.BootGame (g_in_game comes after it for games started from Game Vault)
 		atomic_t<bool> g_paused_by_menu{false}; // the pause menu paused the emulator
 		atomic_t<bool> g_paused_by_suspend{false}; // suspend_game() paused the emulator
 
@@ -886,6 +887,19 @@ namespace uwp_frontend
 			g_data_serial++;
 		}
 
+		// The list of games is not needed while one runs, and opening every disc image on a USB hard drive (~5 s each) took
+		// the drive away from the game that was loading from it: one player's log had 24 images opened during the first
+		// two minutes of Soulcalibur V, with pictures standing still for up to 10 s.
+		void wait_while_in_game()
+		{
+			if (!g_in_game && !g_booting)
+				return;
+			ui_log.notice("UI: the games scan waits until the game ends");
+			while (g_in_game || g_booting)
+				std::this_thread::sleep_for(std::chrono::seconds(1));
+			ui_log.notice("UI: the games scan goes on");
+		}
+
 		void scan_worker()
 		{
 			// Disk scans over brokered FromApp file APIs; keep them behind a running game.
@@ -951,6 +965,7 @@ namespace uwp_frontend
 			// firmware, packages and licenses in the root, PS3/UPDATE/, PKG/, packages/ and exdata/.
 			for (char d = 'D'; d <= 'Z'; d++)
 			{
+				wait_while_in_game();
 				const std::string root = fmt::format("%c:/", d);
 				if (!fs::is_dir(root))
 					continue;
@@ -963,6 +978,7 @@ namespace uwp_frontend
 					{
 						if (e.name == "." || e.name == "..")
 							continue;
+						wait_while_in_game();
 						if (e.is_directory && dir != root)
 							add_game_folder(games, dir + e.name, drive);
 						else if (!e.is_directory && upper_ext(e.name) == ".ISO")
@@ -1104,6 +1120,13 @@ namespace uwp_frontend
 			return title_id.size() == 9 && ::utils::isalpha(title_id[0]);
 		}
 
+		// The built-in settings of a game (get_database_config, uwp_main.cpp), empty if it has none.
+		YAML::Node built_in_game_config(const std::string& title_id)
+		{
+			const std::string db = g_emu_callbacks.get_database_config ? g_emu_callbacks.get_database_config(title_id) : std::string();
+			return db.empty() ? YAML::Node(YAML::NodeType::Map) : load_yaml_map(db);
+		}
+
 		// Main thread: saves one setting changed while a game runs. g_cfg then also holds the game's own settings (its
 		// custom config or the built-in ones), so writing all of g_cfg would make them everyone's. When the game has
 		// that setting of its own it is changed there; otherwise in config.yml, on a copy read from the file.
@@ -1123,6 +1146,15 @@ namespace uwp_frontend
 							ui_log.notice("UI: %s = %s saved for %s", fmt::merge(names, "/"), value, title_id);
 						return;
 					}
+				}
+				else if (YAML::Node built_in = built_in_game_config(title_id); yaml_has(built_in, names))
+				{
+					// config.yml would not change it for this game: its built-in settings, with this one changed, become its own
+					yaml_set(built_in, names, 0, value);
+					fs::create_path(rpcs3::utils::get_custom_config_dir());
+					if (write_config_file(path, yaml_text(built_in)))
+						ui_log.notice("UI: %s = %s saved for %s, with its built-in settings", fmt::merge(names, "/"), value, title_id);
+					return;
 				}
 			}
 
@@ -3377,7 +3409,9 @@ namespace uwp_frontend
 
 		ui_log.notice("UWP: booting '%s'", path);
 		const bool is_dir = fs::is_dir(path);
+		g_booting = true;
 		const game_boot_result result = Emu.BootGame(path, "", !is_dir);
+		g_booting = false;
 		if (result != game_boot_result::no_errors)
 		{
 			ui_log.error("UWP: boot failed: %s", result);
@@ -4249,7 +4283,8 @@ namespace uwp_frontend
 		const std::string value = item.node->to_string();
 		// Only what differs from config.yml (g_cfg out of a game) is the game's own.
 		const cfg::_base* global = find_node(&g_cfg, names);
-		if (global && global->to_string() == value)
+		// A built-in setting of the game stays in its own settings: removed, the built-in value would come back.
+		if (global && global->to_string() == value && !yaml_has(built_in_game_config(gs.title_id), names))
 			yaml_remove(gs.own, names, 0);
 		else
 			yaml_set(gs.own, names, 0, value);
@@ -4296,6 +4331,15 @@ namespace uwp_frontend
 			else
 				save_setting(item.node);
 		}
+	}
+
+	void test_write_color_buffers(bool on)
+	{
+		g_host.run_on_main([on]()
+		{
+			g_cfg.video.write_color_buffers.set(on);
+			save_setting(&g_cfg.video.write_color_buffers);
+		});
 	}
 
 	void open_setting(u32 index)

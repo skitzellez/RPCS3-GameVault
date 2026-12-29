@@ -58,6 +58,9 @@ dzn_trace_dump(const void *list, unsigned last)
 #include "c11/threads.h"
 #include <directx/d3d12.h>
 #include "dzn_trace_macros.h"
+#include "dzn_abi_helper.h"
+#include <stdbool.h>
+#include <stdio.h>
 
 void *dzn_probe_list_ = NULL;
 void *dzn_probe_begin(void *list);
@@ -389,4 +392,34 @@ dzn_trace_dump_copies(const void *list)
    }
    if (!shown)
       mesa_loge("dzn: no copies recorded on this command list among the last %u copies", DZN_COPY_RING);
+}
+
+/* Game Vault: the runtime removes the device (0x887a0001, invalid call) when a view or a submission is invalid, and
+ * says nothing without the debug layer, which the Xbox lacks. Players' logs only showed the calls that failed afterwards
+ * ("out of memory" from CreateDescriptorHeap). Called straight after each of them: writes the first one down, once. */
+bool dzn_lost_check(struct ID3D12Device *dev, const char *what, struct ID3D12Resource *res, const void *desc, unsigned desc_size);
+bool
+dzn_lost_check(struct ID3D12Device *dev, const char *what, struct ID3D12Resource *res, const void *desc, unsigned desc_size)
+{
+   static bool done;
+   if (done)
+      return false;
+   HRESULT hr = ID3D12Device_GetDeviceRemovedReason(dev);
+   if (SUCCEEDED(hr))
+      return false;
+   done = true;
+
+   char hex[600] = "";
+   for (unsigned i = 0, n = 0; desc && i + 4 <= desc_size && n < sizeof(hex) - 12; i += 4)
+      n += snprintf(hex + n, sizeof(hex) - n, " %08x", *(const uint32_t *)((const char *)desc + i));
+
+   if (res) {
+      D3D12_RESOURCE_DESC r = dzn_ID3D12Resource_GetDesc(res);
+      mesa_loge("dzn: the device was removed (0x%08x) by %s: desc%s | resource dim %d %llux%u x%u mips %u fmt %d samples %u flags 0x%x",
+                (unsigned)hr, what, hex, (int)r.Dimension, (unsigned long long)r.Width, (unsigned)r.Height,
+                (unsigned)r.DepthOrArraySize, (unsigned)r.MipLevels, (int)r.Format, (unsigned)r.SampleDesc.Count, (unsigned)r.Flags);
+   } else {
+      mesa_loge("dzn: the device was removed (0x%08x) by %s: desc%s", (unsigned)hr, what, hex);
+   }
+   return true;
 }

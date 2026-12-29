@@ -10,6 +10,11 @@
 #include "Emu/RSX/NV47/HW/nv47_sync.hpp"
 #include "Emu/RSX/NV47/HW/context_accessors.define.h" // TODO: Context objects belong in FW not HW
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_user_cmd_test; // sys_event.cpp
+extern atomic_t<u32> g_uwp_user_cmd_test_ok, g_uwp_user_cmd_test_bad;
+#endif
+
 namespace rsx
 {
 	std::array<rsx_method_t, 0x10000 / 4> methods{};
@@ -46,6 +51,9 @@ namespace rsx
 		rsx_log.trace("RSX method 0x%x (arg=0x%x)", reg << 2, arg);
 	}
 
+#ifdef RPCS3_UWP
+	static void uwp_user_cmd_test(context* ctx);
+#endif
 	void flip_command(context* ctx, u32, u32 arg)
 	{
 		ensure(RSX(ctx)->isHLE);
@@ -70,6 +78,40 @@ namespace rsx
 		RSX(ctx)->request_emu_flip(ctx, arg);
 		vm::_ptr<atomic_t<u128>>(ctx->fw.label_addr + 0x10)->store(u128{});
 	}
+
+#ifdef RPCS3_UWP
+	void user_command(context* ctx, u32, u32 arg);
+
+	// Test (LocalState/user_cmd_test): 50 numbered user commands back to back per frame through the game's own interrupt
+	// thread, for games that do not use them; sys_event.cpp checks that every one arrives, in order.
+	static void uwp_user_cmd_test(context* ctx)
+	{
+		if (static u32 s_calls = 0; ++s_calls % 600 == 0 && g_uwp_user_cmd_test)
+			rsx_log.success("UWP user command test: flip %u, HLE %d, driver info 0x%x", s_calls, RSX(ctx)->isHLE, ctx->fw.driver_info);
+
+		if (!g_uwp_user_cmd_test || RSX(ctx)->isHLE || !ctx->fw.driver_info)
+			return;
+
+		static u32 s_n = 0, s_frames = 0;
+		static u64 s_us = 0, s_worst = 0;
+		auto& handlers = vm::_ptr<RsxDriverInfo>(ctx->fw.driver_info)->handlers;
+		if (!(handlers & static_cast<u32>(SYS_RSX_EVENT_USER_CMD))) handlers.fetch_or(static_cast<u32>(SYS_RSX_EVENT_USER_CMD));
+
+		const u64 start = get_system_time();
+		for (u32 i = 0; i < 50; i++)
+			user_command(ctx, 0, 0x7e000000 + ++s_n);
+		const u64 took = get_system_time() - start;
+		s_us += took;
+		s_worst = std::max(s_worst, took);
+
+		if (++s_frames == 300)
+		{
+			rsx_log.success("UWP user command test: sent %u, arrived in order %u, wrong %u | RSX thread %.2f ms per 50, worst %.2f ms",
+				s_n, g_uwp_user_cmd_test_ok.load(), g_uwp_user_cmd_test_bad.load(), s_us / 300 / 1000., s_worst / 1000.);
+			s_frames = 0, s_us = 0, s_worst = 0;
+		}
+	}
+#endif
 
 	void user_command(context* ctx, u32, u32 arg)
 	{
@@ -104,6 +146,9 @@ namespace rsx
 			static void impl(context* ctx, u32 /*reg*/, u32 arg)
 			{
 				sys_rsx_context_attribute(ctx->id(), 0x102, index, arg, 0, 0);
+#ifdef RPCS3_UWP
+				uwp_user_cmd_test(ctx);
+#endif
 			}
 		};
 
@@ -115,6 +160,9 @@ namespace rsx
 				RSX(ctx)->display_ctrl().on_flip_queued();
 
 				sys_rsx_context_attribute(ctx->id(), 0x103, index, arg, 0, 0);
+#ifdef RPCS3_UWP
+				uwp_user_cmd_test(ctx);
+#endif
 			}
 		};
 	}

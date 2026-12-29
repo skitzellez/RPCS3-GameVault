@@ -756,6 +756,10 @@ namespace vm
 {
 	extern atomic_t<u64, 128> g_range_lock_set[64];
 
+#ifdef RPCS3_UWP
+	void uwp_wlock_release(bool before) noexcept; // vm.cpp: hand-off timing of the exclusive lock
+#endif
+
 	// Defined here for performance reasons
 	writer_lock::~writer_lock() noexcept
 	{
@@ -765,6 +769,16 @@ namespace vm
 			range_lock->release(0);
 			return;
 		}
+
+#ifdef RPCS3_UWP
+		if (g_uwp_handoff) [[unlikely]]
+		{
+			uwp_wlock_release(true);
+			g_range_lock_bits[1].release(0);
+			uwp_wlock_release(false);
+			return;
+		}
+#endif
 
 		g_range_lock_bits[1].release(0);
 	}

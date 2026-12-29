@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#ifdef RPCS3_UWP
+#include "Emu/RSX/uwp_rsx_sampler.h"
+#endif
 #include "VKAsyncScheduler.h"
 #include "VKCompute.h"
 #include "VKDMA.h"
@@ -19,6 +22,20 @@
 namespace vk
 {
 #ifdef RPCS3_UWP
+	static void uwp_note_copy(bool to_image, const vk::image* image, const VkBufferImageCopy& region, u32 where)
+	{
+		const VkImageAspectFlags aspect = region.imageSubresource.aspectMask;
+		if (region.bufferImageHeight || (image->aspect() & VK_IMAGE_ASPECT_COLOR_BIT && vk::get_format_texel_width(image->format()) == 0))
+			return;
+		const VkFormat fmt = image->format();
+		if (fmt >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && fmt <= VK_FORMAT_BC7_SRGB_BLOCK)
+			return; // uploads of those are always aligned (rsx::upload_texture_subresource)
+		const u32 texel = aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : image->aspect() & VK_IMAGE_ASPECT_DEPTH_BIT ? (fmt == VK_FORMAT_D16_UNORM ? 2 : 4) : vk::get_format_texel_width(fmt);
+		rsx::uwp_note_image_copy(to_image, fmt, texel, region.imageExtent.width, region.imageExtent.height, region.bufferRowLength, region.bufferOffset, where);
+	}
+#endif
+
+#ifdef RPCS3_UWP
 	// Spartan: RPCS3's "zero-copy" texture upload reads the texture from a DMA block, a buffer mirroring guest
 	// memory. Without passthrough DMA (off on the Xbox) a DMA block is a host-visible copy: load_dma memcpys the
 	// same bytes the upload ring would get, but blocks are never freed and neighbouring ones are merged by
@@ -28,6 +45,8 @@ namespace vk
 	// upload ring like small ones always do; GPU byteswap and deswizzle stay. An empty LocalState/texture_dma_upload
 	// file brings back RPCS3's behaviour (uwp_main.cpp).
 	bool g_uwp_texture_dma_upload = false;
+	bool g_uwp_tex_pad = true; // LocalState/tex_upload_old turns it off (see upload_image)
+	u32 g_uwp_tex_gpu_deswizzle_min = 0x10000; // swizzled textures of this many bytes or more go through the GPU
 #endif
 
 	static void gpu_swap_bytes_impl(const vk::command_buffer& cmd, vk::buffer* buf, u32 element_size, u32 data_offset, u32 data_length)
@@ -115,10 +134,30 @@ namespace vk
 		copy.imageSubresource.mipLevel++;
 	}
 
+#ifdef RPCS3_UWP
+	bool g_uwp_tight_copies = false;
+
+	u32 uwp_scratch_pitch(u32 pitch, u32 texel_bytes, VkImageAspectFlags aspect)
+	{
+		if (g_uwp_tight_copies || !texel_bytes || 256 % texel_bytes)
+			return pitch;
+		return utils::align<u32>(pitch, (aspect & (VK_IMAGE_ASPECT_STENCIL_BIT | VK_IMAGE_ASPECT_DEPTH_BIT)) ? 256 * texel_bytes : 256);
+	}
+
+	// Offset of a depth or stencil plane: 512 is what D3D12 takes as it is, 256 if the buffer has no room for that
+	static u32 uwp_plane_align(const vk::buffer* buf, u64 end)
+	{
+		return !g_uwp_tight_copies && end + 1024 <= buf->size() ? 512 : 256;
+	}
+#endif
+
 	u64 calculate_working_buffer_size(u64 base_size, VkImageAspectFlags aspect)
 	{
 		if (aspect & (VK_IMAGE_ASPECT_STENCIL_BIT | VK_IMAGE_ASPECT_DEPTH_BIT))
 		{
+#ifdef RPCS3_UWP
+			base_size += 1024; // room for the plane alignment
+#endif
 			return (base_size * 3);
 		}
 		else
@@ -150,6 +189,9 @@ namespace vk
 		default:
 		{
 			ensure(!options.swap_bytes); // "Implicit byteswap option not supported for speficied format"
+#ifdef RPCS3_UWP
+			uwp_note_copy(false, src, region, 1);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, dst->value, 1, &region);
 
 			if (options.sync_region)
@@ -172,7 +214,12 @@ namespace vk
 			const u32 packed16_length = out_w * out_h * 2;
 
 			const auto data_offset = u32(region.bufferOffset);
-			const auto z32_offset = utils::align<u32>(data_offset + packed16_length, 256);
+#ifdef RPCS3_UWP
+			const u32 plane_align = uwp_plane_align(dst, u64{data_offset} + packed16_length + packed32_length);
+#else
+			constexpr u32 plane_align = 256;
+#endif
+			const auto z32_offset = utils::align<u32>(data_offset + packed16_length, plane_align);
 
 			const auto allocation_end = z32_offset + packed32_length;
 			ensure(dst->size() >= allocation_end);
@@ -181,6 +228,9 @@ namespace vk
 			VkBufferImageCopy region2;
 			region2 = region;
 			region2.bufferOffset = z32_offset;
+#ifdef RPCS3_UWP
+			uwp_note_copy(false, src, region2, 2);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, dst->value, 1, &region2);
 
 			// 2. Pre-compute barrier
@@ -226,8 +276,13 @@ namespace vk
 			const u32 in_stencil_size = out_w * out_h;
 
 			const auto data_offset = u32(region.bufferOffset);
-			const auto z_offset = utils::align<u32>(data_offset + packed_length, 256);
-			const auto s_offset = utils::align<u32>(z_offset + in_depth_size, 256);
+#ifdef RPCS3_UWP
+			const u32 plane_align = uwp_plane_align(dst, u64{data_offset} + packed_length + in_depth_size + in_stencil_size);
+#else
+			constexpr u32 plane_align = 256;
+#endif
+			const auto z_offset = utils::align<u32>(data_offset + packed_length, plane_align);
+			const auto s_offset = utils::align<u32>(z_offset + in_depth_size, plane_align);
 
 			const auto allocation_end = s_offset + in_stencil_size;
 			ensure(dst->size() >= allocation_end);
@@ -239,6 +294,9 @@ namespace vk
 			sub_regions[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 			sub_regions[1].bufferOffset = s_offset;
 			sub_regions[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+#ifdef RPCS3_UWP
+			for (u32 uwp_i = 0; uwp_i < 2; uwp_i++) uwp_note_copy(false, src, sub_regions[uwp_i], 3);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, dst->value, 2, sub_regions);
 
 			// 2. Interleave the separated data blocks with a compute job
@@ -315,6 +373,9 @@ namespace vk
 		{
 		default:
 		{
+#ifdef RPCS3_UWP
+			uwp_note_copy(true, dst, region, 4);
+#endif
 			vkCmdCopyBufferToImage(cmd, src->value, dst->value, dst->current_layout, 1, &region);
 			break;
 		}
@@ -328,7 +389,12 @@ namespace vk
 			const u32 packed16_length = out_w * out_h * 2;
 
 			const auto data_offset = u32(region.bufferOffset);
-			const auto z32_offset = utils::align<u32>(data_offset + packed16_length, 256);
+#ifdef RPCS3_UWP
+			const u32 plane_align = uwp_plane_align(src, u64{data_offset} + packed16_length + packed32_length);
+#else
+			constexpr u32 plane_align = 256;
+#endif
+			const auto z32_offset = utils::align<u32>(data_offset + packed16_length, plane_align);
 
 			const auto allocation_end = z32_offset + packed32_length;
 			ensure(src->size() >= allocation_end);
@@ -356,6 +422,9 @@ namespace vk
 			// 5. Copy the depth data to image
 			VkBufferImageCopy region2 = region;
 			region2.bufferOffset = z32_offset;
+#ifdef RPCS3_UWP
+			uwp_note_copy(true, dst, region2, 5);
+#endif
 			vkCmdCopyBufferToImage(cmd, src->value, dst->value, dst->current_layout, 1, &region2);
 			break;
 		}
@@ -369,8 +438,13 @@ namespace vk
 			const u32 in_stencil_size = out_w * out_h;
 
 			const auto data_offset = u32(region.bufferOffset);
-			const auto z_offset = utils::align<u32>(data_offset + packed_length, 256);
-			const auto s_offset = utils::align<u32>(z_offset + in_depth_size, 256);
+#ifdef RPCS3_UWP
+			const u32 plane_align = uwp_plane_align(src, u64{data_offset} + packed_length + in_depth_size + in_stencil_size);
+#else
+			constexpr u32 plane_align = 256;
+#endif
+			const auto z_offset = utils::align<u32>(data_offset + packed_length, plane_align);
+			const auto s_offset = utils::align<u32>(z_offset + in_depth_size, plane_align);
 
 			const auto allocation_end = s_offset + in_stencil_size;
 			ensure(src->size() >= allocation_end); // "Out of memory (compute heap). Lower your resolution scale setting."
@@ -420,6 +494,9 @@ namespace vk
 			sub_regions[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 			sub_regions[1].bufferOffset = s_offset;
 			sub_regions[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+#ifdef RPCS3_UWP
+			for (u32 uwp_i = 0; uwp_i < 2; uwp_i++) uwp_note_copy(true, dst, sub_regions[uwp_i], 6);
+#endif
 			vkCmdCopyBufferToImage(cmd, src->value, dst->value, dst->current_layout, 2, sub_regions);
 			break;
 		}
@@ -483,7 +560,25 @@ namespace vk
 
 		for (u32 remaining_levels = mip_layers.mipmap_count; remaining_levels > 0; remaining_levels--)
 		{
+#ifdef RPCS3_UWP
+			u32 src_pitch = src_texel_size * src_copy.imageExtent.width;
+			if (const u32 dst_texel_size = vk::get_format_texel_width(dst->info.format);
+				dst_texel_size && src_pitch == dst_texel_size * dst_copy.imageExtent.width && src_copy.imageExtent.height == dst_copy.imageExtent.height)
+			{
+				// The same rows on both sides: both alignments are powers of 2, the larger one suits both
+				const u32 pitch = std::max(uwp_scratch_pitch(src_pitch, src_texel_size, src->aspect()), uwp_scratch_pitch(src_pitch, dst_texel_size, dst->aspect()));
+				src_copy.bufferRowLength = dst_copy.bufferRowLength = 0;
+				if (pitch != src_pitch && !(pitch % src_texel_size) && !(pitch % dst_texel_size))
+				{
+					src_pitch = pitch;
+					src_copy.bufferRowLength = pitch / src_texel_size;
+					dst_copy.bufferRowLength = pitch / dst_texel_size;
+				}
+			}
+			const auto src_length = src_pitch * src_copy.imageExtent.height * src_copy.imageExtent.depth * mip_layers.layer_count;
+#else
 			const auto src_length = src_texel_size * src_copy.imageExtent.width * src_copy.imageExtent.height * src_copy.imageExtent.depth * mip_layers.layer_count;
+#endif
 			if (!scratch_buf)
 			{
 				// Initialize scratch memory
@@ -794,7 +889,12 @@ namespace vk
 			const auto dst_w = dst_rect.abs_width();
 			const auto dst_h = dst_rect.abs_height();
 
+#ifdef RPCS3_UWP
+			const s32 src_row = uwp_scratch_pitch(src_w, 1, VK_IMAGE_ASPECT_DEPTH_BIT), dst_row = uwp_scratch_pitch(dst_w, 1, VK_IMAGE_ASPECT_DEPTH_BIT); // texels
+			auto scratch_size = std::max(src_row, dst_row) * std::max(src_h, dst_h) * 4 * mip_layers.layer_count;
+#else
 			auto scratch_size = std::max(src_w, dst_w) * std::max(src_h, dst_h) * 4 * mip_layers.layer_count;
+#endif
 			auto scratch_buf = vk::get_scratch_buffer(
 				cmd,
 				scratch_size,
@@ -813,12 +913,21 @@ namespace vk
 			dst_copy_info.imageSubresource = { aspect & transfer_flags, mip_layers.dst_mip_level, mip_layers.dst_layer, mip_layers.layer_count };
 
 			// 1. Copy unscaled to typeless surface
+#ifdef RPCS3_UWP
+			src_copy_info.bufferRowLength = src_row;
+			dst_copy_info.bufferRowLength = dst_row;
+			uwp_note_copy(false, src, src_copy_info, 7);
+#endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, scratch_buf->value, 1, &src_copy_info);
 			insert_buffer_memory_barrier(cmd, scratch_buf->value, 0, scratch_size, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 
 			VkBufferImageCopy copy_info{};
 			copy_info.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
 			copy_info.imageExtent = src_copy_info.imageExtent;
+#ifdef RPCS3_UWP
+			copy_info.bufferRowLength = src_row;
+			uwp_note_copy(true, typeless, copy_info, 8);
+#endif
 			vkCmdCopyBufferToImage(cmd, scratch_buf->value, typeless->value, VK_IMAGE_LAYOUT_GENERAL, 1, &copy_info);
 
 			// 2. Blit typeless surface to self and apply transform if necessary
@@ -841,9 +950,16 @@ namespace vk
 			// 3. Copy back the aspect bits
 			copy_info.imageExtent = { static_cast<u32>(dst_w), static_cast<u32>(dst_h), 1 };
 			copy_info.imageOffset = { 0, src_h, 0 };
+#ifdef RPCS3_UWP
+			copy_info.bufferRowLength = dst_row;
+			uwp_note_copy(false, typeless, copy_info, 9);
+#endif
 			vkCmdCopyImageToBuffer(cmd, typeless->value, VK_IMAGE_LAYOUT_GENERAL, scratch_buf->value, 1, &copy_info);
 			insert_buffer_memory_barrier(cmd, scratch_buf->value, 0, scratch_size, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 
+#ifdef RPCS3_UWP
+			uwp_note_copy(true, dst, dst_copy_info, 10);
+#endif
 			vkCmdCopyBufferToImage(cmd, scratch_buf->value, dst->value, dst->current_layout, 1, &dst_copy_info);
 		};
 
@@ -1161,6 +1277,13 @@ namespace vk
 		VkImageAspectFlags flags, vk::data_heap &upload_heap, u32 heap_align, rsx::flags32_t image_setup_flags)
 	{
 		const bool requires_depth_processing = (dst_image->aspect() & VK_IMAGE_ASPECT_STENCIL_BIT) || (format == CELL_GCM_TEXTURE_DEPTH16_FLOAT);
+#ifdef RPCS3_UWP
+		// D3D12 copies an image in one call only with rows of a multiple of 256 bytes at an offset that is a multiple of 512.
+		// Anything else Dozen copies line by line: every small texture, and the small mips of every other one. Rows are
+		// padded here where nothing behind needs them packed (the GPU deswizzle does).
+		const u64 uwp_start = get_system_time();
+		const bool uwp_pad = g_uwp_tex_pad && !heap_align && !(image_setup_flags & source_is_gpu_resident) && !requires_depth_processing;
+#endif
 		auto pdev = vk::get_current_renderer();
 		rsx::texture_uploader_capabilities caps{ .supports_dxt = pdev->get_texture_compression_bc_support(), .alignment = heap_align };
 		rsx::texture_memory_info opt{};
@@ -1169,6 +1292,11 @@ namespace vk
 		vk::buffer* scratch_buf = nullptr;
 		u32 scratch_offset = 0;
 		u32 image_linear_size;
+#ifdef RPCS3_UWP
+		bool uwp_cpu_only = false;
+		const bool pdev_config_passthrough = rsx::get_current_renderer()->get_backend_config().supports_passthrough_dma;
+		u64 uwp_bytes = 0;
+#endif
 
 		vk::buffer* upload_buffer = nullptr;
 		usz offset_in_upload_buffer = 0;
@@ -1188,7 +1316,33 @@ namespace vk
 				continue;
 			}
 
+#ifdef RPCS3_UWP
+			auto [row_pitch, upload_pitch_in_texel] = calculate_upload_pitch(format, heap_align, dst_image, layout, caps);
+
+			if (uwp_pad && check_hw_caps)
+			{
+				// The data is copied by the CPU in any case (no zero copy), and swapping its bytes on the way costs nothing
+				// extra. The GPU swap costs a scratch copy, a dispatch and three barriers. Only big swizzled ones are worth it.
+				const bool compressed = rsx::is_compressed_host_format(caps, format);
+				const u32 packed_size = row_pitch * layout.depth * (compressed ? layout.height_in_block : layout.height_in_texel);
+				uwp_cpu_only = !g_uwp_texture_dma_upload && !pdev_config_passthrough && (compressed || !is_swizzled || packed_size < g_uwp_tex_gpu_deswizzle_min);
+			}
+
+			if (uwp_cpu_only)
+			{
+				if (const u32 padded = utils::align(row_pitch, 256u); padded != row_pitch)
+				{
+					if (rsx::is_compressed_host_format(caps, format))
+						upload_pitch_in_texel = rsx::get_format_block_size_in_texel(format) * padded / rsx::get_format_block_size_in_bytes(format);
+					else
+						upload_pitch_in_texel = padded / vk::get_format_texel_width(dst_image->format());
+
+					row_pitch = padded;
+				}
+			}
+#else
 			const auto [row_pitch, upload_pitch_in_texel] = calculate_upload_pitch(format, heap_align, dst_image, layout, caps);
+#endif
 			caps.alignment = row_pitch;
 
 			// Calculate estimated memory utilization for this subresource
@@ -1198,6 +1352,12 @@ namespace vk
 			if (check_hw_caps)
 			{
 				caps.supports_byteswap = (image_linear_size >= 1024) || (image_setup_flags & source_is_gpu_resident);
+#ifdef RPCS3_UWP
+				if (uwp_cpu_only)
+				{
+					caps.supports_byteswap = false;
+				}
+#endif
 				caps.supports_hw_deswizzle = caps.supports_byteswap;
 				caps.supports_zero_copy = caps.supports_byteswap;
 #ifdef RPCS3_UWP
@@ -1256,6 +1416,9 @@ namespace vk
 			copy_info.imageSubresource.baseArrayLayer = layout.layer;
 			copy_info.imageSubresource.mipLevel = layout.level;
 			copy_info.bufferRowLength = upload_pitch_in_texel;
+#ifdef RPCS3_UWP
+			uwp_bytes += image_linear_size;
+#endif
 
 			if (opt.require_upload)
 			{
@@ -1435,6 +1598,27 @@ namespace vk
 		{
 			vkCmdCopyBufferToImage(cmd2, upload_buffer->value, dst_image->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<u32>(copy_regions.size()), copy_regions.data());
 		}
+
+#ifdef RPCS3_UWP
+		{
+			const u32 kind = requires_depth_processing ? 3 : opt.require_deswizzle ? 2 : opt.require_swap ? 1 : 0;
+			u32 lines = 0;
+
+			for (const auto& region : copy_regions)
+			{
+				const bool packed = rsx::is_compressed_host_format(caps, format);
+				const u32 pitch = packed ? region.bufferRowLength / rsx::get_format_block_size_in_texel(format) * rsx::get_format_block_size_in_bytes(format)
+					: region.bufferRowLength * vk::get_format_texel_width(dst_image->format());
+
+				if (pitch % 256 || region.bufferOffset % 512)
+				{
+					lines += region.imageExtent.height / (packed ? 4 : 1) * region.imageExtent.depth;
+				}
+			}
+
+			rsx::uwp_note_texture_upload(kind, uwp_bytes, ::size32(copy_regions), lines, get_system_time() - uwp_start, dst_image->width(), dst_image->height(), format);
+		}
+#endif
 
 		if (cmd2.get_queue_family() != cmd.get_queue_family())
 		{

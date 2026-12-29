@@ -11,6 +11,10 @@
 #include <thread>
 #include "util/asm.hpp"
 
+#ifdef RPCS3_UWP
+void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+#endif
+
 namespace rsx
 {
 	struct dma_manager::offload_thread
@@ -178,16 +182,30 @@ namespace rsx
 				return false;
 			}
 
+#ifdef RPCS3_UWP
+			u32 uwp_spin = 0;
+#endif
 			while (_thr.m_enqueued_count.load() > _thr.m_processed_count.load())
 			{
 				rsxthr->renderer()->on_semaphore_acquire_wait();
+#ifdef RPCS3_UWP
+				uwp_spin_wait(uwp_spin);
+#else
 				utils::pause();
+#endif
 			}
 		}
 		else
 		{
+#ifdef RPCS3_UWP
+			u32 uwp_spin = 0;
+#endif
 			while (_thr.m_enqueued_count.load() > _thr.m_processed_count.load())
+#ifdef RPCS3_UWP
+				uwp_spin_wait(uwp_spin);
+#else
 				utils::pause();
+#endif
 		}
 
 		return true;

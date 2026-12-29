@@ -44,9 +44,40 @@ namespace
 	{
 		kind k;
 		unsigned long long bytes;
+		unsigned long long serial; // tells an object from a later one at the same address
 	};
 
-	std::recursive_mutex g_lock;
+	// Guards g_live and the texts only. Never held while D3D12 works: freeing or making an object can take hundreds of
+	// milliseconds, and the RSX thread waited for this lock meanwhile (Earth Defense Force 2025: up to 426 ms frames
+	// in which it had worked 31 ms).
+	std::mutex g_lock;
+
+	// Calls that took over 5 ms, per kind: made and freed (see uwp_d3d12_slow_calls)
+	struct slow_calls
+	{
+		std::atomic<unsigned> n{0}, max_us{0};
+		std::atomic<unsigned long long> us{0};
+	};
+	slow_calls g_slow_make[k_count + 1], g_slow_free[k_count + 1];
+
+	long long now_us()
+	{
+		static const long long freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+		LARGE_INTEGER t;
+		QueryPerformanceCounter(&t);
+		return t.QuadPart / freq * 1000000 + t.QuadPart % freq * 1000000 / freq;
+	}
+
+	void note_time(slow_calls& s, long long start)
+	{
+		const long long took = now_us() - start;
+		if (took < 5000)
+			return;
+		s.n++;
+		s.us += took;
+		for (unsigned old = s.max_us; old < took && !s.max_us.compare_exchange_weak(old, static_cast<unsigned>(took));) {}
+	}
+
 	std::unordered_map<void*, entry>* g_live; // never destroyed (objects can outlive static destructors)
 
 	// Release of each object class we have seen, keyed by its vtable.
@@ -56,7 +87,8 @@ namespace
 		ULONG(STDMETHODCALLTYPE* orig)(IUnknown*);
 	};
 	release_hook g_release[32];
-	unsigned g_release_count;
+	std::atomic<unsigned> g_release_count; // raised after the entry is filled in, read without the lock
+	unsigned long long g_serial;
 
 	bool patch(void** slot, void* fn, void** orig)
 	{
@@ -70,24 +102,47 @@ namespace
 		return true;
 	}
 
+	void forget(std::unordered_map<void*, entry>::iterator it)
+	{
+		g_counters[it->second.k].live--;
+		g_counters[it->second.k].bytes -= it->second.bytes;
+		g_live->erase(it);
+	}
+
 	ULONG STDMETHODCALLTYPE hooked_release(IUnknown* obj)
 	{
-		std::lock_guard lock(g_lock);
 		void* vtbl = obj->lpVtbl;
 		ULONG(STDMETHODCALLTYPE* orig)(IUnknown*) = nullptr;
-		for (unsigned i = 0; i < g_release_count; i++)
+		for (unsigned i = 0, n = g_release_count.load(std::memory_order_acquire); i < n; i++)
 			if (g_release[i].vtbl == vtbl)
 				orig = g_release[i].orig;
 
-		const ULONG left = orig(obj);
-		if (!left)
+		if (!orig)
 		{
+			// The slot is patched a moment before its entry is published
+			std::lock_guard lock(g_lock);
+			for (unsigned i = 0, n = g_release_count; i < n; i++)
+				if (g_release[i].vtbl == vtbl)
+					orig = g_release[i].orig;
+		}
+
+		entry was{k_count, 0, 0};
+		{
+			std::lock_guard lock(g_lock);
 			if (auto it = g_live->find(obj); it != g_live->end())
-			{
-				g_counters[it->second.k].live--;
-				g_counters[it->second.k].bytes -= it->second.bytes;
-				g_live->erase(it);
-			}
+				was = it->second;
+		}
+
+		const long long start = now_us();
+		const ULONG left = orig(obj);
+		note_time(g_slow_free[was.k], start);
+
+		if (!left && was.serial)
+		{
+			// Another thread may have got a new object at this address by now: only the one that was here goes
+			std::lock_guard lock(g_lock);
+			if (auto it = g_live->find(obj); it != g_live->end() && it->second.serial == was.serial)
+				forget(it);
 		}
 		return left;
 	}
@@ -111,8 +166,9 @@ namespace
 			g_counters[k].live.load(), g_counters[k].bytes.load() / 1048576.0);
 	}
 
-	void track(HRESULT hr, void** out, kind k, unsigned long long bytes)
+	void track(long long start, HRESULT hr, void** out, kind k, unsigned long long bytes)
 	{
+		note_time(g_slow_make[k], start);
 		if (FAILED(hr))
 			note_failure(hr, k, bytes);
 		if (FAILED(hr) || !out || !*out)
@@ -123,7 +179,9 @@ namespace
 		g_counters[k].created++;
 		g_counters[k].live++;
 		g_counters[k].bytes += bytes;
-		(*g_live)[obj] = {k, bytes};
+		if (auto it = g_live->find(obj); it != g_live->end())
+			forget(it); // freed, its thread has not got here yet
+		(*g_live)[obj] = {k, bytes, ++g_serial};
 
 		void* vtbl = obj->lpVtbl;
 		for (unsigned i = 0; i < g_release_count; i++)
@@ -133,7 +191,10 @@ namespace
 		{
 			void* orig = nullptr;
 			if (patch(reinterpret_cast<void**>(&obj->lpVtbl->Release), reinterpret_cast<void*>(&hooked_release), &orig))
-				g_release[g_release_count++] = {vtbl, reinterpret_cast<ULONG(STDMETHODCALLTYPE*)(IUnknown*)>(orig)};
+			{
+				g_release[g_release_count] = {vtbl, reinterpret_cast<ULONG(STDMETHODCALLTYPE*)(IUnknown*)>(orig)};
+				g_release_count.fetch_add(1, std::memory_order_release);
+			}
 		}
 	}
 
@@ -181,81 +242,91 @@ namespace
 	HRESULT STDMETHODCALLTYPE h_ccr(ID3D12Device* dev, const D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
 		D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateCommittedResource(dev, props, flags, desc, state, clear, riid, out);
-		track(hr, out, heap_kind(props ? props->Type : D3D12_HEAP_TYPE_DEFAULT, k_res_default), resource_bytes(dev, desc));
+		track(t0, hr, out, heap_kind(props ? props->Type : D3D12_HEAP_TYPE_DEFAULT, k_res_default), resource_bytes(dev, desc));
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_ccr1(ID3D12Device4* dev, const D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
 		D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, ID3D12ProtectedResourceSession* session, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = o_ccr1(dev, props, flags, desc, state, clear, session, riid, out);
-		track(hr, out, heap_kind(props ? props->Type : D3D12_HEAP_TYPE_DEFAULT, k_res_default), resource_bytes(reinterpret_cast<ID3D12Device*>(dev), desc));
+		track(t0, hr, out, heap_kind(props ? props->Type : D3D12_HEAP_TYPE_DEFAULT, k_res_default), resource_bytes(reinterpret_cast<ID3D12Device*>(dev), desc));
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_ccr2(ID3D12Device8* dev, const D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC1* desc,
 		D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, ID3D12ProtectedResourceSession* session, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = o_ccr2(dev, props, flags, desc, state, clear, session, riid, out);
 		const D3D12_RESOURCE_DESC d = to_desc(desc);
-		track(hr, out, heap_kind(props ? props->Type : D3D12_HEAP_TYPE_DEFAULT, k_res_default), resource_bytes(reinterpret_cast<ID3D12Device*>(dev), desc ? &d : nullptr));
+		track(t0, hr, out, heap_kind(props ? props->Type : D3D12_HEAP_TYPE_DEFAULT, k_res_default), resource_bytes(reinterpret_cast<ID3D12Device*>(dev), desc ? &d : nullptr));
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_ccr3(ID3D12Device10* dev, const D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC1* desc,
 		D3D12_BARRIER_LAYOUT layout, const D3D12_CLEAR_VALUE* clear, ID3D12ProtectedResourceSession* session, UINT32 n_formats, DXGI_FORMAT* formats, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = o_ccr3(dev, props, flags, desc, layout, clear, session, n_formats, formats, riid, out);
 		const D3D12_RESOURCE_DESC d = to_desc(desc);
-		track(hr, out, heap_kind(props ? props->Type : D3D12_HEAP_TYPE_DEFAULT, k_res_default), resource_bytes(reinterpret_cast<ID3D12Device*>(dev), desc ? &d : nullptr));
+		track(t0, hr, out, heap_kind(props ? props->Type : D3D12_HEAP_TYPE_DEFAULT, k_res_default), resource_bytes(reinterpret_cast<ID3D12Device*>(dev), desc ? &d : nullptr));
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_heap(ID3D12Device* dev, const D3D12_HEAP_DESC* desc, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateHeap(dev, desc, riid, out);
-		track(hr, out, heap_kind(desc ? desc->Properties.Type : D3D12_HEAP_TYPE_DEFAULT, k_heap_default), desc ? desc->SizeInBytes : 0);
+		track(t0, hr, out, heap_kind(desc ? desc->Properties.Type : D3D12_HEAP_TYPE_DEFAULT, k_heap_default), desc ? desc->SizeInBytes : 0);
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_heap1(ID3D12Device4* dev, const D3D12_HEAP_DESC* desc, ID3D12ProtectedResourceSession* session, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = o_heap1(dev, desc, session, riid, out);
-		track(hr, out, heap_kind(desc ? desc->Properties.Type : D3D12_HEAP_TYPE_DEFAULT, k_heap_default), desc ? desc->SizeInBytes : 0);
+		track(t0, hr, out, heap_kind(desc ? desc->Properties.Type : D3D12_HEAP_TYPE_DEFAULT, k_heap_default), desc ? desc->SizeInBytes : 0);
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_placed(ID3D12Device* dev, ID3D12Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC* desc,
 		D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreatePlacedResource(dev, heap, offset, desc, state, clear, riid, out);
-		track(hr, out, k_placed, resource_bytes(dev, desc));
+		track(t0, hr, out, k_placed, resource_bytes(dev, desc));
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_desc_heap(ID3D12Device* dev, const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateDescriptorHeap(dev, desc, riid, out);
 		if (desc)
 		{
 			const UINT inc = g_orig->GetDescriptorHandleIncrementSize(dev, desc->Type);
-			track(hr, out, (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) ? k_desc_gpu : k_desc_cpu, 1ull * desc->NumDescriptors * inc);
+			track(t0, hr, out, (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) ? k_desc_gpu : k_desc_cpu, 1ull * desc->NumDescriptors * inc);
 		}
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_gfx_pso(ID3D12Device* dev, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateGraphicsPipelineState(dev, desc, riid, out);
-		track(hr, out, k_pso, desc ? desc->VS.BytecodeLength + desc->PS.BytecodeLength + desc->GS.BytecodeLength : 0);
+		track(t0, hr, out, k_pso, desc ? desc->VS.BytecodeLength + desc->PS.BytecodeLength + desc->GS.BytecodeLength : 0);
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_cs_pso(ID3D12Device* dev, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateComputePipelineState(dev, desc, riid, out);
-		track(hr, out, k_pso, desc ? desc->CS.BytecodeLength : 0);
+		track(t0, hr, out, k_pso, desc ? desc->CS.BytecodeLength : 0);
 		return hr;
 	}
 
@@ -312,43 +383,49 @@ namespace
 
 	HRESULT STDMETHODCALLTYPE h_pso_stream(ID3D12Device2* dev, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = o_pso_stream(dev, desc, riid, out);
-		track(hr, out, k_pso, stream_bytecode(desc));
+		track(t0, hr, out, k_pso, stream_bytecode(desc));
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_root_sig(ID3D12Device* dev, UINT mask, const void* blob, SIZE_T size, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateRootSignature(dev, mask, blob, size, riid, out);
-		track(hr, out, k_root_sig, size);
+		track(t0, hr, out, k_root_sig, size);
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_cmd_alloc(ID3D12Device* dev, D3D12_COMMAND_LIST_TYPE type, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateCommandAllocator(dev, type, riid, out);
-		track(hr, out, k_cmd_alloc, 0);
+		track(t0, hr, out, k_cmd_alloc, 0);
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_cmd_list(ID3D12Device* dev, UINT mask, D3D12_COMMAND_LIST_TYPE type, ID3D12CommandAllocator* alloc, ID3D12PipelineState* pso, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateCommandList(dev, mask, type, alloc, pso, riid, out);
-		track(hr, out, k_cmd_list, 0);
+		track(t0, hr, out, k_cmd_list, 0);
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_cmd_list1(ID3D12Device4* dev, UINT mask, D3D12_COMMAND_LIST_TYPE type, D3D12_COMMAND_LIST_FLAGS flags, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = o_cmd_list1(dev, mask, type, flags, riid, out);
-		track(hr, out, k_cmd_list, 0);
+		track(t0, hr, out, k_cmd_list, 0);
 		return hr;
 	}
 
 	HRESULT STDMETHODCALLTYPE h_query_heap(ID3D12Device* dev, const D3D12_QUERY_HEAP_DESC* desc, REFIID riid, void** out)
 	{
+		const long long t0 = now_us();
 		const HRESULT hr = g_orig->CreateQueryHeap(dev, desc, riid, out);
-		track(hr, out, k_query_heap, desc ? desc->Count * 8ull : 0);
+		track(t0, hr, out, k_query_heap, desc ? desc->Count * 8ull : 0);
 		return hr;
 	}
 
@@ -479,4 +556,16 @@ extern "C" void uwp_d3d12_watch_summary(char* buf, std::size_t size)
 	}
 	if (pos < size)
 		std::snprintf(buf + pos, size - pos, " | memory-owning total %.0f MB", total / 1048576.0);
+}
+
+// The D3D12 calls that took over 5 ms since the last call of this, by kind, for the performance log.
+extern "C" void uwp_d3d12_slow_calls(char* buf, std::size_t size)
+{
+	std::size_t pos = 0;
+	buf[0] = 0;
+	for (unsigned k = 0; k <= k_count; k++)
+		for (auto* s : {&g_slow_make[k], &g_slow_free[k]})
+			if (const unsigned n = s->n.exchange(0); n && pos < size)
+				pos += std::snprintf(buf + pos, size - pos, "%s%s %s %u x %.1f ms, longest %.1f ms", pos ? "; " : "", s == &g_slow_make[k] ? "making" : "freeing",
+					k < k_count ? kind_names[k] : "other", n, s->us.exchange(0) / 1000.0 / n, s->max_us.exchange(0) / 1000.0);
 }

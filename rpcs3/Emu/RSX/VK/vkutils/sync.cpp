@@ -13,6 +13,10 @@
 #include "util/asm.hpp"
 #include "util/logs.hpp"
 
+#ifdef RPCS3_UWP
+void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+#endif
+
 namespace vk
 {
 	namespace globals
@@ -179,9 +183,16 @@ namespace vk
 
 	void fence::wait_flush()
 	{
+#ifdef RPCS3_UWP
+		u32 uwp_spin = 0;
+#endif
 		while (!flushed)
 		{
+#ifdef RPCS3_UWP
+			uwp_spin_wait(uwp_spin);
+#else
 			utils::pause();
+#endif
 		}
 	}
 

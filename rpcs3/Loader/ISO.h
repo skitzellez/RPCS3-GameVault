@@ -241,6 +241,10 @@ public:
 	iso_key_status get_key_status() { return m_dec ? m_dec->get_key_status(*this) : iso_key_status::OK; }
 
 	iso_fs_node* retrieve(const std::string& path);
+#ifdef RPCS3_UWP
+	// Bytes of the game's files that lie past the end of the image (an unfinished copy), 0 if it is whole
+	u64 uwp_missing_bytes(std::string& first_file, u64& needed) const;
+#endif
 	bool is_valid() const;
 	bool exists(const std::string& path);
 	bool is_file(const std::string& path);
@@ -272,6 +276,9 @@ public:
 	const std::string& get_loaded_iso() const { return m_path; }
 	iso_key_status get_key_status() { return m_archive.get_key_status(); }
 	bool set_disc_key(const std::array<u8, 16>& disc_key) { return m_archive.set_disc_key(disc_key); }
+#ifdef RPCS3_UWP
+	u64 uwp_missing_bytes(std::string& first_file, u64& needed) const { return m_archive.uwp_missing_bytes(first_file, needed); }
+#endif
 
 	bool stat(const std::string& path, fs::stat_t& info) override;
 	bool statfs(const std::string& path, fs::device_stat& info) override;

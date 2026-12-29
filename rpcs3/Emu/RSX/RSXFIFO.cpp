@@ -20,6 +20,8 @@ extern bool cmp_rdata(const spu_rdata_t& _lhs, const spu_rdata_t& _rhs);
 
 namespace rsx
 {
+	bool g_uwp_fifo_get_ahead = false; // LocalState/fifo_get_ahead
+
 	namespace FIFO
 	{
 		FIFO_control::FIFO_control(::rsx::thread* pctrl)
@@ -46,7 +48,16 @@ namespace rsx
 
 		void FIFO_control::sync_get() const
 		{
+#ifdef RPCS3_UWP
+			// GET is where the reader really is, not the end of the lines it has copied. With GET up to 1 KB ahead, in the
+			// next segment, the game thought that this segment was free, went once around its command ring while a slow
+			// draw was running here, and put the new PUT inside the lines that were still being read. The reader met PUT,
+			// saw "nothing left" and dropped a whole ring of commands: Earth Defense Force 2025 then waited for ever for
+			// a label from them. LocalState/fifo_get_ahead brings the old way back (test runs).
+			if (g_uwp_fifo_get_ahead && m_fifo_pos - m_cache_addr <= m_cache_size)
+#else
 			if (m_fifo_pos - m_cache_addr <= m_cache_size)
+#endif
 			{
 				// Atomic FIFO only path
 				m_ctrl->get.release(m_cache_addr + m_cache_size);
@@ -118,6 +129,22 @@ namespace rsx
 			}
 		}
 
+#ifdef RPCS3_UWP
+		// Everything up to PUT is read. GET was set to the end of the cached lines when they were filled (sync_get), which
+		// is past PUT when the game set PUT inside them afterwards. The game then waited for GET == PUT for ever: Earth
+		// Defense Force 2025 stood still on a loading screen with get=0xa8000 put=0xa7fe0.
+		void FIFO_control::uwp_get_at_put(u32 addr) const
+		{
+			if (const u32 get = m_ctrl->get; get != addr)
+			{
+				m_ctrl->get.release(addr);
+
+				if (static atomic_t<u32> s_n{0}; get > addr && s_n++ < 20)
+					rsx_log.warning("UWP FIFO: GET was past PUT (0x%x, PUT 0x%x), set back", get, addr);
+			}
+		}
+#endif
+
 		std::pair<bool, u32> FIFO_control::fetch_u32(u32 addr)
 		{
 #ifdef RPCS3_UWP
@@ -128,6 +155,7 @@ namespace rsx
 			if (addr - m_cache_addr < m_cache_size && addr == read_put())
 			{
 				m_cache_size = 0;
+				uwp_get_at_put(addr);
 				return {false, FIFO_EMPTY};
 			}
 #endif
@@ -137,6 +165,9 @@ namespace rsx
 
 				if (put == addr)
 				{
+#ifdef RPCS3_UWP
+					uwp_get_at_put(addr);
+#endif
 					return {false, FIFO_EMPTY};
 				}
 
@@ -907,6 +938,7 @@ namespace rsx
 	// LocalState/fifo_no_retry_cap turns it off.
 	bool g_uwp_fifo_retry_cap = true;
 
+	bool g_uwp_idle_reports = true; // LocalState/idle_reports_off turns it off (test runs)
 	static atomic_t<u32> g_uwp_rsx_wake_seq{0};
 	bool g_uwp_rsx_nap_wake = true; // LocalState/rsx_nap_plain turns it off (uwp_main.cpp)
 
@@ -935,16 +967,24 @@ namespace rsx
 		g_uwp_rsx_wake_seq.wait(seq, atomic_wait_timeout{u64{usec} * 1000});
 	}
 
-	static void uwp_idle_backoff(u64 idle_since, const atomic_bitmask_t<eng_interrupt_reason>& mask)
+	// The run loop looks after the occlusion reports, flush requests and other contexts once every 64 rounds. A round with
+	// a nap takes ~1 ms on the Xbox, so a game that waited for a report with nothing left in the FIFO got it up to 64 ms
+	// late, two or three times per frame (Earth Defense Force 2025: 200 ms frames, everything idle). Look after every nap,
+	// and do not nap in the first 5 ms while a report is due.
+	static void uwp_idle_backoff(u64 idle_since, const atomic_bitmask_t<eng_interrupt_reason>& mask, bool report_due, u64& cycles)
 	{
 		uwp_rsx_scope uwp_scope(uwp_phase_fifo_idle);
-		if (g_uwp_rsx_idle_sleep_us && get_system_time() - idle_since >= 1000)
+		if (const u64 idle = get_system_time() - idle_since; g_uwp_rsx_idle_sleep_us && idle >= (report_due && g_uwp_idle_reports ? 5000 : 1000))
+		{
 			uwp_rsx_nap(g_uwp_rsx_idle_sleep_us, mask);
+			if (g_uwp_idle_reports)
+				cycles = 0;
+		}
 		else
 			std::this_thread::yield();
 	}
 #else
-	static void uwp_idle_backoff(u64, const atomic_bitmask_t<eng_interrupt_reason>&)
+	static void uwp_idle_backoff(u64, const atomic_bitmask_t<eng_interrupt_reason>&, bool, u64&)
 	{
 		std::this_thread::yield();
 	}
@@ -983,7 +1023,7 @@ namespace rsx
 				}
 				else
 				{
-					uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask);
+					uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask, zcull_ctrl->has_pending(), m_cycles_counter);
 				}
 
 				return;
@@ -1024,7 +1064,7 @@ namespace rsx
 #ifdef RPCS3_UWP
 					else if (performance_counters.state == FIFO::state::spinning)
 					{
-						uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask);
+						uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask, zcull_ctrl->has_pending(), m_cycles_counter);
 					}
 #endif
 
@@ -1251,6 +1291,12 @@ namespace rsx
 		}
 		while (fifo_ctrl->read_unsafe(command));
 
+#ifdef RPCS3_UWP
+		// With the atomic FIFO, fetch_u32 sets GET at every refill (1 KB at most), jump and empty FIFO, and a semaphore wait
+		// sets it too. After every packet as well, the store took the cache line with GET and PUT from the game ~100,000
+		// times a frame.
+		if (!g_cfg.core.rsx_fifo_accuracy)
+#endif
 		fifo_ctrl->sync_get();
 	}
 }

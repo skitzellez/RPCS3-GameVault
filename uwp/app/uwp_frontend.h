@@ -227,6 +227,7 @@ namespace uwp_frontend
 	// the game says "Game data is corrupt" on every start. Delete stops the game, removes the folder, boots again.
 	bool has_game_data();
 	void delete_game_data();
+	void test_write_color_buffers(bool on); // press_now (uwp_input.cpp): as the pause menu's Write color buffers switch
 	bool deleting_game_data(); // the folder is being removed (the shell shows a busy screen)
 
 	// The rest of RPCS3's home menu, for the pause menu (UI thread). The lists open as screens (get_screen()).

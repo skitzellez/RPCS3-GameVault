@@ -45,10 +45,15 @@ atomic_t<u32> g_gv_cond_skipped{0}, g_gv_cond_gpu{0}, g_gv_cond_zero{0}, g_gv_co
 
 #include <algorithm>
 #include <mutex>
+#include <set>
 #include <span>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+
+#ifdef RPCS3_UWP
+void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+#endif
 
 
 #define CMD_DEBUG 0
@@ -65,7 +70,7 @@ extern CellGcmOffsetTable offsetTable;
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern atomic_t<u64> g_uwp_usleep_hist[5]; // lv2.cpp
 extern u64 g_uwp_usleep_host_under; extern bool g_uwp_usleep_auto; // lv2.cpp
-extern atomic_t<u64> g_uwp_user_cmd_timeouts; // sys_rsx.cpp
+extern atomic_t<u64> g_uwp_user_cmds; // sys_rsx.cpp
 extern bool g_uwp_handoff; // lv2.cpp (LocalState/handoff_stats)
 std::string uwp_handoff_frame(bool log); // lv2.cpp
 #endif
@@ -82,6 +87,10 @@ namespace vk
 }
 #endif
 
+#ifdef RPCS3_UWP
+extern "C" void uwp_d3d12_slow_calls(char* buf, std::size_t size); // uwp/app/uwp_d3d12_watch.cpp
+#endif
+
 namespace rsx
 {
 #ifdef RPCS3_UWP
@@ -95,6 +104,54 @@ namespace rsx
 	atomic_t<u64> g_uwp_tex_new_copies = 0, g_uwp_tex_dyn_copies = 0, g_uwp_tex_copy_px = 0, g_uwp_fb_barriers = 0;
 	atomic_t<u64> g_uwp_flushes = 0, g_uwp_flush_bytes = 0, g_uwp_flush_us = 0, g_uwp_flush_wait_us = 0;
 	atomic_t<u64> g_uwp_rt_readaheads = 0;
+	atomic_t<u64> g_uwp_line_copies[2]{};
+
+	atomic_t<s32> g_uwp_tex_log{0};
+
+	// Texture uploads of the RSX thread, for the performance log
+	struct uwp_upload_kind
+	{
+		atomic_t<u64> n{0}, bytes{0}, regions{0}, lines{0}, us{0};
+	};
+	static uwp_upload_kind g_uwp_uploads[4];
+
+	void uwp_note_texture_upload(u32 kind, u64 bytes, u32 regions, u32 lines, u64 us, u32, u32, u32)
+	{
+		auto& k = g_uwp_uploads[kind];
+		k.n++, k.bytes += bytes, k.regions += regions, k.lines += lines, k.us += us;
+	}
+
+	static std::string uwp_upload_text(f64 frames)
+	{
+		static constexpr const char* names[4]{ "by the CPU", "GPU byte swap", "GPU deswizzle", "depth" };
+		std::string out;
+
+		for (u32 i = 0; i < 4; i++)
+		{
+			auto& k = g_uwp_uploads[i];
+			const u64 n = k.n.exchange(0), b = k.bytes.exchange(0), r = k.regions.exchange(0), l = k.lines.exchange(0), us = k.us.exchange(0);
+			if (n)
+				fmt::append(out, "%s%s: %.1f (%.0f KB, %.1f mips, %.0f single lines) %.2f ms, %.0f us each", out.empty() ? "" : " | ", names[i], n / frames, b / frames / 1024., r / frames, l / frames, us / frames / 1000., 1. * us / n);
+		}
+
+		return out;
+	}
+
+	void uwp_note_image_copy(bool to_image, u32 format, u32 texel_bytes, u32 width, u32 height, u32 row_length, u64 offset, u32 where)
+	{
+		const u32 pitch = (row_length ? row_length : width) * texel_bytes;
+		if (!(pitch % 256) && !(offset % 512)) [[likely]]
+			return;
+
+		g_uwp_line_copies[to_image] += height;
+
+		static std::mutex s_mutex;
+		static std::set<u64> s_seen;
+		std::lock_guard lock(s_mutex);
+		if (s_seen.size() < 60 && s_seen.emplace((u64{width} << 40) ^ (u64{height} << 24) ^ (u64{format} << 12) ^ (pitch % 256) ^ (u64{where} << 60) ^ (offset % 512 ? 1u << 9 : 0)).second)
+			rsx_log.warning("UWP line by line copy: %s, place %u, format %u (%u bytes), %ux%u, pitch %u (over by %u), offset over by %u",
+				to_image ? "to an image" : "to a buffer", where, format, texel_bytes, width, height, pitch, pitch % 256, offset % 512);
+	}
 	atomic_t<u32> g_uwp_sema_wait_addr = 0, g_uwp_sema_wait_value = 0;
 	static atomic_t<const thread_base*> g_uwp_rsx_thread_base = nullptr; // the running RSX thread, for its CPU time
 	uwp_fifo_counters g_uwp_fifo;
@@ -211,6 +268,22 @@ namespace rsx
 		if (rsx && rsx->fifo_ctrl)
 		{
 			fmt::append(out, ", exec 0x%x cmd 0x%08x", rsx->fifo_ctrl->get_pos(), rsx->fifo_ctrl->last_cmd());
+		}
+
+		// What the game may be polling: labels 64-255 that are set, waiting occlusion reports, and the last commands
+		if (rsx && rsx->fifo_ctrl && rsx->get_context())
+		{
+			fmt::append(out, ", reports waiting %d", const_cast<thread*>(rsx)->zcull().has_pending());
+
+			if (const u32 labels = rsx->get_context()->fw.label_addr; labels && vm::check_addr(labels, vm::page_readable, 4096))
+			{
+				out += "\n  labels:";
+				for (u32 i = 64; i < 256; i++)
+					if (const u32 v = vm::_ref<be_t<u32>>(labels + i * 16); v && v != 0x1337c0d3)
+						fmt::append(out, " %u=0x%x", i, v);
+			}
+
+			fmt::append(out, "\n  %s\n  %s\n ", rsx->fifo_ctrl->uwp_describe(), rsx->fifo_ctrl->uwp_history());
 		}
 
 		// CPU time grows by about the wall time when it spins, stays flat when it is blocked
@@ -2359,9 +2432,16 @@ namespace rsx
 	{
 		external_interrupt_lock++;
 
+#ifdef RPCS3_UWP
+		u32 uwp_spin = 0;
+#endif
 		while (!external_interrupt_ack && !is_stopped())
 		{
+#ifdef RPCS3_UWP
+			uwp_spin_wait(uwp_spin);
+#else
 			utils::pause();
+#endif
 		}
 	}
 
@@ -2385,10 +2465,17 @@ namespace rsx
 
 			external_interrupt_ack.store(true);
 
+#ifdef RPCS3_UWP
+			u32 uwp_spin = 0;
+#endif
 			while (external_interrupt_lock && (cpu_flag::ret - state))
 			{
 				// TODO: Investigate non busy-spinning method
+#ifdef RPCS3_UWP
+				uwp_spin_wait(uwp_spin);
+#else
 				utils::pause();
+#endif
 			}
 
 			external_interrupt_ack.store(false);
@@ -2660,9 +2747,11 @@ namespace rsx
 					const u64 nc = g_uwp_tex_new_copies.exchange(0), dc = g_uwp_tex_dyn_copies.exchange(0), px = g_uwp_tex_copy_px.exchange(0), fb = g_uwp_fb_barriers.exchange(0);
 					rsx_log.success("UWP tex per frame: %.1f new copies, %.1f refreshed copies, %.2f Mpx copied, %.1f feedback barriers",
 						nc / frames, dc / frames, px / frames / 1e6, fb / frames);
+					if (const std::string uploads = uwp_upload_text(frames); !uploads.empty())
+						rsx_log.success("UWP texture uploads per frame: %s", uploads);
 					const u64 fl = g_uwp_flushes.exchange(0), flb = g_uwp_flush_bytes.exchange(0), flu = g_uwp_flush_us.exchange(0), flw = g_uwp_flush_wait_us.exchange(0);
-					rsx_log.success("UWP copy-backs per frame: %.1f, %.0f KB, %.2f ms guest threads blocked (%.2f ms of it waiting for the RSX thread) | copied ahead %.1f",
-						fl / frames, flb / frames / 1024., flu / frames / 1000., flw / frames / 1000., g_uwp_rt_readaheads.exchange(0) / frames);
+					rsx_log.success("UWP copy-backs per frame: %.1f, %.0f KB, %.2f ms guest threads blocked (%.2f ms of it waiting for the RSX thread) | copied ahead %.1f | copied line by line: %.0f lines to buffers, %.0f to images",
+						fl / frames, flb / frames / 1024., flu / frames / 1000., flw / frames / 1000., g_uwp_rt_readaheads.exchange(0) / frames, g_uwp_line_copies[0].exchange(0) / frames, g_uwp_line_copies[1].exchange(0) / frames);
 				}
 				{
 					static uwp_fifo_counters s_win_fifo;
@@ -2678,11 +2767,11 @@ namespace rsx
 					static u64 s_spun = 0, s_timer = 0;
 					const u64 sp = g_uwp_usleep_spun_us.load(), tm = g_uwp_usleep_timer_us.load();
 					static u64 s_uct = 0;
-					const u64 uct = g_uwp_user_cmd_timeouts.load();
+					const u64 uct = g_uwp_user_cmds.load();
 					static u64 s_hist[5]{};
 					u64 h[5];
 					for (int i = 0; i < 5; i++) { h[i] = g_uwp_usleep_hist[i].load(); }
-					rsx_log.notice("UWP usleep: spun %.0f%% of a core, slept on precise timer %.0f%% | user command waits cut short: %u | usleeps/s <=100us %u, <=500 %u, <=1000 %u, <=2000 %u, more %u",
+					rsx_log.notice("UWP usleep: spun %.0f%% of a core, slept on precise timer %.0f%% | user commands: %u | usleeps/s <=100us %u, <=500 %u, <=1000 %u, <=2000 %u, more %u",
 						busy(sp - s_spun), busy(tm - s_timer), uct - s_uct,
 						(h[0] - s_hist[0]) / 10, (h[1] - s_hist[1]) / 10, (h[2] - s_hist[2]) / 10, (h[3] - s_hist[3]) / 10, (h[4] - s_hist[4]) / 10);
 					for (int i = 0; i < 5; i++) { s_hist[i] = h[i]; }
@@ -2692,6 +2781,11 @@ namespace rsx
 				rsx_log.notice("UWP hitches: %u in 10 s%s | memory poll max %.1f ms, stats overlay update max %.1f ms",
 					g_uwp_hitches, g_uwp_hitch_text, g_uwp_mem_poll_max_us.exchange(0) / 1000., g_uwp_overlay_update_max_us.exchange(0) / 1000.);
 				g_uwp_hitches = 0, g_uwp_hitch_text.clear();
+
+				if (char slow[1024]; uwp_d3d12_slow_calls(slow, sizeof(slow)), slow[0])
+				{
+					rsx_log.notice("UWP D3D12 slow calls in 10 s (any thread): %s", slow);
+				}
 
 				if (g_uwp_usleep_auto && s_win_frames)
 				{

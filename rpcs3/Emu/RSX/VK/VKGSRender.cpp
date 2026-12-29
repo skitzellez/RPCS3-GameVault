@@ -28,6 +28,48 @@
 #include "Emu/cache_utils.hpp"
 #include <vulkan/vulkan_core.h>
 
+#ifdef RPCS3_UWP
+void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+
+namespace vk
+{
+	// A flush request: a game thread touches memory that a GPU copy owns, asks the RSX thread to submit its work and
+	// waits for the answer; the RSX thread then waits until the game thread is done with the copy. Players' logs (Blur,
+	// Soulcalibur V, Uncharted 3) have waits of 94 ms, 210 ms and very often 4.8 to 5.7 s there: the answer was given,
+	// and the game thread did not see it. Two things can do that, neither seen in a test: MWAITX without a time limit that
+	// misses the write (AMD has an erratum for it), and a game thread without a core while the RSX thread, which has the
+	// higher priority, spins on its own (after ~4.7 s Windows lifts such a thread). So: no MWAITX, and a real sleep
+	// after 2 ms (a normal copy takes under 1 ms).
+	bool g_uwp_flush_spin = false;
+
+	void uwp_handshake_wait(u32& i, const char* who)
+	{
+		static const u64 s_tsc_us = std::max<u64>(utils::get_tsc_freq() / 1'000'000, 1000);
+		static thread_local u64 s_start = 0;
+		static thread_local bool s_said = false;
+
+		if (!i++)
+			s_start = utils::get_tsc(), s_said = false;
+
+		const u64 us = (utils::get_tsc() - s_start) / s_tsc_us;
+
+		if (us < 2000)
+		{
+			utils::pause();
+			return;
+		}
+
+		if (us > 100'000 && !std::exchange(s_said, true))
+		{
+			if (static atomic_t<u32> s_n{0}; s_n++ < 20)
+				rsx_log.warning("UWP flush request: %s for over 100 ms", who);
+		}
+
+		thread_ctrl::wait_for(100, false);
+	}
+}
+#endif
+
 namespace vk
 {
 	VkCompareOp get_compare_func(rsx::comparison_function op, bool reverse_direction = false);
@@ -1117,9 +1159,16 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 			RSX(m_ctx)->raise_backend_interrupt();
 
 			// Wait for deadlock to clear
+#ifdef RPCS3_UWP
+			u32 uwp_spin = 0;
+#endif
 			while (m_queue_status & flush_queue_state::deadlock)
 			{
+#ifdef RPCS3_UWP
+				uwp_spin_wait(uwp_spin);
+#else
 				utils::pause();
+#endif
 			}
 
 			g_fxo->get<rsx::dma_manager>().clear_mem_fault_flag();
@@ -2758,6 +2807,13 @@ void VKGSRender::patch_transform_constants(rsx::context* /*ctx*/, u32 index, u32
 	}
 }
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_gpu_prof_frame; // VKRenderPass.cpp
+void uwp_gpu_prof_mark(const vk::command_buffer& cmd, std::string what, std::string group);
+void uwp_gpu_prof_batch(u32 query);
+void uwp_gpu_prof_note(const std::string& text);
+#endif
+
 void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore wait_semaphore, VkSemaphore signal_semaphore, VkPipelineStageFlags pipeline_stage_flags)
 {
 	ensure(!m_queue_status.test_and_set(flush_queue_state::flushing));
@@ -2824,6 +2880,14 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore 
 
 		m_host_dma_ctrl->host_ctx()->on_label_release();
 	}
+
+#ifdef RPCS3_UWP
+	if (g_uwp_gpu_prof_frame) [[unlikely]]
+	{
+		uwp_gpu_prof_mark(*m_current_command_buffer, "last copies of a batch", "last copies of a batch");
+		uwp_gpu_prof_batch(u32{umax});
+	}
+#endif
 
 	m_current_command_buffer->end();
 	m_current_command_buffer->tag();
@@ -3188,6 +3252,28 @@ bool VKGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info
 		return false;
 
 	const u32 oldest = data.indices.front();
+#ifdef RPCS3_UWP
+	if (g_uwp_gpu_prof_frame) [[unlikely]]
+	{
+		static u32 s_q = umax, s_polls = 0;
+		static bool s_seen = false;
+		if (s_q != oldest)
+		{
+			s_q = oldest, s_polls = 0, s_seen = false;
+			uwp_gpu_prof_note(fmt::format("first look for query %u", oldest));
+		}
+		s_polls++;
+		if (!s_seen && data.command_buffer_to_wait->poke())
+		{
+			s_seen = true;
+			uwp_gpu_prof_note(fmt::format("its batch is done, look %u", s_polls));
+		}
+		const bool ok = m_occlusion_query_manager->check_query_status(oldest);
+		if (ok)
+			uwp_gpu_prof_note(fmt::format("query %u ready, look %u", oldest, s_polls));
+		return ok;
+	}
+#endif
 	return m_occlusion_query_manager->check_query_status(oldest);
 }
 

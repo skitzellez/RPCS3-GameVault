@@ -55,6 +55,7 @@
 #include "Utilities/Thread.h"
 #include "util/logs.hpp"
 #include "util/sysinfo.hpp"
+#include "util/asm.hpp"
 #include "util/video_source.h"
 #include "Utilities/date_time.h"
 #include "Emu/RSX/Overlays/overlay_message.h"
@@ -76,6 +77,7 @@
 #include <vector>
 #include <unordered_map>
 // Game Vault: fsr=1 in the start link (uwp_xaml.cpp reads it, uwp_main.cpp applies it)
+extern atomic_t<u64> g_uwp_iso_missing; // ISO.cpp: bytes missing at the end of the loaded disc image
 extern std::atomic<bool> g_gv_link_fsr;
 extern std::atomic<int> g_gv_link_fsr_pct;   // fsrs=<percent>: Game Vault's FSR strength
 
@@ -144,12 +146,19 @@ extern u64 g_uwp_usleep_spin_us; // lv2.cpp
 extern bool g_uwp_um_wait; // lv2.cpp
 extern bool g_uwp_hires_sleep; // lv2.cpp
 extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
+extern bool g_uwp_user_cmd_shared; // sys_rsx.cpp
+extern bool g_uwp_user_cmd_test; // sys_event.cpp
 namespace vk { extern bool g_uwp_gfx_msaa_allowed; extern bool g_uwp_rt_readahead; } // vkutils/device.cpp, VKGSRender.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
 extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
 void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
+extern u32 g_uwp_spin_yield; // vm.cpp
+extern bool g_uwp_gpu_prof; // VKRenderPass.cpp
+namespace vk { extern bool g_uwp_flush_spin, g_uwp_tight_copies, g_uwp_tex_pad; extern u32 g_uwp_tex_gpu_deswizzle_min; } // VKGSRender.cpp
+namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFIFO.cpp
+extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
 void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); extern bool g_uwp_dma_rsx_lock_all; // SPUThread.cpp
 void uwp_cpu_place_tick(u32 mode); void uwp_host_prof_tick(bool on); void uwp_host_prof_report(); // uwp_chain.cpp
@@ -1208,7 +1217,30 @@ namespace
 				}
 			}
 
-			return {};
+			// Picture settings from RPCS3's public list of recommended settings per game (made by its testers), for the games
+			// not listed above: without Write Color Buffers and the like they draw black, white or missing parts. Players' logs
+			// 12-08..12-29: half of the games they play are in it (The Last of Us, GTA V, God of War III, Killzone 2,
+			// MotorStorm...). An empty LocalState/no_game_list file switches it off (test runs).
+			struct listed_game { char serial[10]; u8 flags; };
+			static constexpr listed_game s_listed[]
+			{
+#include "uwp_game_settings.inc"
+			};
+			std::string lookup = title_id;
+			if (fs::file f{g_local_dir + "listed_as"}) // test runs: "<serial of the game> <serial to look up>"
+				if (const std::string text = f.to_string(); text.size() >= 19 && text.starts_with(title_id + " "))
+					lookup = text.substr(10, 9);
+			const auto it = std::lower_bound(std::begin(s_listed), std::end(s_listed), lookup, [](const listed_game& g, const std::string& id) { return id.compare(g.serial) > 0; });
+			if (it == std::end(s_listed) || lookup != it->serial || fs::is_file(g_local_dir + "no_game_list"))
+				return {};
+
+			static constexpr const char* s_names[] = {"Write Color Buffers", "Read Color Buffers", "Write Depth Buffer", "Read Depth Buffer", "Handle RSX Memory Tiling"};
+			std::string yaml = "Video:\n";
+			for (usz i = 0; i < std::size(s_names); i++)
+				if (it->flags & (1 << i))
+					fmt::append(yaml, "  %s: true\n", s_names[i]);
+			sys_log.always()("UWP: %s: picture settings from RPCS3's game list:\n%s", title_id, yaml);
+			return yaml;
 		};
 
 		// Desktop resolves paths with Qt's canonicalFilePath (forward slashes, no trailing slash,
@@ -1345,6 +1377,20 @@ namespace
 			// Dozen reuses command buffers' internal D3D12 buffers; LocalState/no_dzn_bufpool turns that off (A/B).
 			if (fs::is_file(g_local_dir + "no_dzn_bufpool"))
 				_putenv_s("DZN_NO_BUFPOOL", "1");
+			// Dozen can cut descriptor heaps from shared blocks and hand them round, which ends most hiccups of 100 to 500 ms.
+			// OFF: with it Earth Defense Force 2025 hung the GPU while a mission loaded in 10 of 11 runs (the console then
+			// ends the app), without it in none; each half alone lived, the cause is not known. For tests only:
+			// LocalState/heap_blocks turns it on, with the words cpu, gpu (leave out that half) or clear (do not wipe).
+			if (fs::file f{g_local_dir + "heap_blocks"})
+			{
+				const std::string what = f.to_string();
+				_putenv_s("DZN_NO_HEAP_BLOCKS", what.empty() ? "none" : what.c_str());
+				sys_log.always()("UWP: descriptor heap blocks ON (test), without: %s", what.empty() ? "nothing" : what);
+			}
+			else
+			{
+				_putenv_s("DZN_NO_HEAP_BLOCKS", "1");
+			}
 			// Replays each self-contained D3D12 call on a scratch list to name the one that breaks a command list
 			// (Close E_INVALIDARG, shown as VK_ERROR_OUT_OF_HOST_MEMORY). Slow; LocalState/dzn_probe for one repro.
 			if (fs::is_file(g_local_dir + "dzn_probe"))
@@ -1492,7 +1538,8 @@ namespace
 			{
 				g_uwp_user_cmd_wait_ms = std::clamp<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 1, 1000);
 			}
-			sys_log.always()("UWP: RSX wait before a user command: up to %u ms", g_uwp_user_cmd_wait_ms);
+			g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
+			sys_log.always()("UWP: RSX user commands: %s", g_uwp_user_cmd_shared ? fmt::format("one shared word, wait up to %u ms", g_uwp_user_cmd_wait_ms) : std::string("each in its own event"));
 			// Timer for guest usleep (lv2.cpp): 30 sleeps of 500 us. The worst lateness (+100 us) becomes the slack the
 			// timer leaves to spinning; used if under 1.5 ms. On the Xbox (1 ms ticks) a 1.5 ms usleep then sleeps ~0.4 ms
 			// and spins the rest, instead of spinning all of it. LocalState/no_hires_timer: spin as before.
@@ -1804,6 +1851,29 @@ namespace
 						if (manual)
 							g_uwp_usleep_host_under = v;
 						sys_log.always()("UWP: guest usleeps now %s", manual ? fmt::format("manual: under %u us wait", v) : std::string("auto"));
+					}
+					g_uwp_gpu_prof = fs::is_file(g_local_dir + "gpu_prof");
+					rsx::g_uwp_fifo_get_ahead = fs::is_file(g_local_dir + "fifo_get_ahead");
+					g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
+					g_uwp_user_cmd_test = fs::is_file(g_local_dir + "user_cmd_test");
+					vk::g_uwp_flush_spin = fs::is_file(g_local_dir + "flush_spin");
+					vk::g_uwp_tight_copies = fs::is_file(g_local_dir + "tight_copies");
+					vk::g_uwp_tex_pad = !fs::is_file(g_local_dir + "tex_upload_old");
+					if (static bool s_tex_log = false; s_tex_log != fs::is_file(g_local_dir + "tex_log"))
+						s_tex_log = !s_tex_log, rsx::g_uwp_tex_log = s_tex_log ? 400 : 0;
+					if (fs::file f{g_local_dir + "tex_deswizzle_min"})
+						vk::g_uwp_tex_gpu_deswizzle_min = static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10));
+					rsx::g_uwp_idle_reports = !fs::is_file(g_local_dir + "idle_reports_off");
+					// LocalState/spin_yield: waits for guest memory give up their core (vm.cpp); no file = the default
+					{
+						static const u32 s_default = g_uwp_spin_yield;
+						fs::file yf{g_local_dir + "spin_yield"};
+						const u32 yv = yf ? static_cast<u32>(std::strtoul(yf.to_string().c_str(), nullptr, 10)) : s_default;
+						if (yv != g_uwp_spin_yield)
+						{
+							g_uwp_spin_yield = yv;
+							sys_log.always()("UWP: memory waits give up their core: %u (so far %u yields, %u sleeps)", yv, +g_uwp_spin_yields, +g_uwp_spin_sleeps);
+						}
 					}
 					// LocalState/spu_penalty_us: the SPU delay penalty wait in us (SPUThread.cpp); no file = the default.
 					{
@@ -2213,6 +2283,16 @@ namespace
 			last_serial = serial;
 			last_change = ticks;
 			reports = 0;
+
+			// The game's file was not copied completely: say so once its first pictures are there (it may run for hours
+			// before it needs the missing part, or never start)
+			if (serial > 30 && g_uwp_iso_missing)
+			{
+				const u64 missing = g_uwp_iso_missing.exchange(0);
+				rsx::overlays::queue_message(fmt::format("This game file is not complete: %.1f GB is missing at the end. The game may stop or freeze. Copy it to your drive again.",
+					std::max(missing / 1e9, 0.1)), 20'000'000);
+			}
+
 			s_frame_at = now_us, s_sampled = false;
 			s_cpu_at_frame.clear();
 			idm::select<named_thread<ppu_thread>>([&](u32 id, named_thread<ppu_thread>& ppu) { s_cpu_at_frame[id] = thread_ctrl::get_cpu_time_us(ppu); });
@@ -2271,24 +2351,37 @@ namespace
 			return;
 
 		reports++;
-		std::string out = fmt::format("UWP stall: no new frame for %.0fs (frame %u):", idle / 100.0, serial);
-		idm::select<named_thread<ppu_thread>>([&](u32, ppu_thread& ppu)
+		// In pieces: Game Vault keeps the first 2 KB of a log line, so players' logs lost everything after thread 17
+		std::string out;
+		const auto flush = [&out](usz limit)
 		{
-			const char* func = ppu.current_function;
-			fmt::append(out, "\n  %s: cia=0x%x state=%s func=%s last=%s", ppu.get_name(), ppu.cia, +ppu.state,
-				func ? func : "-", ppu.last_function ? ppu.last_function : "-");
-		});
-		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
-		{
-			fmt::append(out, "\n  %s: pc=0x%x state=%s", spu.get_name(), spu.pc, +spu.state);
-		});
+			if (out.size() > limit)
+			{
+				sys_log.always()("UWP stall:%s", out);
+				out.clear();
+			}
+		};
+		sys_log.always()("UWP stall: no new frame for %.0fs (frame %u):", idle / 100.0, serial);
 		if (const auto render = rsx::get_current_renderer(); render && render->ctrl)
 		{
 			fmt::append(out, "\n  RSX: get=0x%x put=0x%x last semaphore 0x%x (cmd at 0x%x)", +render->ctrl->get, +render->ctrl->put,
 				render->last_sema_addr, render->last_sema_cmd);
 			fmt::append(out, "\n  RSX: %s", rsx::uwp_rsx_stall_text(render));
 		}
-		sys_log.always()("%s", out);
+		flush(0);
+		idm::select<named_thread<ppu_thread>>([&](u32, ppu_thread& ppu)
+		{
+			const char* func = ppu.current_function;
+			fmt::append(out, "\n  %s: cia=0x%x state=%s func=%s last=%s", ppu.get_name(), ppu.cia, +ppu.state,
+				func ? func : "-", ppu.last_function ? ppu.last_function : "-");
+			flush(1500);
+		});
+		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
+		{
+			fmt::append(out, "\n  %s: pc=0x%x state=%s", spu.get_name(), spu.pc, +spu.state);
+			flush(1500);
+		});
+		flush(0);
 	}
 
 	// The newest frame from the emulator, uploaded into a texture of the shell's device; shared by the

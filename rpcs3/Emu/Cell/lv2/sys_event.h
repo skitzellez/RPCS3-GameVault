@@ -80,6 +80,11 @@ using lv2_event = std::tuple<u64, u64, u64, u64>;
 
 struct lv2_event_port;
 
+#ifdef RPCS3_UWP
+// data1 of an RSX user command event on its way to the game; data3 = address of the shared word << 32 | parameter
+constexpr u64 uwp_user_cmd_marker = 0x47565543'53455255ull;
+#endif
+
 struct lv2_event_queue final : public lv2_obj
 {
 	static const u32 id_base = 0x8d000000;

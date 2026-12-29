@@ -18,6 +18,8 @@ git -C "$1" apply --check "$tc/mesa-dzn-empty-copy.patch" 2>/dev/null && git -C 
 git -C "$1" apply --check "$tc/mesa-dzn-copy-clamp.patch" 2>/dev/null && git -C "$1" apply "$tc/mesa-dzn-copy-clamp.patch"
 # Log why binding an image failed (HRESULT, device-removed reason, image size): GitHub #9 "GPU lost" after minutes.
 git -C "$1" apply --check "$tc/mesa-dzn-bindlog.patch" 2>/dev/null && git -C "$1" apply "$tc/mesa-dzn-bindlog.patch"
+# Log which view or submission made the runtime remove the device (dzn_lost_check in mesa-dzn_trace.c): players' logs only had the later failures.
+git -C "$1" apply --check "$tc/mesa-dzn-lostlog.patch" 2>/dev/null && git -C "$1" apply "$tc/mesa-dzn-lostlog.patch"
 # D3D12 command-list call tracer (logs the last calls when a command list fails to close).
 cp "$tc/mesa-dzn_trace.c" "$1/src/microsoft/vulkan/dzn_trace.c"
 cp "$tc/mesa-dzn_trace_macros.h" "$1/src/microsoft/vulkan/dzn_trace_macros.h"

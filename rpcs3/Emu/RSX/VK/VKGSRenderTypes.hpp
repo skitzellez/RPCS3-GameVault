@@ -281,6 +281,12 @@ namespace vk
 		}
 	};
 
+#ifdef RPCS3_UWP
+	// Waits for the other side of a flush request: spins up to 2 ms, then really sleeps (see VKGSRender.cpp)
+	void uwp_handshake_wait(u32& i, const char* who);
+	extern bool g_uwp_flush_spin; // LocalState/flush_spin: RPCS3's spin (test runs)
+#endif
+
 	struct flush_request_task
 	{
 		atomic_t<bool> pending_state{ false };  //Flush request status; true if rsx::thread is yet to service this request
@@ -314,6 +320,10 @@ namespace vk
 
 		void consumer_wait() const
 		{
+#ifdef RPCS3_UWP
+			for (u32 i = 0; !g_uwp_flush_spin && num_waiters != 0;)
+				uwp_handshake_wait(i, "the RSX thread waits for a game thread's copy");
+#endif
 			utils::spin_wait(num_waiters, [](auto v)
 			{
 				return v == 0;
@@ -322,6 +332,10 @@ namespace vk
 
 		void producer_wait() const
 		{
+#ifdef RPCS3_UWP
+			for (u32 i = 0; !g_uwp_flush_spin && pending_state;)
+				uwp_handshake_wait(i, "a game thread waits for the RSX thread's answer");
+#endif
 			utils::spin_wait(pending_state, [](auto v)
 			{
 				return !v;

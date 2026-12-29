@@ -6,6 +6,142 @@
 
 #include "Emu/RSX/Common/unordered_map.hpp"
 
+#ifdef RPCS3_UWP
+#include "vkutils/device.h"
+#include "vkutils/commands.h"
+#include "Emu/Cell/timers.hpp"
+#include <map>
+#include <algorithm>
+
+// GPU profiler (test runs): with a LocalState/gpu_prof file, one frame every 10 s gets a time stamp on the graphics chip
+// after every draw and around every render pass; the log gets the most expensive draws, shaders and passes.
+// The driver waits for the chip between two stamps, so the shares are right, the frame's total is a bit higher.
+bool g_uwp_gpu_prof = false; // uwp_main.cpp
+bool g_uwp_gpu_prof_frame = false; // this frame is being stamped
+
+namespace
+{
+	constexpr u32 c_prof_max = 16000;
+	struct prof_mark { std::string what, group; };
+	std::vector<prof_mark> s_prof_marks;
+	VkQueryPool s_prof_pool = VK_NULL_HANDLE;
+	u32 s_prof_state = 0; // 0 = idle, 1 = stamping, 2 + n = waiting for the chip
+	u64 s_prof_last = 0;
+}
+
+void uwp_gpu_prof_mark(const vk::command_buffer& cmd, std::string what, std::string group)
+{
+	if (s_prof_marks.size() >= c_prof_max)
+		return;
+
+	vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_prof_pool, ::size32(s_prof_marks));
+	s_prof_marks.push_back({std::move(what), std::move(group)});
+}
+
+// Batches of the stamped frame: how many occlusion queries each has, in how many runs of neighbours, and when it was sent
+static std::string s_prof_batches;
+static u64 s_prof_t0 = 0;
+
+void uwp_gpu_prof_batch(u32 query)
+{
+	static u32 s_n = 0, s_runs = 0, s_last_q = 0;
+	if (query != umax)
+	{
+		s_runs += !s_n || query != s_last_q + 1;
+		s_last_q = query, s_n++;
+		return;
+	}
+
+	const u64 now = get_system_time();
+	fmt::append(s_prof_batches, " [+%.1f ms: %u queries in %u runs, stamp %u]", (now - s_prof_t0) / 1000., s_n, s_runs, ::size32(s_prof_marks));
+	s_n = s_runs = 0;
+}
+
+void uwp_gpu_prof_note(const std::string& text)
+{
+	fmt::append(s_prof_batches, " {+%.1f ms: %s}", (get_system_time() - s_prof_t0) / 1000., text);
+}
+
+// Once per frame, in the first command buffer of the new frame, outside a render pass
+void uwp_gpu_prof_frame(const vk::render_device& dev, const vk::command_buffer& cmd)
+{
+	if (s_prof_state == 1)
+	{
+		uwp_gpu_prof_mark(cmd, "end of frame", "end of frame");
+		g_uwp_gpu_prof_frame = false;
+		s_prof_state = 2;
+		return;
+	}
+
+	if (s_prof_state >= 2)
+	{
+		if (++s_prof_state < 8)
+			return;
+
+		s_prof_state = 0;
+		const u32 n = ::size32(s_prof_marks);
+		std::vector<u64> t(n);
+
+		if (n < 2 || vkGetQueryPoolResults(dev, s_prof_pool, 0, n, n * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+		{
+			rsx_log.warning("UWP GPU prof: no result (%u stamps)", n);
+			return;
+		}
+
+		const f64 to_us = dev.gpu().get_limits().timestampPeriod / 1000.;
+		struct sum { f64 us = 0; u32 n = 0; };
+		std::map<std::string, sum> groups;
+		std::vector<std::pair<f64, u32>> single;
+
+		for (u32 i = 1; i < n; i++)
+		{
+			const f64 us = t[i] > t[i - 1] ? (t[i] - t[i - 1]) * to_us : 0.;
+			auto& g = groups[s_prof_marks[i].group];
+			g.us += us, g.n++;
+			single.emplace_back(us, i);
+		}
+
+		std::vector<std::pair<std::string, sum>> v(groups.begin(), groups.end());
+		std::sort(v.begin(), v.end(), FN(x.second.us > y.second.us));
+		std::sort(single.begin(), single.end(), FN(x.first > y.first));
+
+		std::string out = fmt::format("UWP GPU prof: frame of %.1f ms on the chip, %u stamps\n groups:", (t[n - 1] - t[0]) * to_us / 1000., n);
+		for (u32 i = 0; i < v.size() && i < 24; i++)
+			fmt::append(out, "\n  %7.2f ms %5u x  %s", v[i].second.us / 1000., v[i].second.n, v[i].first);
+		out += "\n single:";
+		for (u32 i = 0; i < single.size() && i < 16; i++)
+			fmt::append(out, "\n  %7.0f us #%u %s", single[i].first, single[i].second, s_prof_marks[single[i].second].what);
+		rsx_log.success("%s\n batches sent:%s", out, s_prof_batches);
+		return;
+	}
+
+	if (!g_uwp_gpu_prof || get_system_time() - s_prof_last < 10'000'000)
+		return;
+
+	s_prof_last = get_system_time();
+
+	if (!s_prof_pool)
+	{
+		VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+		info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+		info.queryCount = c_prof_max;
+		if (vkCreateQueryPool(dev, &info, nullptr, &s_prof_pool) != VK_SUCCESS)
+		{
+			g_uwp_gpu_prof = false;
+			return;
+		}
+	}
+
+	vkCmdResetQueryPool(cmd, s_prof_pool, 0, c_prof_max);
+	s_prof_marks.clear();
+	s_prof_batches.clear();
+	s_prof_t0 = get_system_time();
+	s_prof_state = 1;
+	g_uwp_gpu_prof_frame = true;
+	uwp_gpu_prof_mark(cmd, "start", "start");
+}
+#endif
+
 namespace vk
 {
 	struct active_renderpass_info_t
@@ -465,6 +601,10 @@ namespace vk
 		rp_begin.renderArea.extent.width = framebuffer_region.width;
 		rp_begin.renderArea.extent.height = framebuffer_region.height;
 
+#ifdef RPCS3_UWP
+		if (g_uwp_gpu_prof_frame) [[unlikely]]
+			uwp_gpu_prof_mark(cmd, "before a pass", "before a pass (copies, clears, resolves; gap between batches)");
+#endif
 		vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
 		renderpass_info = { pass, target };
 	}
@@ -482,7 +622,15 @@ namespace vk
 
 	void end_renderpass(const vk::command_buffer& cmd)
 	{
+#ifdef RPCS3_UWP
+		if (g_uwp_gpu_prof_frame) [[unlikely]]
+			uwp_gpu_prof_mark(cmd, "rest of pass", "rest of passes (overlay and copy draws, clears)");
+#endif
 		vkCmdEndRenderPass(cmd);
+#ifdef RPCS3_UWP
+		if (g_uwp_gpu_prof_frame) [[unlikely]]
+			uwp_gpu_prof_mark(cmd, "end of pass", "ending passes");
+#endif
 		g_current_renderpass[cmd] = {};
 	}
 

@@ -80,6 +80,16 @@ namespace
 	std::map<std::string, f64> s_frame_alone; // this frame: ms with one SPU working, by what it ran
 	atomic_t<u64> s_flip_at{0};
 
+	// What every SPU does in the late part of a slow frame (from 40 ms on), run-length coded; logged for a few hitches per 10 s
+	struct late_track
+	{
+		std::string name, text, last;
+		f64 from = 0;
+		u32 parts = 0;
+	};
+	std::map<u32, late_track> s_late;
+	u32 s_late_left = 3;
+
 	u32 ls32(const spu_thread& spu, u32 addr)
 	{
 		return *reinterpret_cast<const be_t<u32>*>(spu.ls + addr);
@@ -357,9 +367,36 @@ void uwp_chain_tick()
 		return;
 
 	std::vector<std::pair<std::string, u32>> running;
-	idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
+	const f64 late_at = (now - flip) / 1000.;
+	idm::select<named_thread<spu_thread>>([&](u32 id, spu_thread& spu)
 	{
 		const auto st = +spu.state;
+		if (late_at >= 40 && late_at < 400 && spu.ls)
+		{
+			// <task or kernel>@<LS address / 256>, w = waiting, site = C++ path (kind << 16 | command/channel), r = reservation, ea = last MFC address
+			bool k;
+			std::string l = spu_label(spu, k);
+			if (const usz t = l.find(" taskset"); t != umax && !k)
+				l = "w" + l.substr(4, 2) + l.substr(l.find(" task ", t) + 1, 8);
+			else
+				l = k ? "kernel" : l.substr(0, 16);
+			const u32 site = atomic_storage<u32>::load(spu.uwp_site);
+			std::string what = fmt::format("%s@%x%s%s", l, spu.pc >> 8, st & cpu_flag::wait ? " w" : "", ::is_stopped(st) || ::is_paused(st) ? " stop" : "");
+			if (site)
+				fmt::append(what, " s%x", site);
+			if (site || st & cpu_flag::wait)
+				fmt::append(what, " r%x ea%x", spu.raddr, spu.ch_mfc_cmd.eal);
+			std::lock_guard lock(s_mutex);
+			auto& t = s_late[id];
+			if (t.name.empty())
+				t.name = spu.get_name();
+			if (t.last != what)
+			{
+				if (!t.last.empty() && t.parts++ < 40)
+					fmt::append(t.text, " %.0f:%s", t.from, t.last);
+				t.last = std::move(what), t.from = late_at;
+			}
+		}
 		if (::is_stopped(st) || ::is_paused(st) || st & cpu_flag::wait || !spu.ls)
 			return;
 		bool idle;
@@ -422,7 +459,20 @@ void uwp_chain_tick()
 std::string uwp_chain_flip(bool log)
 {
 	std::lock_guard lock(s_mutex);
-	s_flip_at = get_system_time();
+	const u64 flip_now = get_system_time(), flip_before = s_flip_at;
+	if (!s_late.empty())
+	{
+		if (flip_now - flip_before >= 80'000 && s_late_left)
+		{
+			s_late_left--;
+			std::string late;
+			for (const auto& [id, t] : s_late)
+				fmt::append(late, "\n  %s:%s %.0f:%s", t.name, t.text, t.from, t.last);
+			sys_log.always()("UWP late frame (%u ms), SPUs from 40 ms on:%s", (flip_now - flip_before) / 1000, late);
+		}
+		s_late.clear();
+	}
+	s_flip_at = flip_now;
 	std::string out;
 	if (log && !s_frame_alone.empty())
 		out = " | only one SPU working: " + top_text(s_frame_alone, 3, 1., " ms");
@@ -434,6 +484,7 @@ std::string uwp_chain_flip(bool log)
 void uwp_chain_report(f64 nf)
 {
 	std::lock_guard lock(s_mutex);
+	s_late_left = 3;
 
 	std::vector<std::pair<f64, std::string>> v;
 	for (const auto& [name, st] : s_labels)
@@ -1187,11 +1238,38 @@ namespace
 		u64 samples = 0;
 		std::map<std::string, u64> kinds;
 		std::map<u32, u64> rvas; // exe address / 64
+		std::map<std::pair<std::string, u32>, u64> outside; // RSX thread: system function, and the exe address / 16 that called it
+		std::map<std::pair<u32, u32>, u64> inside; // RSX thread: exe address / 64, caller / 16
 		std::map<std::pair<u32, u64>, u64> spu_code; // JIT job/task samples by guest LS page and that page's content hash
 	};
 
 	std::mutex s_prof_mutex;
 	prof_class s_prof[3]; // SPU threads, PPU main thread, RSX thread
+
+	// "win32u.dll!NtGdiDdDDIxxx": the exported function that starts nearest before the address
+	std::string prof_export_name(u64 rip, const std::string& file)
+	{
+		MEMORY_BASIC_INFORMATION mem{};
+		if (!VirtualQuery(reinterpret_cast<void*>(rip), &mem, sizeof(mem)) || mem.Type != MEM_IMAGE)
+			return file;
+		const u8* base = static_cast<const u8*>(mem.AllocationBase);
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+		const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+		if (!dir.VirtualAddress || !dir.Size)
+			return file;
+		const auto* exp = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
+		const auto* names = reinterpret_cast<const DWORD*>(base + exp->AddressOfNames);
+		const auto* ords = reinterpret_cast<const WORD*>(base + exp->AddressOfNameOrdinals);
+		const auto* funcs = reinterpret_cast<const DWORD*>(base + exp->AddressOfFunctions);
+		const u32 rva = static_cast<u32>(rip - reinterpret_cast<u64>(base));
+		u32 best = 0;
+		const char* name = nullptr;
+		for (u32 i = 0; i < exp->NumberOfNames; i++)
+			if (const u32 at = funcs[ords[i]]; at <= rva && at >= best)
+				best = at, name = reinterpret_cast<const char*>(base + names[i]);
+		// Far from the export: a function without a name
+		return name && rva - best < 0x400 ? file + "!" + name : file;
+	}
 
 	void prof_loop()
 	{
@@ -1300,10 +1378,23 @@ namespace
 			for (const auto& t : targets)
 			{
 				CONTEXT ctx{};
-				ctx.ContextFlags = CONTEXT_CONTROL;
+				ctx.ContextFlags = t.cls == 2 ? CONTEXT_CONTROL | CONTEXT_INTEGER : CONTEXT_CONTROL;
 				if (suspend(t.h) == static_cast<DWORD>(-1))
 					continue;
 				const BOOL ok = get_ctx(t.h, &ctx);
+				// RSX thread outside the exe: a copy of the top of its stack, to find our function that made the call.
+				// No heap use while the thread is stopped (it may hold the heap lock).
+				alignas(16) static u64 stack[6144];
+				usz stack_n = 0;
+				if (ok && t.cls == 2)
+				{
+					MEMORY_BASIC_INFORMATION mem{};
+					if (VirtualQuery(reinterpret_cast<void*>(ctx.Rsp), &mem, sizeof(mem)) && mem.State == MEM_COMMIT)
+					{
+						stack_n = std::min<usz>(std::size(stack), (reinterpret_cast<u64>(mem.BaseAddress) + mem.RegionSize - ctx.Rsp) / 8);
+						std::memcpy(stack, reinterpret_cast<const void*>(ctx.Rsp), stack_n * 8);
+					}
+				}
 				resume(t.h);
 				if (!ok)
 					continue;
@@ -1312,14 +1403,58 @@ namespace
 				pc.samples++;
 				const u64 rip = ctx.Rip;
 
+				// The function of ours that made the call: the copied stack is walked with the modules' unwind tables. (The
+				// first address on it that looks like a return address was often a leftover of an earlier call.)
+				const auto caller_of = [&]() -> u32
+				{
+					using lookup_fn = PRUNTIME_FUNCTION(NTAPI*)(DWORD64, PDWORD64, void*);
+					using unwind_fn = void*(NTAPI*)(DWORD, DWORD64, DWORD64, PRUNTIME_FUNCTION, PCONTEXT, void**, PDWORD64, void*);
+					static const auto lookup = reinterpret_cast<lookup_fn>(uwp_lazy_lookup(L"ntdll.dll", "RtlLookupFunctionEntry"));
+					static const auto unwind = reinterpret_cast<unwind_fn>(uwp_lazy_lookup(L"ntdll.dll", "RtlVirtualUnwind"));
+					if (!lookup || !unwind || !stack_n)
+						return 0;
+
+					const u64 real = ctx.Rsp, copy = reinterpret_cast<u64>(+stack), size = stack_n * 8;
+					CONTEXT walk = ctx;
+					walk.Rsp = copy;
+					for (u32 i = 0; i < 48; i++)
+					{
+						for (DWORD64* reg : {&walk.Rbp, &walk.Rbx, &walk.Rsi, &walk.Rdi, &walk.R12, &walk.R13, &walk.R14, &walk.R15})
+							if (*reg - real < size)
+								*reg = *reg - real + copy; // may be the frame pointer
+						if (walk.Rsp - copy >= size - 512)
+							return 0;
+						DWORD64 base = 0, frame = 0;
+						void* data = nullptr;
+						if (const auto fn = lookup(walk.Rip, &base, nullptr))
+							unwind(0, base, walk.Rip, fn, &walk, &data, &frame, nullptr);
+						else
+							walk.Rip = *reinterpret_cast<const u64*>(walk.Rsp), walk.Rsp += 8;
+						if (walk.Rip - exe_base < exe_size)
+							return static_cast<u32>((walk.Rip - exe_base) >> 4);
+						if (walk.Rip < 0x10000)
+							return 0;
+					}
+					return 0;
+				};
+
 				if (rip - exe_base < exe_size)
 				{
+					if (t.cls == 2 && pc.inside.size() < 20000)
+						pc.inside[{static_cast<u32>((rip - exe_base) >> 6), caller_of()}]++;
 					pc.kinds["RPCS3 code"]++;
 					pc.rvas[static_cast<u32>((rip - exe_base) >> 6)]++;
 					continue;
 				}
 
 				const std::string& where = region_of(rip);
+				if (t.cls == 2)
+				{
+					const u32 caller = caller_of();
+					const std::string from = where.starts_with("win32u") || where.starts_with("ntdll") || where.starts_with("KERNELBASE") ? prof_export_name(rip, where) : where;
+					if (pc.outside.size() < 4096)
+						pc.outside[{from, caller}]++;
+				}
 				if (where == "JIT")
 				{
 					if (t.cls == 0)
@@ -1409,7 +1544,11 @@ void uwp_host_prof_report()
 			fmt::append(file, "== %s, %u samples, exe time stamp 0x%x\n", names[c], pc.samples, nt->FileHeader.TimeDateStamp);
 			for (const auto& [v, k] : kinds)
 				fmt::append(file, "kind %s %u\n", k, v);
-			for (usz i = 0; i < rvas.size() && i < 400; i++)
+			for (const auto& [k, v] : pc.inside)
+				fmt::append(file, "in 0x%x 0x%x %u\n", k.first << 6, k.second << 4, v);
+			for (const auto& [k, v] : pc.outside)
+				fmt::append(file, "out %s 0x%x %u\n", k.first, k.second << 4, v);
+			for (usz i = 0; i < rvas.size() && i < 1500; i++)
 				fmt::append(file, "rva 0x%x %u\n", rvas[i].second << 6, rvas[i].first);
 			pc = {};
 		}

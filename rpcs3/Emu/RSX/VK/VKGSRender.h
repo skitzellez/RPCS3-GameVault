@@ -226,12 +226,6 @@ public:
 	VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept;
 
 private:
-#ifdef RPCS3_UWP
-public:
-	void uwp_submit_keep_cb();
-private:
-	bool uwp_submit_for_copy() const;
-#endif
 	void close_and_submit_command_buffer(
 		vk::fence* fence = nullptr,
 		VkSemaphore wait_semaphore = VK_NULL_HANDLE,

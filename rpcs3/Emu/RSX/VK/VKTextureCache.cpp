@@ -373,11 +373,6 @@ namespace vk
 
 		// Set cb flag for queued dma operations
 		cmd.set_flag(vk::command_buffer::cb_has_dma_transfer);
-#ifdef RPCS3_UWP
-		m_uwp_copy_serial = cmd.access_hint == vk::command_buffer::access_type_hint::all ? 0 : +g_uwp_primary_serial;
-		if (uwp_copy_wanted(get_section_range().start))
-			cmd.set_flag(vk::command_buffer::cb_uwp_copy_wanted);
-#endif
 
 		if (get_context() == rsx::texture_upload_context::dma)
 		{

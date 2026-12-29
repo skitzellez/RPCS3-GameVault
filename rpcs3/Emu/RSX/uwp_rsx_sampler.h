@@ -28,8 +28,6 @@ namespace rsx
 	extern atomic_t<u64> g_uwp_tex_new_copies, g_uwp_tex_dyn_copies, g_uwp_tex_copy_px, g_uwp_fb_barriers;
 	extern atomic_t<u64> g_uwp_flushes, g_uwp_flush_bytes, g_uwp_flush_us, g_uwp_flush_wait_us;
 	extern atomic_t<u64> g_uwp_rt_readaheads;
-	// Copies of render targets to guest memory: work handed in early for one, not handed in early, handed in at the last moment
-	extern atomic_t<u64> g_uwp_copy_submits, g_uwp_copy_submits_saved, g_uwp_copy_submits_late;
 
 	// The semaphore an NV406E acquire is waiting on right now (0 = none) and the value it waits for.
 	extern atomic_t<u32> g_uwp_sema_wait_addr, g_uwp_sema_wait_value;

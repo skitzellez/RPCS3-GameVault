@@ -1378,13 +1378,13 @@ namespace
 			for (const auto& t : targets)
 			{
 				CONTEXT ctx{};
-				ctx.ContextFlags = CONTEXT_CONTROL;
+				ctx.ContextFlags = t.cls == 2 ? CONTEXT_CONTROL | CONTEXT_INTEGER : CONTEXT_CONTROL;
 				if (suspend(t.h) == static_cast<DWORD>(-1))
 					continue;
 				const BOOL ok = get_ctx(t.h, &ctx);
 				// RSX thread outside the exe: a copy of the top of its stack, to find our function that made the call.
 				// No heap use while the thread is stopped (it may hold the heap lock).
-				static u64 stack[1024];
+				alignas(16) static u64 stack[6144];
 				usz stack_n = 0;
 				if (ok && t.cls == 2)
 				{
@@ -1403,20 +1403,37 @@ namespace
 				pc.samples++;
 				const u64 rip = ctx.Rip;
 
-				// The first return address into the exe on the copied stack (comes after a call instruction)
+				// The function of ours that made the call: the copied stack is walked with the modules' unwind tables. (The
+				// first address on it that looks like a return address was often a leftover of an earlier call.)
 				const auto caller_of = [&]() -> u32
 				{
-					for (usz i = 0; i < stack_n; i++)
+					using lookup_fn = PRUNTIME_FUNCTION(NTAPI*)(DWORD64, PDWORD64, void*);
+					using unwind_fn = void*(NTAPI*)(DWORD, DWORD64, DWORD64, PRUNTIME_FUNCTION, PCONTEXT, void**, PDWORD64, void*);
+					static const auto lookup = reinterpret_cast<lookup_fn>(uwp_lazy_lookup(L"ntdll.dll", "RtlLookupFunctionEntry"));
+					static const auto unwind = reinterpret_cast<unwind_fn>(uwp_lazy_lookup(L"ntdll.dll", "RtlVirtualUnwind"));
+					if (!lookup || !unwind || !stack_n)
+						return 0;
+
+					const u64 real = ctx.Rsp, copy = reinterpret_cast<u64>(+stack), size = stack_n * 8;
+					CONTEXT walk = ctx;
+					walk.Rsp = copy;
+					for (u32 i = 0; i < 48; i++)
 					{
-						const u64 at = stack[i];
-						if (at - exe_base - 0x1000 >= exe_size - 0x1000)
-							continue;
-						MEMORY_BASIC_INFORMATION mem{};
-						if (!VirtualQuery(reinterpret_cast<void*>(at - 8), &mem, sizeof(mem)) || !(mem.Protect & 0xf0))
-							continue;
-						const auto* b = reinterpret_cast<const u8*>(at);
-						if (b[-5] == 0xe8 || (b[-6] == 0xff && (b[-5] & 0x38) == 0x10) || (b[-3] == 0xff && (b[-2] & 0x38) == 0x10) || (b[-2] == 0xff && (b[-1] & 0x38) == 0x10))
-							return static_cast<u32>((at - exe_base) >> 4);
+						for (DWORD64* reg : {&walk.Rbp, &walk.Rbx, &walk.Rsi, &walk.Rdi, &walk.R12, &walk.R13, &walk.R14, &walk.R15})
+							if (*reg - real < size)
+								*reg = *reg - real + copy; // may be the frame pointer
+						if (walk.Rsp - copy >= size - 512)
+							return 0;
+						DWORD64 base = 0, frame = 0;
+						void* data = nullptr;
+						if (const auto fn = lookup(walk.Rip, &base, nullptr))
+							unwind(0, base, walk.Rip, fn, &walk, &data, &frame, nullptr);
+						else
+							walk.Rip = *reinterpret_cast<const u64*>(walk.Rsp), walk.Rsp += 8;
+						if (walk.Rip - exe_base < exe_size)
+							return static_cast<u32>((walk.Rip - exe_base) >> 4);
+						if (walk.Rip < 0x10000)
+							return 0;
 					}
 					return 0;
 				};

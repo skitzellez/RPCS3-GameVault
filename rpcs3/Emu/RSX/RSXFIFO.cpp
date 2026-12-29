@@ -20,6 +20,8 @@ extern bool cmp_rdata(const spu_rdata_t& _lhs, const spu_rdata_t& _rhs);
 
 namespace rsx
 {
+	bool g_uwp_fifo_get_ahead = false; // LocalState/fifo_get_ahead
+
 	namespace FIFO
 	{
 		FIFO_control::FIFO_control(::rsx::thread* pctrl)
@@ -46,7 +48,16 @@ namespace rsx
 
 		void FIFO_control::sync_get() const
 		{
+#ifdef RPCS3_UWP
+			// GET is where the reader really is, not the end of the lines it has copied. With GET up to 1 KB ahead, in the
+			// next segment, the game thought that this segment was free, went once around its command ring while a slow
+			// draw was running here, and put the new PUT inside the lines that were still being read. The reader met PUT,
+			// saw "nothing left" and dropped a whole ring of commands: Earth Defense Force 2025 then waited for ever for
+			// a label from them. LocalState/fifo_get_ahead brings the old way back (test runs).
+			if (g_uwp_fifo_get_ahead && m_fifo_pos - m_cache_addr <= m_cache_size)
+#else
 			if (m_fifo_pos - m_cache_addr <= m_cache_size)
+#endif
 			{
 				// Atomic FIFO only path
 				m_ctrl->get.release(m_cache_addr + m_cache_size);

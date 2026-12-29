@@ -226,7 +226,7 @@ namespace rsx
 			{
 				out += "\n  labels:";
 				for (u32 i = 64; i < 256; i++)
-					if (const u32 v = vm::_ref<be_t<u32>>(labels + i * 16))
+					if (const u32 v = vm::_ref<be_t<u32>>(labels + i * 16); v && v != 0x1337c0d3)
 						fmt::append(out, " %u=0x%x", i, v);
 			}
 

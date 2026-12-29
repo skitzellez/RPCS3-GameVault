@@ -194,6 +194,9 @@ namespace rsx
 			bool uwp_inside_packet() const { return m_next_cmd_entry != umax && m_fifo_pos > m_uwp_packet_start && m_fifo_pos < m_next_cmd_entry; }
 #endif
 			void sync_get() const;
+#ifdef RPCS3_UWP
+			void uwp_get_at_put(u32 addr) const;
+#endif
 			std::span<const u32> get_current_arg_ptr(u32 length_in_words) const;
 			u32 get_remaining_args_count() const { return m_remaining_commands; }
 			void restore_state(u32 cmd, u32 count, u32 position);

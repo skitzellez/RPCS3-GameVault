@@ -118,6 +118,22 @@ namespace rsx
 			}
 		}
 
+#ifdef RPCS3_UWP
+		// Everything up to PUT is read. GET was set to the end of the cached lines when they were filled (sync_get), which
+		// is past PUT when the game set PUT inside them afterwards. The game then waited for GET == PUT for ever: Earth
+		// Defense Force 2025 stood still on a loading screen with get=0xa8000 put=0xa7fe0.
+		void FIFO_control::uwp_get_at_put(u32 addr) const
+		{
+			if (const u32 get = m_ctrl->get; get != addr)
+			{
+				m_ctrl->get.release(addr);
+
+				if (static atomic_t<u32> s_n{0}; get > addr && s_n++ < 20)
+					rsx_log.warning("UWP FIFO: GET was past PUT (0x%x, PUT 0x%x), set back", get, addr);
+			}
+		}
+#endif
+
 		std::pair<bool, u32> FIFO_control::fetch_u32(u32 addr)
 		{
 #ifdef RPCS3_UWP
@@ -128,6 +144,7 @@ namespace rsx
 			if (addr - m_cache_addr < m_cache_size && addr == read_put())
 			{
 				m_cache_size = 0;
+				uwp_get_at_put(addr);
 				return {false, FIFO_EMPTY};
 			}
 #endif
@@ -137,6 +154,9 @@ namespace rsx
 
 				if (put == addr)
 				{
+#ifdef RPCS3_UWP
+					uwp_get_at_put(addr);
+#endif
 					return {false, FIFO_EMPTY};
 				}
 

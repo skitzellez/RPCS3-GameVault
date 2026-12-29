@@ -217,6 +217,22 @@ namespace rsx
 			fmt::append(out, ", exec 0x%x cmd 0x%08x", rsx->fifo_ctrl->get_pos(), rsx->fifo_ctrl->last_cmd());
 		}
 
+		// What the game may be polling: labels 64-255 that are set, waiting occlusion reports, and the last commands
+		if (rsx && rsx->fifo_ctrl && rsx->get_context())
+		{
+			fmt::append(out, ", reports waiting %d", rsx->zcull_ctrl && rsx->zcull_ctrl->has_pending());
+
+			if (const u32 labels = rsx->get_context()->fw.label_addr; labels && vm::check_addr(labels, vm::page_readable, 4096))
+			{
+				out += "\n  labels:";
+				for (u32 i = 64; i < 256; i++)
+					if (const u32 v = vm::_ref<be_t<u32>>(labels + i * 16))
+						fmt::append(out, " %u=0x%x", i, v);
+			}
+
+			fmt::append(out, "\n  %s\n  %s\n ", rsx->fifo_ctrl->uwp_describe(), rsx->fifo_ctrl->uwp_history());
+		}
+
 		// CPU time grows by about the wall time when it spins, stays flat when it is blocked
 		if (const thread_base* t = g_uwp_rsx_thread_base.observe())
 		{

@@ -927,6 +927,7 @@ namespace rsx
 	// LocalState/fifo_no_retry_cap turns it off.
 	bool g_uwp_fifo_retry_cap = true;
 
+	bool g_uwp_idle_reports = true; // LocalState/idle_reports_off turns it off (test runs)
 	static atomic_t<u32> g_uwp_rsx_wake_seq{0};
 	bool g_uwp_rsx_nap_wake = true; // LocalState/rsx_nap_plain turns it off (uwp_main.cpp)
 
@@ -955,16 +956,24 @@ namespace rsx
 		g_uwp_rsx_wake_seq.wait(seq, atomic_wait_timeout{u64{usec} * 1000});
 	}
 
-	static void uwp_idle_backoff(u64 idle_since, const atomic_bitmask_t<eng_interrupt_reason>& mask)
+	// The run loop looks after the occlusion reports, flush requests and other contexts once every 64 rounds. A round with
+	// a nap takes ~1 ms on the Xbox, so a game that waited for a report with nothing left in the FIFO got it up to 64 ms
+	// late, two or three times per frame (Earth Defense Force 2025: 200 ms frames, everything idle). Look after every nap,
+	// and do not nap in the first 5 ms while a report is due.
+	static void uwp_idle_backoff(u64 idle_since, const atomic_bitmask_t<eng_interrupt_reason>& mask, bool report_due, u64& cycles)
 	{
 		uwp_rsx_scope uwp_scope(uwp_phase_fifo_idle);
-		if (g_uwp_rsx_idle_sleep_us && get_system_time() - idle_since >= 1000)
+		if (const u64 idle = get_system_time() - idle_since; g_uwp_rsx_idle_sleep_us && idle >= (report_due && g_uwp_idle_reports ? 5000 : 1000))
+		{
 			uwp_rsx_nap(g_uwp_rsx_idle_sleep_us, mask);
+			if (g_uwp_idle_reports)
+				cycles = 0;
+		}
 		else
 			std::this_thread::yield();
 	}
 #else
-	static void uwp_idle_backoff(u64, const atomic_bitmask_t<eng_interrupt_reason>&)
+	static void uwp_idle_backoff(u64, const atomic_bitmask_t<eng_interrupt_reason>&, bool, u64&)
 	{
 		std::this_thread::yield();
 	}
@@ -1003,7 +1012,7 @@ namespace rsx
 				}
 				else
 				{
-					uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask);
+					uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask, zcull_ctrl->has_pending(), m_cycles_counter);
 				}
 
 				return;
@@ -1044,7 +1053,7 @@ namespace rsx
 #ifdef RPCS3_UWP
 					else if (performance_counters.state == FIFO::state::spinning)
 					{
-						uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask);
+						uwp_idle_backoff(performance_counters.FIFO_idle_timestamp, eng_interrupt_mask, zcull_ctrl->has_pending(), m_cycles_counter);
 					}
 #endif
 

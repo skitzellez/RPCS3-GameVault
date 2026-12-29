@@ -21,6 +21,7 @@ extern bool cmp_rdata(const spu_rdata_t& _lhs, const spu_rdata_t& _rhs);
 namespace rsx
 {
 	bool g_uwp_fifo_get_ahead = false; // LocalState/fifo_get_ahead
+	bool g_uwp_fifo_fast = true; // off: LocalState/fifo_fast_off
 
 	namespace FIFO
 	{
@@ -648,6 +649,14 @@ namespace rsx
 			}
 			else
 			{
+#ifdef RPCS3_UWP
+				if (const u32 off = m_fifo_pos - m_cache_addr; off < m_cache_size && g_uwp_fifo_fast && read_put() != m_fifo_pos)
+				{
+					// In the cache and before PUT
+					m_cmd = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], off);
+				}
+				else
+#endif
 				if (auto [ok, arg] = fetch_u32(m_fifo_pos); ok)
 				{
 					m_cmd = arg;
@@ -1154,6 +1163,10 @@ namespace rsx
 			performance_counters.idle_time += (get_system_time() - performance_counters.FIFO_idle_timestamp);
 		}
 
+#ifdef RPCS3_UWP
+		const bool uwp_fast = g_uwp_fifo_fast && g_cfg.core.rsx_fifo_accuracy && !capture_current_frame && !m_flattener.is_enabled();
+#endif
+
 		do
 		{
 			if (capture_current_frame) [[unlikely]]
@@ -1288,6 +1301,44 @@ namespace rsx
 				// Something changed, set signal flags if any specified
 				m_ctx->graphics_state |= state_signals[reg];
 			}
+
+#ifdef RPCS3_UWP
+			// Fast lane: the run of registers without a method that follows, straight from the cached lines. Earth Defense
+			// Force 2025 sends 300,000 words a frame and spent 15% of the RSX thread on reading them one by one.
+			if (uwp_fast)
+			{
+				const be_t<u32>* args;
+				u32 next, inc;
+				if (const u32 count = fifo_ctrl->uwp_cached_args(args, next, inc))
+				{
+					auto& regs = m_ctx->register_state->registers;
+					u8 pending = 0;
+					u32 signals = 0, k = 0;
+
+					for (; k < count; k++, next += inc)
+					{
+						const u32 r = (next & 0xffff) >> 2;
+						if (methods[r])
+							break;
+
+						const u32 v = args[k];
+						if (const u32 old = std::exchange(regs[r], v); old != v)
+						{
+							pending |= draw_state_signals[r];
+							signals |= state_signals[r];
+						}
+					}
+
+					if (k)
+					{
+						if (pending) m_ctx->draw_state.pending |= pending;
+						if (signals) m_ctx->graphics_state |= signals;
+						g_uwp_fifo.commands += k;
+						fifo_ctrl->uwp_skip_args(k);
+					}
+				}
+			}
+#endif
 		}
 		while (fifo_ctrl->read_unsafe(command));
 

@@ -28,6 +28,10 @@
 #include "Emu/cache_utils.hpp"
 #include <vulkan/vulkan_core.h>
 
+#ifdef RPCS3_UWP
+void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+#endif
+
 namespace vk
 {
 	VkCompareOp get_compare_func(rsx::comparison_function op, bool reverse_direction = false);
@@ -1117,9 +1121,16 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 			RSX(m_ctx)->raise_backend_interrupt();
 
 			// Wait for deadlock to clear
+#ifdef RPCS3_UWP
+			u32 uwp_spin = 0;
+#endif
 			while (m_queue_status & flush_queue_state::deadlock)
 			{
+#ifdef RPCS3_UWP
+				uwp_spin_wait(uwp_spin);
+#else
 				utils::pause();
+#endif
 			}
 
 			g_fxo->get<rsx::dma_manager>().clear_mem_fault_flag();

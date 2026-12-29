@@ -292,6 +292,11 @@ namespace vm
 				perf0.restart();
 			}
 
+#ifdef RPCS3_UWP
+			if (u32 uwp_spin = 400; i >= 100 && g_uwp_spin_yield)
+				uwp_spin_wait(uwp_spin);
+			else
+#endif
 			busy_wait(200);
 
 			if (i >= 2 && !_cpu)

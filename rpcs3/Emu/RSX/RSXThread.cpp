@@ -50,6 +50,10 @@ atomic_t<u32> g_gv_cond_skipped{0}, g_gv_cond_gpu{0}, g_gv_cond_zero{0}, g_gv_co
 #include <unordered_map>
 #include <unordered_set>
 
+#ifdef RPCS3_UWP
+void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+#endif
+
 
 #define CMD_DEBUG 0
 
@@ -2359,9 +2363,16 @@ namespace rsx
 	{
 		external_interrupt_lock++;
 
+#ifdef RPCS3_UWP
+		u32 uwp_spin = 0;
+#endif
 		while (!external_interrupt_ack && !is_stopped())
 		{
+#ifdef RPCS3_UWP
+			uwp_spin_wait(uwp_spin);
+#else
 			utils::pause();
+#endif
 		}
 	}
 
@@ -2385,10 +2396,17 @@ namespace rsx
 
 			external_interrupt_ack.store(true);
 
+#ifdef RPCS3_UWP
+			u32 uwp_spin = 0;
+#endif
 			while (external_interrupt_lock && (cpu_flag::ret - state))
 			{
 				// TODO: Investigate non busy-spinning method
+#ifdef RPCS3_UWP
+				uwp_spin_wait(uwp_spin);
+#else
 				utils::pause();
+#endif
 			}
 
 			external_interrupt_ack.store(false);

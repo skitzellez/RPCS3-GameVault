@@ -7,6 +7,10 @@
 #include "util/asm.hpp"
 #include "VKGSRender.h"
 
+#ifdef RPCS3_UWP
+void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+#endif
+
 namespace vk
 {
 	inline bool query_pool_manager::poke_query(query_slot_info& query, u32 index, VkQueryResultFlags flags)
@@ -180,9 +184,16 @@ namespace vk
 		{
 			poke_query(query_info, index, result_flags);
 
+#ifdef RPCS3_UWP
+			u32 uwp_spin = 0;
+#endif
 			while (!query_info.ready)
 			{
+#ifdef RPCS3_UWP
+				uwp_spin_wait(uwp_spin);
+#else
 				utils::pause();
+#endif
 				poke_query(query_info, index, result_flags);
 			}
 		}

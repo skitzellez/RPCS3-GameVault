@@ -300,6 +300,8 @@ bool _sys_rsx_send_event(rsx::context* ctx, u64 data1, u64 event_flags, u64 data
 // is itself waiting for the RSX, so the wait always ran to its 1 s timeout: 20 one-second freezes in 35 s of DOA5
 // (7.8 fps). After the timeout the event is sent anyway, so a shorter one only stops the freeze. LocalState/user_cmd_wait_ms.
 u64 g_uwp_user_cmd_wait_ms = 20;
+atomic_t<u64> g_uwp_user_cmds{0}; // sent (perf log)
+bool g_uwp_user_cmd_shared = false; // LocalState/user_cmd_shared: RPCS3's own way (test runs)
 atomic_t<u64> g_uwp_user_cmd_timeouts{0};
 // Waits that went on past the limit because the game had not taken the last user command yet (perf log)
 atomic_t<u64> g_uwp_user_cmd_kept_waiting{0};
@@ -1328,6 +1330,17 @@ error_code sys_rsx_context_attribute(u32 context_id, u32 package_id, u64 a3, u64
 		}
 
 		const auto intr_cause = static_cast<u32>(a4);
+#ifdef RPCS3_UWP
+		g_uwp_user_cmds++;
+		if (!g_uwp_user_cmd_shared)
+		{
+			// The parameter goes with the event (sys_event.cpp, uwp_user_cmd_received)
+			const u32 slot = ctx->fw.driver_info + ::offset32(&RsxDriverInfo::userCmdParam);
+			if (!_sys_rsx_send_event(ctx, uwp_user_cmd_marker, SYS_RSX_EVENT_USER_CMD, u64{slot} << 32 | intr_cause, &lock))
+				vm::write32(slot, intr_cause); // sent again later without it
+			break;
+		}
+#endif
 		if (intr_cause != driverInfo.userCmdParam)
 		{
 			// Drain the event queue to make sure any previous callbacks have fired.

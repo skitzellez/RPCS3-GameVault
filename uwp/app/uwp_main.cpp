@@ -144,6 +144,7 @@ extern u64 g_uwp_usleep_spin_us; // lv2.cpp
 extern bool g_uwp_um_wait; // lv2.cpp
 extern bool g_uwp_hires_sleep; // lv2.cpp
 extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
+extern bool g_uwp_user_cmd_shared; // sys_rsx.cpp
 namespace vk { extern bool g_uwp_gfx_msaa_allowed; extern bool g_uwp_rt_readahead; } // vkutils/device.cpp, VKGSRender.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
@@ -1496,7 +1497,8 @@ namespace
 			{
 				g_uwp_user_cmd_wait_ms = std::clamp<u64>(std::strtoull(f.to_string().c_str(), nullptr, 10), 1, 1000);
 			}
-			sys_log.always()("UWP: RSX wait before a user command: up to %u ms", g_uwp_user_cmd_wait_ms);
+			g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
+			sys_log.always()("UWP: RSX user commands: %s", g_uwp_user_cmd_shared ? fmt::format("one shared word, wait up to %u ms", g_uwp_user_cmd_wait_ms) : std::string("each in its own event"));
 			// Timer for guest usleep (lv2.cpp): 30 sleeps of 500 us. The worst lateness (+100 us) becomes the slack the
 			// timer leaves to spinning; used if under 1.5 ms. On the Xbox (1 ms ticks) a 1.5 ms usleep then sleeps ~0.4 ms
 			// and spins the rest, instead of spinning all of it. LocalState/no_hires_timer: spin as before.

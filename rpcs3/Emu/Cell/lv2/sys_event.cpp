@@ -126,6 +126,25 @@ shared_ptr<lv2_event_queue> lv2_event_queue::find(u64 ipc_key)
 
 extern void resume_spu_thread_group_from_waiting(spu_thread& spu, std::array<shared_ptr<named_thread<spu_thread>>, 8>& notify_spus);
 
+#ifdef RPCS3_UWP
+// The RSX hands the parameter of a user command to the game in ONE shared word (RsxDriverInfo::userCmdParam), and the game's
+// interrupt thread reads it after it got the event. RPCS3 waited up to 1 s for the last command to be taken and then
+// overwrote the word: the game read the new parameter twice and never saw the old one (Soulcalibur V stood still in 26 of
+// 28 starts of one player). Here the parameter travels inside its own event (sys_rsx.cpp), and the word is written when the
+// interrupt thread really receives that event: none is lost, the order stays, and the RSX never waits.
+void uwp_user_cmd_received(u64& data1, u64& data3)
+{
+	if (data1 == uwp_user_cmd_marker) [[unlikely]]
+	{
+		vm::write32(static_cast<u32>(data3 >> 32), static_cast<u32>(data3));
+		data1 = 0;
+		data3 = 0;
+	}
+}
+#else
+static void uwp_user_cmd_received(u64&, u64&) {}
+#endif
+
 CellError lv2_event_queue::send(lv2_event event, bool* notified_thread, lv2_event_port* port)
 {
 	if (notified_thread)
@@ -187,6 +206,7 @@ CellError lv2_event_queue::send(lv2_event event, bool* notified_thread, lv2_even
 		}
 
 		std::tie(ppu.gpr[4], ppu.gpr[5], ppu.gpr[6], ppu.gpr[7]) = event;
+		uwp_user_cmd_received(ppu.gpr[5], ppu.gpr[7]);
 
 		if (const u32 delay = g_cfg.core.ppu_event_wakeup_delay; delay && cpu_thread::get_current<spu_thread>())
 		{
@@ -465,8 +485,22 @@ error_code sys_event_queue_tryreceive(ppu_thread& ppu, u32 equeue_id, vm::ptr<sy
 
 	while (count < size && !queue->events.empty())
 	{
+#ifdef RPCS3_UWP
+		// Two user commands in one call would share the one word again
+		if (count && std::get<1>(queue->events.front()) == uwp_user_cmd_marker)
+			break;
+#endif
 		auto& dest = events[count++];
 		std::tie(dest.source, dest.data1, dest.data2, dest.data3) = queue->events.front();
+#ifdef RPCS3_UWP
+		if (dest.data1 == uwp_user_cmd_marker)
+		{
+			u64 data1 = dest.data1, data3 = dest.data3;
+			uwp_user_cmd_received(data1, data3);
+			dest.data1 = data1;
+			dest.data3 = data3;
+		}
+#endif
 		queue->events.pop_front();
 	}
 
@@ -514,6 +548,7 @@ error_code sys_event_queue_receive(ppu_thread& ppu, u32 equeue_id, vm::ptr<sys_e
 		}
 
 		std::tie(ppu.gpr[4], ppu.gpr[5], ppu.gpr[6], ppu.gpr[7]) = queue.events.front();
+		uwp_user_cmd_received(ppu.gpr[5], ppu.gpr[7]);
 		queue.events.pop_front();
 		return {};
 	});

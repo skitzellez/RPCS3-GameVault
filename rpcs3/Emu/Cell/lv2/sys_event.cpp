@@ -132,10 +132,20 @@ extern void resume_spu_thread_group_from_waiting(spu_thread& spu, std::array<sha
 // overwrote the word: the game read the new parameter twice and never saw the old one (Soulcalibur V stood still in 26 of
 // 28 starts of one player). Here the parameter travels inside its own event (sys_rsx.cpp), and the word is written when the
 // interrupt thread really receives that event: none is lost, the order stays, and the RSX never waits.
+bool g_uwp_user_cmd_test = false; // LocalState/user_cmd_test (rsx_methods.cpp)
+atomic_t<u32> g_uwp_user_cmd_test_ok{0}, g_uwp_user_cmd_test_bad{0};
+
 void uwp_user_cmd_received(u64& data1, u64& data3)
 {
 	if (data1 == uwp_user_cmd_marker) [[unlikely]]
 	{
+		if (g_uwp_user_cmd_test)
+		{
+			static u32 s_last = 0;
+			const u32 n = static_cast<u32>(data3) - 0x7e000000;
+			(n == s_last + 1 ? g_uwp_user_cmd_test_ok : g_uwp_user_cmd_test_bad)++;
+			s_last = n;
+		}
 		vm::write32(static_cast<u32>(data3 >> 32), static_cast<u32>(data3));
 		data1 = 0;
 		data3 = 0;

@@ -145,6 +145,7 @@ extern bool g_uwp_um_wait; // lv2.cpp
 extern bool g_uwp_hires_sleep; // lv2.cpp
 extern u64 g_uwp_user_cmd_wait_ms; // sys_rsx.cpp
 extern bool g_uwp_user_cmd_shared; // sys_rsx.cpp
+extern bool g_uwp_user_cmd_test; // sys_event.cpp
 namespace vk { extern bool g_uwp_gfx_msaa_allowed; extern bool g_uwp_rt_readahead; } // vkutils/device.cpp, VKGSRender.cpp
 extern atomic_t<u64> g_uwp_usleep_spun_us, g_uwp_usleep_timer_us; // lv2.cpp
 extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_under; // lv2.cpp
@@ -1813,6 +1814,8 @@ namespace
 					}
 					g_uwp_gpu_prof = fs::is_file(g_local_dir + "gpu_prof");
 					rsx::g_uwp_fifo_get_ahead = fs::is_file(g_local_dir + "fifo_get_ahead");
+					g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
+					g_uwp_user_cmd_test = fs::is_file(g_local_dir + "user_cmd_test");
 					rsx::g_uwp_idle_reports = !fs::is_file(g_local_dir + "idle_reports_off");
 					// LocalState/spin_yield: waits for guest memory give up their core (vm.cpp); no file = the default
 					{

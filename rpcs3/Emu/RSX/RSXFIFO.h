@@ -145,12 +145,6 @@ namespace rsx
 			flattening_helper flattener;
 		};
 
-#ifdef RPCS3_UWP
-	}
-	extern bool g_uwp_fifo_fast; // LocalState/fifo_fast_off (test)
-	namespace FIFO
-	{
-#endif
 		class FIFO_control
 		{
 		private:
@@ -201,16 +195,6 @@ namespace rsx
 #endif
 			void sync_get() const;
 #ifdef RPCS3_UWP
-			// Arguments of the current packet that are in the cache and before PUT (atomic FIFO only). PUT is read once for all
-			// of them: fine as long as nothing between them can wait (see Ridge Racer 7 in fetch_u32), so only for plain registers.
-			inline u32 uwp_cached_args(const be_t<u32>*& args, u32& reg, u32& inc) const; // RSXFIFO.cpp
-			void uwp_skip_args(u32 n)
-			{
-				m_command_reg += m_command_inc * n;
-				m_remaining_commands -= n;
-				m_fifo_pos += 4 * n;
-				m_args_ptr += 4 * n;
-			}
 			void uwp_get_at_put(u32 addr) const;
 #endif
 			std::span<const u32> get_current_arg_ptr(u32 length_in_words) const;

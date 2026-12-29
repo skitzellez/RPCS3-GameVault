@@ -1,0 +1,143 @@
+--- a/src/microsoft/vulkan/dzn_private.h
++++ b/src/microsoft/vulkan/dzn_private.h
+@@ -63,6 +63,9 @@
+ #include <unknwn.h>
+ #include <directx/d3d12.h>
+ #include "dzn_trace_macros.h"
++
++bool dzn_lost_check(struct ID3D12Device *dev, const char *what, struct ID3D12Resource *res, const void *desc, unsigned desc_size);
++void dzn_trace_dump(const void *list, unsigned last);
+ 
+ #include "spirv_to_dxil.h"
+ #include "dzn_abi_helper.h"
+--- a/src/microsoft/vulkan/dzn_descriptor_set.c
++++ b/src/microsoft/vulkan/dzn_descriptor_set.c
+@@ -951,6 +951,7 @@
+                D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+    };
+ 
++   dzn_lost_check((struct ID3D12Device *)device->dev, "something before CreateDescriptorHeap", NULL, &desc, sizeof(desc));
+    if (FAILED(ID3D12Device1_CreateDescriptorHeap(device->dev, &desc,
+                                                  &IID_ID3D12DescriptorHeap,
+                                                  (void **)&heap->heap))) {
+@@ -993,11 +994,13 @@
+ {
+    struct dzn_physical_device *pdev = container_of(device->vk.physical, struct dzn_physical_device, vk);
+    if (device->dev11 && pdev->options14.AdvancedTextureOpsSupported)
+-      ID3D12Device11_CreateSampler2(device->dev11, &sampler->desc,
++      { ID3D12Device11_CreateSampler2(device->dev11, &sampler->desc,
+                                     dzn_descriptor_heap_get_cpu_handle(heap, desc_offset));
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateSampler2", NULL, &sampler->desc, sizeof(*(&sampler->desc))); }
+    else
+-      ID3D12Device1_CreateSampler(device->dev, (D3D12_SAMPLER_DESC *)&sampler->desc,
++      { ID3D12Device1_CreateSampler(device->dev, (D3D12_SAMPLER_DESC *)&sampler->desc,
+                                   dzn_descriptor_heap_get_cpu_handle(heap, desc_offset));
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateSampler", NULL, &sampler->desc, sizeof(*(&sampler->desc))); }
+ }
+ 
+ void
+@@ -1012,7 +1015,8 @@
+    struct dzn_image *image = container_of(iview->vk.image, struct dzn_image, vk);
+ 
+    if (writeable) {
+-      ID3D12Device1_CreateUnorderedAccessView(device->dev, image->res, NULL, &iview->uav_desc, view_handle);
++      { ID3D12Device1_CreateUnorderedAccessView(device->dev, image->res, NULL, &iview->uav_desc, view_handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateUnorderedAccessView (image)", image->res, &iview->uav_desc, sizeof(*(&iview->uav_desc))); }
+    } else if (cube_as_2darray &&
+               (iview->srv_desc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY ||
+                iview->srv_desc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURECUBE)) {
+@@ -1038,9 +1042,11 @@
+          srv_desc.Texture2DArray.ArraySize = 6;
+       }
+ 
+-      ID3D12Device1_CreateShaderResourceView(device->dev, image->res, &srv_desc, view_handle);
++      { ID3D12Device1_CreateShaderResourceView(device->dev, image->res, &srv_desc, view_handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateShaderResourceView (cube)", image->res, &srv_desc, sizeof(*(&srv_desc))); }
+    } else {
+-      ID3D12Device1_CreateShaderResourceView(device->dev, image->res, &iview->srv_desc, view_handle);
++      { ID3D12Device1_CreateShaderResourceView(device->dev, image->res, &iview->srv_desc, view_handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateShaderResourceView (image)", image->res, &iview->srv_desc, sizeof(*(&iview->srv_desc))); }
+    }
+ }
+ 
+@@ -1055,9 +1061,11 @@
+       dzn_descriptor_heap_get_cpu_handle(heap, desc_offset);
+ 
+    if (writeable)
+-      ID3D12Device1_CreateUnorderedAccessView(device->dev, bview->buffer->res, NULL, &bview->uav_desc, view_handle);
++      { ID3D12Device1_CreateUnorderedAccessView(device->dev, bview->buffer->res, NULL, &bview->uav_desc, view_handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateUnorderedAccessView (buffer view)", bview->buffer->res, &bview->uav_desc, sizeof(*(&bview->uav_desc))); }
+    else
+-      ID3D12Device1_CreateShaderResourceView(device->dev, bview->buffer->res, &bview->srv_desc, view_handle);
++      { ID3D12Device1_CreateShaderResourceView(device->dev, bview->buffer->res, &bview->srv_desc, view_handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateShaderResourceView (buffer view)", bview->buffer->res, &bview->srv_desc, sizeof(*(&bview->srv_desc))); }
+ }
+ 
+ void
+@@ -1082,7 +1090,8 @@
+          .BufferLocation = info->buffer->gpuva + info->offset,
+          .SizeInBytes = MIN2(ALIGN_POT(size, 256), D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 4 * sizeof(float)),
+       };
+-      ID3D12Device1_CreateConstantBufferView(device->dev, &cbv_desc, view_handle);
++      { ID3D12Device1_CreateConstantBufferView(device->dev, &cbv_desc, view_handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateConstantBufferView", info->buffer->res, &cbv_desc, sizeof(*(&cbv_desc))); }
+    } else if (writeable) {
+       D3D12_UNORDERED_ACCESS_VIEW_DESC uav_desc = {
+          .Format = DXGI_FORMAT_R32_TYPELESS,
+@@ -1093,7 +1102,8 @@
+             .Flags = D3D12_BUFFER_UAV_FLAG_RAW,
+          },
+       };
+-      ID3D12Device1_CreateUnorderedAccessView(device->dev, info->buffer->res, NULL, &uav_desc, view_handle);
++      { ID3D12Device1_CreateUnorderedAccessView(device->dev, info->buffer->res, NULL, &uav_desc, view_handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateUnorderedAccessView (buffer)", info->buffer->res, &uav_desc, sizeof(*(&uav_desc))); }
+    } else {
+       D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {
+          .Format = DXGI_FORMAT_R32_TYPELESS,
+@@ -1105,7 +1115,8 @@
+             .Flags = D3D12_BUFFER_SRV_FLAG_RAW,
+          },
+       };
+-      ID3D12Device1_CreateShaderResourceView(device->dev, info->buffer->res, &srv_desc, view_handle);
++      { ID3D12Device1_CreateShaderResourceView(device->dev, info->buffer->res, &srv_desc, view_handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateShaderResourceView (buffer)", info->buffer->res, &srv_desc, sizeof(*(&srv_desc))); }
+    }
+ }
+ 
+--- a/src/microsoft/vulkan/dzn_cmd_buffer.c
++++ b/src/microsoft/vulkan/dzn_cmd_buffer.c
+@@ -1786,7 +1786,8 @@
+       dsve->key = key;
+       dzn_descriptor_heap_pool_alloc_slots(&cmdbuf->dsvs.pool, device, 1, &heap, &slot);
+       dsve->handle = dzn_descriptor_heap_get_cpu_handle(heap, slot);
+-      ID3D12Device1_CreateDepthStencilView(device->dev, image->res, desc, dsve->handle);
++      { ID3D12Device1_CreateDepthStencilView(device->dev, image->res, desc, dsve->handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateDepthStencilView", image->res, desc, sizeof(*(desc))); }
+       _mesa_hash_table_insert(cmdbuf->dsvs.ht, &dsve->key, dsve);
+    } else {
+       dsve = he->data;
+@@ -1815,7 +1816,8 @@
+       rtve->key = key;
+       dzn_descriptor_heap_pool_alloc_slots(&cmdbuf->rtvs.pool, device, 1, &heap, &slot);
+       rtve->handle = dzn_descriptor_heap_get_cpu_handle(heap, slot);
+-      ID3D12Device1_CreateRenderTargetView(device->dev, image->res, desc, rtve->handle);
++      { ID3D12Device1_CreateRenderTargetView(device->dev, image->res, desc, rtve->handle);
++        dzn_lost_check((struct ID3D12Device *)device->dev, "CreateRenderTargetView", image->res, desc, sizeof(*(desc))); }
+       he = _mesa_hash_table_insert(cmdbuf->rtvs.ht, &rtve->key, rtve);
+    } else {
+       rtve = he->data;
+--- a/src/microsoft/vulkan/dzn_device.c
++++ b/src/microsoft/vulkan/dzn_device.c
+@@ -2084,7 +2084,12 @@
+       }
+    }
+ 
++   dzn_lost_check((struct ID3D12Device *)device->dev, "something before ExecuteCommandLists", NULL, NULL, 0);
+    ID3D12CommandQueue_ExecuteCommandLists(queue->cmdqueue, info->command_buffer_count, cmdlists);
++   if (dzn_lost_check((struct ID3D12Device *)device->dev, "ExecuteCommandLists", NULL, NULL, 0)) {
++      for (uint32_t i = 0; i < info->command_buffer_count; i++)
++         dzn_trace_dump(cmdlists[i], 200);
++   }
+ 
+    for (uint32_t i = 0; i < info->command_buffer_count; i++) {
+       struct dzn_cmd_buffer* cmd_buffer =

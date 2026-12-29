@@ -39,6 +39,7 @@ namespace vk
 	// Here: only for a copy whose render target the game read in the last second. Any other read still works: the fault
 	// handler asks the RSX thread to submit. LocalState/copy_submit: RPCS3's way (test runs).
 	bool g_uwp_copy_submit_always = false;
+	bool g_uwp_copy_submit_never = false; // LocalState/copy_submit_never: only when a read asks for it (test runs)
 	atomic_t<u64> g_uwp_primary_serial{1};
 	static std::array<atomic_t<u32>, 32> s_uwp_read_addr{};
 	static std::array<atomic_t<u64>, 32> s_uwp_read_time{};
@@ -1956,7 +1957,7 @@ void VKGSRender::uwp_submit_keep_cb()
 // A copy to guest memory is in the command buffer: submit it now, for a game thread that will read it?
 bool VKGSRender::uwp_submit_for_copy() const
 {
-	const bool now = vk::g_uwp_copy_submit_always || (m_current_command_buffer->flags & vk::command_buffer::cb_uwp_copy_wanted);
+	const bool now = vk::g_uwp_copy_submit_always || (!vk::g_uwp_copy_submit_never && (m_current_command_buffer->flags & vk::command_buffer::cb_uwp_copy_wanted));
 	(now ? rsx::g_uwp_copy_submits : rsx::g_uwp_copy_submits_saved)++;
 	return now;
 }

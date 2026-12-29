@@ -1170,6 +1170,20 @@ namespace rsx
 				return {};
 			}
 
+#ifdef RPCS3_UWP
+			if (rsx::g_uwp_tex_log > 0) [[unlikely]]
+			{
+				std::string text;
+				for (auto& obj : trampled_set.sections)
+				{
+					if (obj->get_context() == texture_upload_context::shader_read && !obj->is_dirty())
+						fmt::append(text, " 0x%x+0x%x (locked 0x%x+0x%x)", obj->get_section_base(), obj->get_section_size(), obj->get_locked_range().start, obj->get_locked_range().length());
+				}
+				if (!text.empty() && rsx::g_uwp_tex_log-- > 0)
+					rsx_log.notice("UWP tex drop: cause read %d write %d fbo %d, range 0x%x+0x%x:%s", cause.is_read(), cause == invalidation_cause::write || cause == invalidation_cause::deferred_write, cause.skip_fbos(), fault_range_in.start, fault_range_in.length(), text);
+			}
+#endif
+
 			// Fast code-path for keeping the fault range protection when not flushing anything
 			if (cause.keep_fault_range_protection() && cause.skip_flush() && !trampled_set.sections.empty())
 			{
@@ -3391,6 +3405,10 @@ namespace rsx
 			const address_range32 tex_range = address_range32::start_length(attributes.address, tex_size);
 			invalidate_range_impl_base(cmd, tex_range, invalidation_cause::read, {}, std::forward<Args>(extras)...);
 
+#ifdef RPCS3_UWP
+			if (rsx::g_uwp_tex_log > 0 && rsx::g_uwp_tex_log-- > 0) [[unlikely]]
+				rsx_log.notice("UWP tex up: 0x%x+0x%x %ux%u fmt 0x%x mips %u", attributes.address, tex_size, attributes.width, attributes.height, attributes.gcm_format, tex.get_exact_mipmap_count());
+#endif
 			// Upload from CPU. Note that sRGB conversion is handled in the FS
 			auto uploaded = upload_image_from_cpu(cmd, tex_range, attributes.width, attributes.height, attributes.depth, tex.get_exact_mipmap_count(), attributes.pitch, attributes.gcm_format,
 				texture_upload_context::shader_read, subresources_layout, extended_dimension, attributes.swizzled);

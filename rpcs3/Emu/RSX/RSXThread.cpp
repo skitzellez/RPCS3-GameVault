@@ -106,6 +106,8 @@ namespace rsx
 	atomic_t<u64> g_uwp_rt_readaheads = 0;
 	atomic_t<u64> g_uwp_line_copies[2]{};
 
+	atomic_t<s32> g_uwp_tex_log{0};
+
 	// Texture uploads of the RSX thread, for the performance log
 	struct uwp_upload_kind
 	{

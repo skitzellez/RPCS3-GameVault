@@ -1848,6 +1848,8 @@ namespace
 					vk::g_uwp_flush_spin = fs::is_file(g_local_dir + "flush_spin");
 					vk::g_uwp_tight_copies = fs::is_file(g_local_dir + "tight_copies");
 					vk::g_uwp_tex_pad = !fs::is_file(g_local_dir + "tex_upload_old");
+					if (static bool s_tex_log = false; s_tex_log != fs::is_file(g_local_dir + "tex_log"))
+						s_tex_log = !s_tex_log, rsx::g_uwp_tex_log = s_tex_log ? 400 : 0;
 					if (fs::file f{g_local_dir + "tex_deswizzle_min"})
 						vk::g_uwp_tex_gpu_deswizzle_min = static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10));
 					rsx::g_uwp_idle_reports = !fs::is_file(g_local_dir + "idle_reports_off");

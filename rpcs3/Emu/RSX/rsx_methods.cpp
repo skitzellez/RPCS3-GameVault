@@ -160,6 +160,9 @@ namespace rsx
 				RSX(ctx)->display_ctrl().on_flip_queued();
 
 				sys_rsx_context_attribute(ctx->id(), 0x103, index, arg, 0, 0);
+#ifdef RPCS3_UWP
+				uwp_user_cmd_test(ctx);
+#endif
 			}
 		};
 	}

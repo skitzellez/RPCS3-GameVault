@@ -1378,7 +1378,7 @@ namespace
 			if (fs::is_file(g_local_dir + "no_dzn_bufpool"))
 				_putenv_s("DZN_NO_BUFPOOL", "1");
 			// Dozen can cut descriptor heaps from shared blocks and hand them round, which ends most hiccups of 100 to 500 ms.
-			// OFF: with it Earth Defense Force 2025 hung the GPU while a mission loaded in 12 of 13 runs (the console then
+			// OFF: with it Earth Defense Force 2025 hung the GPU while a mission loaded in 10 of 11 runs (the console then
 			// ends the app), without it in none; each half alone lived, the cause is not known. For tests only:
 			// LocalState/heap_blocks turns it on, with the words cpu, gpu (leave out that half) or clear (do not wipe).
 			if (fs::file f{g_local_dir + "heap_blocks"})

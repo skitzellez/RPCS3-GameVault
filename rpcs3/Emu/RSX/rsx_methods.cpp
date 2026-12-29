@@ -86,6 +86,9 @@ namespace rsx
 	// thread, for games that do not use them; sys_event.cpp checks that every one arrives, in order.
 	static void uwp_user_cmd_test(context* ctx)
 	{
+		if (static u32 s_calls = 0; ++s_calls % 600 == 0 && g_uwp_user_cmd_test)
+			rsx_log.success("UWP user command test: flip %u, HLE %d, driver info 0x%x", s_calls, RSX(ctx)->isHLE, ctx->fw.driver_info);
+
 		if (!g_uwp_user_cmd_test || RSX(ctx)->isHLE || !ctx->fw.driver_info)
 			return;
 

@@ -77,9 +77,6 @@ namespace rsx
 		RSX(ctx)->on_frame_end(ctx, arg);
 		RSX(ctx)->request_emu_flip(ctx, arg);
 		vm::_ptr<atomic_t<u128>>(ctx->fw.label_addr + 0x10)->store(u128{});
-#ifdef RPCS3_UWP
-		uwp_user_cmd_test(ctx);
-#endif
 	}
 
 #ifdef RPCS3_UWP
@@ -146,6 +143,9 @@ namespace rsx
 			static void impl(context* ctx, u32 /*reg*/, u32 arg)
 			{
 				sys_rsx_context_attribute(ctx->id(), 0x102, index, arg, 0, 0);
+#ifdef RPCS3_UWP
+				uwp_user_cmd_test(ctx);
+#endif
 			}
 		};
 

@@ -95,7 +95,7 @@ namespace rsx
 		static u32 s_n = 0, s_frames = 0;
 		static u64 s_us = 0, s_worst = 0;
 		auto& handlers = vm::_ref<RsxDriverInfo>(ctx->fw.driver_info).handlers;
-		handlers = handlers | static_cast<u32>(SYS_RSX_EVENT_USER_CMD);
+		if (!(handlers & static_cast<u32>(SYS_RSX_EVENT_USER_CMD))) handlers.fetch_or(static_cast<u32>(SYS_RSX_EVENT_USER_CMD));
 
 		const u64 start = get_system_time();
 		for (u32 i = 0; i < 50; i++)

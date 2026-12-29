@@ -38,6 +38,28 @@ void uwp_gpu_prof_mark(const vk::command_buffer& cmd, std::string what, std::str
 	s_prof_marks.push_back({std::move(what), std::move(group)});
 }
 
+// Batches of the stamped frame: how many occlusion queries each has, in how many runs of neighbours, and when it was sent
+static std::string s_prof_batches;
+
+void uwp_gpu_prof_batch(u32 query)
+{
+	static u32 s_n = 0, s_runs = 0, s_last_q = 0;
+	static u64 s_t0 = 0;
+
+	if (query != umax)
+	{
+		s_runs += !s_n || query != s_last_q + 1;
+		s_last_q = query, s_n++;
+		return;
+	}
+
+	const u64 now = get_system_time();
+	if (s_prof_batches.empty())
+		s_t0 = now;
+	fmt::append(s_prof_batches, " [+%.1f ms: %u queries in %u runs, stamp %u]", (now - s_t0) / 1000., s_n, s_runs, ::size32(s_prof_marks));
+	s_n = s_runs = 0;
+}
+
 // Once per frame, in the first command buffer of the new frame, outside a render pass
 void uwp_gpu_prof_frame(const vk::render_device& dev, const vk::command_buffer& cmd)
 {
@@ -87,7 +109,7 @@ void uwp_gpu_prof_frame(const vk::render_device& dev, const vk::command_buffer& 
 		out += "\n single:";
 		for (u32 i = 0; i < single.size() && i < 16; i++)
 			fmt::append(out, "\n  %7.0f us #%u %s", single[i].first, single[i].second, s_prof_marks[single[i].second].what);
-		rsx_log.success("%s", out);
+		rsx_log.success("%s\n batches sent:%s", out, s_prof_batches);
 		return;
 	}
 
@@ -110,6 +132,7 @@ void uwp_gpu_prof_frame(const vk::render_device& dev, const vk::command_buffer& 
 
 	vkCmdResetQueryPool(cmd, s_prof_pool, 0, c_prof_max);
 	s_prof_marks.clear();
+	s_prof_batches.clear();
 	s_prof_state = 1;
 	g_uwp_gpu_prof_frame = true;
 	uwp_gpu_prof_mark(cmd, "start", "start");
@@ -577,7 +600,7 @@ namespace vk
 
 #ifdef RPCS3_UWP
 		if (g_uwp_gpu_prof_frame) [[unlikely]]
-			uwp_gpu_prof_mark(cmd, "between passes", "between passes (copies, clears, resolves, uploads)");
+			uwp_gpu_prof_mark(cmd, "before a pass", "before a pass (copies, clears, resolves; gap between batches)");
 #endif
 		vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
 		renderpass_info = { pass, target };

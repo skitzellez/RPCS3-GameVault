@@ -2769,6 +2769,12 @@ void VKGSRender::patch_transform_constants(rsx::context* /*ctx*/, u32 index, u32
 	}
 }
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_gpu_prof_frame; // VKRenderPass.cpp
+void uwp_gpu_prof_mark(const vk::command_buffer& cmd, std::string what, std::string group);
+void uwp_gpu_prof_batch(u32 query);
+#endif
+
 void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore wait_semaphore, VkSemaphore signal_semaphore, VkPipelineStageFlags pipeline_stage_flags)
 {
 	ensure(!m_queue_status.test_and_set(flush_queue_state::flushing));
@@ -2835,6 +2841,14 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore 
 
 		m_host_dma_ctrl->host_ctx()->on_label_release();
 	}
+
+#ifdef RPCS3_UWP
+	if (g_uwp_gpu_prof_frame) [[unlikely]]
+	{
+		uwp_gpu_prof_mark(*m_current_command_buffer, "last copies of a batch", "last copies of a batch");
+		uwp_gpu_prof_batch(u32{umax});
+	}
+#endif
 
 	m_current_command_buffer->end();
 	m_current_command_buffer->tag();

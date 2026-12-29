@@ -1017,6 +1017,7 @@ bool VKGSRender::bind_interpreter_texture_env()
 #ifdef RPCS3_UWP
 extern bool g_uwp_gpu_prof_frame; // VKRenderPass.cpp
 void uwp_gpu_prof_mark(const vk::command_buffer& cmd, std::string what, std::string group);
+void uwp_gpu_prof_batch(u32 query);
 #endif
 
 void VKGSRender::emit_geometry(u32 sub_index)
@@ -1105,6 +1106,10 @@ void VKGSRender::emit_geometry(u32 sub_index)
 
 		// Begin query
 		m_occlusion_query_manager->begin_query(*m_current_command_buffer, occlusion_id);
+#ifdef RPCS3_UWP
+		if (g_uwp_gpu_prof_frame) [[unlikely]]
+			uwp_gpu_prof_batch(occlusion_id);
+#endif
 
 		auto& data = m_occlusion_map[m_active_query_info->slot_index];
 		data.indices.push_back(occlusion_id);

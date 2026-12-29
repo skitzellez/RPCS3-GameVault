@@ -607,6 +607,7 @@ namespace uwp_frontend
 		host_info g_host;
 		atomic_t<bool> g_ready{false};
 		atomic_t<bool> g_in_game{false};
+		atomic_t<bool> g_booting{false}; // inside Emu.BootGame (g_in_game comes after it for games started from Game Vault)
 		atomic_t<bool> g_paused_by_menu{false}; // the pause menu paused the emulator
 		atomic_t<bool> g_paused_by_suspend{false}; // suspend_game() paused the emulator
 
@@ -886,6 +887,19 @@ namespace uwp_frontend
 			g_data_serial++;
 		}
 
+		// The list of games is not needed while one runs, and opening every disc image on a USB hard drive (~5 s each) took
+		// the drive away from the game that was loading from it: one player's log had 24 images opened during the first
+		// two minutes of Soulcalibur V, with pictures standing still for up to 10 s.
+		void wait_while_in_game()
+		{
+			if (!g_in_game && !g_booting)
+				return;
+			ui_log.notice("UI: the games scan waits until the game ends");
+			while (g_in_game || g_booting)
+				std::this_thread::sleep_for(std::chrono::seconds(1));
+			ui_log.notice("UI: the games scan goes on");
+		}
+
 		void scan_worker()
 		{
 			// Disk scans over brokered FromApp file APIs; keep them behind a running game.
@@ -951,6 +965,7 @@ namespace uwp_frontend
 			// firmware, packages and licenses in the root, PS3/UPDATE/, PKG/, packages/ and exdata/.
 			for (char d = 'D'; d <= 'Z'; d++)
 			{
+				wait_while_in_game();
 				const std::string root = fmt::format("%c:/", d);
 				if (!fs::is_dir(root))
 					continue;
@@ -963,6 +978,7 @@ namespace uwp_frontend
 					{
 						if (e.name == "." || e.name == "..")
 							continue;
+						wait_while_in_game();
 						if (e.is_directory && dir != root)
 							add_game_folder(games, dir + e.name, drive);
 						else if (!e.is_directory && upper_ext(e.name) == ".ISO")
@@ -3377,7 +3393,9 @@ namespace uwp_frontend
 
 		ui_log.notice("UWP: booting '%s'", path);
 		const bool is_dir = fs::is_dir(path);
+		g_booting = true;
 		const game_boot_result result = Emu.BootGame(path, "", !is_dir);
+		g_booting = false;
 		if (result != game_boot_result::no_errors)
 		{
 			ui_log.error("UWP: boot failed: %s", result);

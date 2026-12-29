@@ -2289,24 +2289,37 @@ namespace
 			return;
 
 		reports++;
-		std::string out = fmt::format("UWP stall: no new frame for %.0fs (frame %u):", idle / 100.0, serial);
-		idm::select<named_thread<ppu_thread>>([&](u32, ppu_thread& ppu)
+		// In pieces: Game Vault keeps the first 2 KB of a log line, so players' logs lost everything after thread 17
+		std::string out;
+		const auto flush = [&out](usz limit)
 		{
-			const char* func = ppu.current_function;
-			fmt::append(out, "\n  %s: cia=0x%x state=%s func=%s last=%s", ppu.get_name(), ppu.cia, +ppu.state,
-				func ? func : "-", ppu.last_function ? ppu.last_function : "-");
-		});
-		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
-		{
-			fmt::append(out, "\n  %s: pc=0x%x state=%s", spu.get_name(), spu.pc, +spu.state);
-		});
+			if (out.size() > limit)
+			{
+				sys_log.always()("UWP stall:%s", out);
+				out.clear();
+			}
+		};
+		sys_log.always()("UWP stall: no new frame for %.0fs (frame %u):", idle / 100.0, serial);
 		if (const auto render = rsx::get_current_renderer(); render && render->ctrl)
 		{
 			fmt::append(out, "\n  RSX: get=0x%x put=0x%x last semaphore 0x%x (cmd at 0x%x)", +render->ctrl->get, +render->ctrl->put,
 				render->last_sema_addr, render->last_sema_cmd);
 			fmt::append(out, "\n  RSX: %s", rsx::uwp_rsx_stall_text(render));
 		}
-		sys_log.always()("%s", out);
+		flush(0);
+		idm::select<named_thread<ppu_thread>>([&](u32, ppu_thread& ppu)
+		{
+			const char* func = ppu.current_function;
+			fmt::append(out, "\n  %s: cia=0x%x state=%s func=%s last=%s", ppu.get_name(), ppu.cia, +ppu.state,
+				func ? func : "-", ppu.last_function ? ppu.last_function : "-");
+			flush(1500);
+		});
+		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
+		{
+			fmt::append(out, "\n  %s: pc=0x%x state=%s", spu.get_name(), spu.pc, +spu.state);
+			flush(1500);
+		});
+		flush(0);
 	}
 
 	// The newest frame from the emulator, uploaded into a texture of the shell's device; shared by the

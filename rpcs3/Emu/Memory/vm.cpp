@@ -8,6 +8,10 @@
 #include "Emu/CPU/CPUThread.h"
 #include "Emu/RSX/RSXThread.h"
 #include "Emu/Cell/SPURecompiler.h"
+#ifdef RPCS3_UWP
+#include "Emu/Cell/PPUThread.h"
+extern "C" __declspec(dllimport) void* __stdcall GetModuleHandleW(const wchar_t*);
+#endif
 #include "Emu/perf_meter.hpp"
 #include <deque>
 #include <span>
@@ -447,14 +451,57 @@ namespace vm
 		}
 	}
 
+#ifdef RPCS3_UWP
+	// Hand-off timing (LocalState/handoff_stats): the exclusive lock stops every SPU atomic write in the game while it is
+	// held. Who held it, or kept an SPU/PPU write waiting, for 5-10 ms and more goes to the log.
+	static u64 g_uwp_wlock_since = 0; // these three: written by the exclusive holder only
+	static u64 g_uwp_wlock_waited = 0;
+	static const void* g_uwp_wlock_from = nullptr;
+
+	static std::string uwp_wlock_who()
+	{
+		std::string out = thread_ctrl::get_current() ? thread_ctrl::get_name() : std::string("host thread");
+		if (const auto ppu = cpu_thread::get_current<ppu_thread>())
+			fmt::append(out, " in %s (cia 0x%x)", ppu->current_function ? ppu->current_function : ppu->last_function ? ppu->last_function : "-", ppu->cia);
+		return out;
+	}
+
+	// ~writer_lock (SPUThread.cpp): before = true while still held, then after the release
+	void uwp_wlock_release(bool before) noexcept
+	{
+		static thread_local u64 s_since, s_waited;
+		static thread_local const void* s_from;
+
+		if (before)
+		{
+			s_since = std::exchange(g_uwp_wlock_since, 0), s_waited = g_uwp_wlock_waited, s_from = g_uwp_wlock_from;
+			return;
+		}
+
+		if (const u64 held = s_since ? get_system_time() - s_since : 0; held >= 5'000)
+			vm_log.warning("UWP memory lock (stops every SPU write) held %u us (waited %u us for it) by %s, from exe+0x%x", held, s_waited, uwp_wlock_who(),
+				reinterpret_cast<uptr>(s_from) - reinterpret_cast<uptr>(GetModuleHandleW(nullptr)));
+		s_since = 0;
+	}
+#endif
+
 	writer_lock::writer_lock() noexcept
 		: writer_lock(0, nullptr, 1)
 	{
+#ifdef RPCS3_UWP
+		if (g_uwp_handoff) [[unlikely]]
+			g_uwp_wlock_from = __builtin_return_address(0);
+#endif
 	}
 
 	writer_lock::writer_lock(u32 const addr, atomic_t<u64, 128>* range_lock, u32 const size, u64 const flags) noexcept
 		: range_lock(range_lock)
 	{
+#ifdef RPCS3_UWP
+		const u64 uwp_t0 = g_uwp_handoff ? get_system_time() : 0;
+		u64 uwp_t1 = 0, uwp_t2 = 0;
+		std::string uwp_ppu;
+#endif
 		if (cpu_thread* cpu = cpu_thread::get_current(); cpu && cpu->get_class() == thread_class::ppu)
 		{
 			// cpu_flag::wait must be added by the caller
@@ -513,6 +560,15 @@ namespace vm
 				std::this_thread::yield();
 			}
 		}
+
+#ifdef RPCS3_UWP
+		if (uwp_t0) [[unlikely]]
+		{
+			uwp_t1 = get_system_time();
+			if (!range_lock)
+				g_uwp_wlock_since = uwp_t1, g_uwp_wlock_waited = uwp_t1 - uwp_t0, g_uwp_wlock_from = __builtin_return_address(0);
+		}
+#endif
 
 		if (range_lock)
 		{
@@ -588,12 +644,28 @@ namespace vm
 			{
 				if (auto ptr = +*lock)
 				{
+#ifdef RPCS3_UWP
+					const u64 uwp_p0 = uwp_t0 ? get_system_time() : 0;
+					if (!uwp_t2)
+						uwp_t2 = uwp_p0;
+#endif
 					while (!(ptr->state & cpu_flag::wait))
 					{
 						utils::pause();
 					}
+#ifdef RPCS3_UWP
+					if (const u64 us = uwp_p0 ? get_system_time() - uwp_p0 : 0; us >= 5'000) [[unlikely]]
+					{
+						const auto ppu = ptr->try_get<ppu_thread>();
+						fmt::append(uwp_ppu, " %s cia 0x%x (%s) %u us", ptr->get_name(), ppu ? ppu->cia : 0, ppu && ppu->current_function ? ppu->current_function : "game code", us);
+					}
+#endif
 				}
 			}
+#ifdef RPCS3_UWP
+			if (uwp_t0 && get_system_time() - uwp_t0 >= 10'000) [[unlikely]]
+				vm_log.warning("UWP memory write at 0x%x waited %u us for the lock (%s), then %u us for others' ranges; PPU threads:%s", addr, uwp_t1 - uwp_t0, uwp_wlock_who(), uwp_t2 ? uwp_t2 - uwp_t1 : 0, uwp_ppu);
+#endif
 		}
 	}
 

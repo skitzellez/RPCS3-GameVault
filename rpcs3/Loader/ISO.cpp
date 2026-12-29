@@ -6,6 +6,12 @@
 #include "Emu/system_utils.hpp"
 #include "Emu/System.h"
 #include "Crypto/utils.h"
+#ifdef RPCS3_UWP
+#include "Emu/Cell/lv2/sys_time.h"
+#include "Emu/RSX/Overlays/overlay_message.h"
+
+#include <functional>
+#endif
 
 #include <chrono>
 #include <thread>
@@ -831,6 +837,33 @@ iso_file_encrypted::iso_file_encrypted(fs::file&& image, const std::string& path
 {
 }
 
+#ifdef RPCS3_UWP
+// Game Vault: where the image was cut short by an unfinished copy, the game waits forever for data that never comes
+// (God of War Collection, Marvel: Ultimate Alliance, GTA V in players' logs). Tell the player, at most once a minute.
+static void uwp_note_failed_read(const fs::file& image, const std::string& name, u64 offset, u64 size)
+{
+	const u64 image_size = image ? image.size() : 0;
+	const bool cut_short = image_size && offset + size > image_size;
+
+	iso_log.error("UWP: read of '%s' failed at 0x%llx + 0x%llx, the image is 0x%llx bytes: %s", name, offset, size, image_size, cut_short ? "cut short" : "drive error");
+
+	if (!Emu.IsRunning())
+	{
+		return;
+	}
+
+	static atomic_t<u64> s_told{0};
+	const u64 now = get_system_time();
+
+	if (const u64 last = s_told; (!last || now - last > 60'000'000) && s_told.compare_and_swap_test(last, now))
+	{
+		rsx::overlays::queue_message(std::string(cut_short
+			? "This game file is not complete: a part the game needs is missing. Copy the game to your drive again."
+			: "The drive with this game could not be read. Check the drive and its cable, then start the game again."), 20'000'000);
+	}
+}
+#endif
+
 u64 iso_file_encrypted::read_at(u64 offset, void* buffer, u64 size)
 {
 	// IMPORTANT NOTES:
@@ -913,6 +946,9 @@ u64 iso_file_encrypted::read_at(u64 offset, void* buffer, u64 size)
 		{
 			iso_log.error("read_at: %s: Error reading from file - O: %llu (%llu), S: %llu/%llu/%llu (%llu), TR: %llu", m_meta.name,
 				offset, first_sec.address_aligned, first_sec.size_aligned, max_size, size, total_size, total_read);
+#ifdef RPCS3_UWP
+			uwp_note_failed_read(m_file, m_meta.name, first_sec.address_aligned, first_sec.size_aligned);
+#endif
 
 			return 0;
 		}
@@ -988,6 +1024,9 @@ u64 iso_file_encrypted::read_at(u64 offset, void* buffer, u64 size)
 		iso_log.error("read_at: %s: Error reading from file - O: %llu (%llu), S: %llu/%llu/%llu (%llu), TR: %llu/%llu", m_meta.name,
 			offset, first_sec.address_aligned, last_sec.size_aligned, max_size, size, total_size,
 			total_read, ISO_SECTOR_SIZE + ISO_SECTOR_SIZE + (sector_count - 2) * ISO_SECTOR_SIZE);
+#ifdef RPCS3_UWP
+		uwp_note_failed_read(m_file, m_meta.name, last_sec.address_aligned, last_sec.size_aligned);
+#endif
 
 		return 0;
 	}
@@ -1372,6 +1411,66 @@ iso_archive::iso_archive(const std::string& path)
 		return;
 	}
 }
+
+#ifdef RPCS3_UWP
+u64 iso_archive::uwp_missing_bytes(std::string& first_file, u64& needed) const
+{
+	needed = 0;
+
+	const fs::file image(m_path);
+	const u64 have = image ? image.size() : 0;
+
+	if (!have || !is_valid())
+	{
+		return 0;
+	}
+
+	u64 first_offset = umax;
+
+	const std::function<void(const iso_fs_node&, const std::string&)> walk = [&](const iso_fs_node& node, const std::string& path)
+	{
+		for (const auto& child : node.children)
+		{
+			const auto& meta = child->metadata;
+
+			// Nothing in a game reads the firmware update of its disc, and some tools take it out of the image
+			if (meta.name == "." || meta.name == ".." || (path.empty() && meta.name == "PS3_UPDATE"))
+			{
+				continue;
+			}
+
+			if (meta.is_directory)
+			{
+				walk(*child, path + meta.name + "/");
+				continue;
+			}
+
+			for (const auto& extent : meta.extents)
+			{
+				const u64 start = extent.start * ISO_SECTOR_SIZE;
+				const u64 end = start + extent.size;
+
+				if (!extent.size)
+				{
+					continue;
+				}
+
+				needed = std::max(needed, end);
+
+				if (end > have && start < first_offset)
+				{
+					first_offset = start;
+					first_file = path + meta.name;
+				}
+			}
+		}
+	};
+
+	walk(m_root, {});
+
+	return needed > have ? needed - have : 0;
+}
+#endif
 
 bool iso_archive::set_disc_key(const std::array<u8, 16>& disc_key)
 {
@@ -1791,6 +1890,9 @@ u64 iso_file::read_at(u64 offset, void* buffer, u64 size)
 		{
 			iso_log.error("read_at: %s: Error reading from file - O: %llu (%llu), S: %llu/%llu (%llu), TR: %llu", m_meta.name,
 				offset, archive_first_offset, max_size, size, total_size, total_read);
+#ifdef RPCS3_UWP
+			uwp_note_failed_read(m_file, m_meta.name, archive_first_offset, max_size);
+#endif
 
 			return 0;
 		}
@@ -2118,6 +2220,10 @@ std::unique_ptr<fs::dir_base> iso_device::open_dir(const std::string& path)
 // Set while an image is loaded, so that a boot failing over its decryption key can be told apart
 static atomic_t<iso_key_status> s_iso_key_status = iso_key_status::OK;
 
+#ifdef RPCS3_UWP
+atomic_t<u64> g_uwp_iso_missing{0};
+#endif
+
 void load_iso(const std::string& path)
 {
 	sys_log.notice("Loading ISO '%s'", path);
@@ -2125,6 +2231,21 @@ void load_iso(const std::string& path)
 	stx::shared_ptr<iso_device> device = stx::make_shared<iso_device>(path);
 
 	s_iso_key_status = device->get_key_status();
+
+#ifdef RPCS3_UWP
+	if (!fs::get_optical_raw_device(path))
+	{
+		std::string first_file;
+		u64 needed = 0;
+		const u64 missing = device->uwp_missing_bytes(first_file, needed);
+		g_uwp_iso_missing = missing;
+
+		if (missing)
+		{
+			sys_log.error("UWP: this image is cut short: %llu of %llu bytes are missing, the first file hit is '%s': '%s'", missing, needed, first_file, path);
+		}
+	}
+#endif
 
 	// Game Vault: an encrypted image with no ".dkey"/".key" for it is read back through the disc key ("D1") of an IRD
 	// file next to it, as players usually keep one with their image: first "<image name>.ird", then any ".ird" of the
@@ -2194,6 +2315,9 @@ void unload_iso()
 	sys_log.notice("Unloading ISO");
 
 	s_iso_key_status = iso_key_status::OK;
+#ifdef RPCS3_UWP
+	g_uwp_iso_missing = 0;
+#endif
 
 	fs::set_virtual_device("iso_overlay_fs_dev", stx::shared_ptr<iso_device>());
 }

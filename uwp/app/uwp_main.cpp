@@ -77,6 +77,7 @@
 #include <vector>
 #include <unordered_map>
 // Game Vault: fsr=1 in the start link (uwp_xaml.cpp reads it, uwp_main.cpp applies it)
+extern atomic_t<u64> g_uwp_iso_missing; // ISO.cpp: bytes missing at the end of the loaded disc image
 extern std::atomic<bool> g_gv_link_fsr;
 extern std::atomic<int> g_gv_link_fsr_pct;   // fsrs=<percent>: Game Vault's FSR strength
 
@@ -2263,6 +2264,16 @@ namespace
 			last_serial = serial;
 			last_change = ticks;
 			reports = 0;
+
+			// The game's file was not copied completely: say so once its first pictures are there (it may run for hours
+			// before it needs the missing part, or never start)
+			if (serial > 30 && g_uwp_iso_missing)
+			{
+				const u64 missing = g_uwp_iso_missing.exchange(0);
+				rsx::overlays::queue_message(fmt::format("This game file is not complete: %.1f GB is missing at the end. The game may stop or freeze. Copy it to your drive again.",
+					std::max(missing / 1e9, 0.1)), 20'000'000);
+			}
+
 			s_frame_at = now_us, s_sampled = false;
 			s_cpu_at_frame.clear();
 			idm::select<named_thread<ppu_thread>>([&](u32 id, named_thread<ppu_thread>& ppu) { s_cpu_at_frame[id] = thread_ctrl::get_cpu_time_us(ppu); });

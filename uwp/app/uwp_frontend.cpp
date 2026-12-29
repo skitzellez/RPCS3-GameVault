@@ -1120,6 +1120,13 @@ namespace uwp_frontend
 			return title_id.size() == 9 && ::utils::isalpha(title_id[0]);
 		}
 
+		// The built-in settings of a game (get_database_config, uwp_main.cpp), empty if it has none.
+		YAML::Node built_in_game_config(const std::string& title_id)
+		{
+			const std::string db = g_emu_callbacks.get_database_config ? g_emu_callbacks.get_database_config(title_id) : std::string();
+			return db.empty() ? YAML::Node(YAML::NodeType::Map) : load_yaml_map(db);
+		}
+
 		// Main thread: saves one setting changed while a game runs. g_cfg then also holds the game's own settings (its
 		// custom config or the built-in ones), so writing all of g_cfg would make them everyone's. When the game has
 		// that setting of its own it is changed there; otherwise in config.yml, on a copy read from the file.
@@ -1139,6 +1146,15 @@ namespace uwp_frontend
 							ui_log.notice("UI: %s = %s saved for %s", fmt::merge(names, "/"), value, title_id);
 						return;
 					}
+				}
+				else if (YAML::Node built_in = built_in_game_config(title_id); yaml_has(built_in, names))
+				{
+					// config.yml would not change it for this game: its built-in settings, with this one changed, become its own
+					yaml_set(built_in, names, 0, value);
+					fs::create_path(rpcs3::utils::get_custom_config_dir());
+					if (write_config_file(path, yaml_text(built_in)))
+						ui_log.notice("UI: %s = %s saved for %s, with its built-in settings", fmt::merge(names, "/"), value, title_id);
+					return;
 				}
 			}
 
@@ -4267,7 +4283,8 @@ namespace uwp_frontend
 		const std::string value = item.node->to_string();
 		// Only what differs from config.yml (g_cfg out of a game) is the game's own.
 		const cfg::_base* global = find_node(&g_cfg, names);
-		if (global && global->to_string() == value)
+		// A built-in setting of the game stays in its own settings: removed, the built-in value would come back.
+		if (global && global->to_string() == value && !yaml_has(built_in_game_config(gs.title_id), names))
 			yaml_remove(gs.own, names, 0);
 		else
 			yaml_set(gs.own, names, 0, value);

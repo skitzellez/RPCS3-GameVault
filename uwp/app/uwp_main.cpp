@@ -1216,7 +1216,26 @@ namespace
 				}
 			}
 
-			return {};
+			// Picture settings from RPCS3's public list of recommended settings per game (made by its testers), for the games
+			// not listed above: without Write Color Buffers and the like they draw black, white or missing parts. Players' logs
+			// 12-08..12-29: half of the games they play are in it (The Last of Us, GTA V, God of War III, Killzone 2,
+			// MotorStorm...). An empty LocalState/no_game_list file switches it off (test runs).
+			struct listed_game { char serial[10]; u8 flags; };
+			static constexpr listed_game s_listed[]
+			{
+#include "uwp_game_settings.inc"
+			};
+			const auto it = std::lower_bound(std::begin(s_listed), std::end(s_listed), title_id, [](const listed_game& g, const std::string& id) { return id.compare(g.serial) > 0; });
+			if (it == std::end(s_listed) || title_id != it->serial || fs::is_file(g_local_dir + "no_game_list"))
+				return {};
+
+			static constexpr const char* s_names[] = {"Write Color Buffers", "Read Color Buffers", "Write Depth Buffer", "Read Depth Buffer", "Handle RSX Memory Tiling"};
+			std::string yaml = "Video:\n";
+			for (usz i = 0; i < std::size(s_names); i++)
+				if (it->flags & (1 << i))
+					fmt::append(yaml, "  %s: true\n", s_names[i]);
+			sys_log.always()("UWP: %s: picture settings from RPCS3's game list:\n%s", title_id, yaml);
+			return yaml;
 		};
 
 		// Desktop resolves paths with Qt's canonicalFilePath (forward slashes, no trailing slash,

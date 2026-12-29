@@ -80,6 +80,16 @@ namespace
 	std::map<std::string, f64> s_frame_alone; // this frame: ms with one SPU working, by what it ran
 	atomic_t<u64> s_flip_at{0};
 
+	// What every SPU does in the late part of a slow frame (from 40 ms on), run-length coded; logged for a few hitches per 10 s
+	struct late_track
+	{
+		std::string name, text, last;
+		f64 from = 0;
+		u32 parts = 0;
+	};
+	std::map<u32, late_track> s_late;
+	u32 s_late_left = 3;
+
 	u32 ls32(const spu_thread& spu, u32 addr)
 	{
 		return *reinterpret_cast<const be_t<u32>*>(spu.ls + addr);
@@ -357,9 +367,36 @@ void uwp_chain_tick()
 		return;
 
 	std::vector<std::pair<std::string, u32>> running;
-	idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
+	const f64 late_at = (now - flip) / 1000.;
+	idm::select<named_thread<spu_thread>>([&](u32 id, spu_thread& spu)
 	{
 		const auto st = +spu.state;
+		if (late_at >= 40 && late_at < 400 && spu.ls)
+		{
+			// <task or kernel>@<LS address / 256>, w = waiting, site = C++ path (kind << 16 | command/channel), r = reservation, ea = last MFC address
+			bool k;
+			std::string l = spu_label(spu, k);
+			if (const usz t = l.find(" taskset"); t != umax && !k)
+				l = "w" + l.substr(4, 2) + l.substr(l.find(" task ", t) + 1, 8);
+			else
+				l = k ? "kernel" : l.substr(0, 16);
+			const u32 site = atomic_storage<u32>::load(spu.uwp_site);
+			std::string what = fmt::format("%s@%x%s%s", l, spu.pc >> 8, st & cpu_flag::wait ? " w" : "", ::is_stopped(st) || ::is_paused(st) ? " stop" : "");
+			if (site)
+				fmt::append(what, " s%x", site);
+			if (site || st & cpu_flag::wait)
+				fmt::append(what, " r%x ea%x", spu.raddr, spu.ch_mfc_cmd.eal);
+			std::lock_guard lock(s_mutex);
+			auto& t = s_late[id];
+			if (t.name.empty())
+				t.name = spu.get_name();
+			if (t.last != what)
+			{
+				if (!t.last.empty() && t.parts++ < 40)
+					fmt::append(t.text, " %.0f:%s", t.from, t.last);
+				t.last = std::move(what), t.from = late_at;
+			}
+		}
 		if (::is_stopped(st) || ::is_paused(st) || st & cpu_flag::wait || !spu.ls)
 			return;
 		bool idle;
@@ -422,7 +459,20 @@ void uwp_chain_tick()
 std::string uwp_chain_flip(bool log)
 {
 	std::lock_guard lock(s_mutex);
-	s_flip_at = get_system_time();
+	const u64 flip_now = get_system_time(), flip_before = s_flip_at;
+	if (!s_late.empty())
+	{
+		if (flip_now - flip_before >= 80'000 && s_late_left)
+		{
+			s_late_left--;
+			std::string late;
+			for (const auto& [id, t] : s_late)
+				fmt::append(late, "\n  %s:%s %.0f:%s", t.name, t.text, t.from, t.last);
+			sys_log.always()("UWP late frame (%u ms), SPUs from 40 ms on:%s", (flip_now - flip_before) / 1000, late);
+		}
+		s_late.clear();
+	}
+	s_flip_at = flip_now;
 	std::string out;
 	if (log && !s_frame_alone.empty())
 		out = " | only one SPU working: " + top_text(s_frame_alone, 3, 1., " ms");
@@ -434,6 +484,7 @@ std::string uwp_chain_flip(bool log)
 void uwp_chain_report(f64 nf)
 {
 	std::lock_guard lock(s_mutex);
+	s_late_left = 3;
 
 	std::vector<std::pair<f64, std::string>> v;
 	for (const auto& [name, st] : s_labels)

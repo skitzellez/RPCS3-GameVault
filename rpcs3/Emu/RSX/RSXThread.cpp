@@ -220,7 +220,7 @@ namespace rsx
 		// What the game may be polling: labels 64-255 that are set, waiting occlusion reports, and the last commands
 		if (rsx && rsx->fifo_ctrl && rsx->get_context())
 		{
-			fmt::append(out, ", reports waiting %d", rsx->zcull_ctrl && rsx->zcull_ctrl->has_pending());
+			fmt::append(out, ", reports waiting %d", const_cast<thread*>(rsx)->zcull().has_pending());
 
 			if (const u32 labels = rsx->get_context()->fw.label_addr; labels && vm::check_addr(labels, vm::page_readable, 4096))
 			{

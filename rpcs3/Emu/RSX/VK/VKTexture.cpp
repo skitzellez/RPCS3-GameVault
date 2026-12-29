@@ -132,10 +132,30 @@ namespace vk
 		copy.imageSubresource.mipLevel++;
 	}
 
+#ifdef RPCS3_UWP
+	bool g_uwp_tight_copies = false;
+
+	u32 uwp_scratch_pitch(u32 pitch, u32 texel_bytes, VkImageAspectFlags aspect)
+	{
+		if (g_uwp_tight_copies || !texel_bytes || 256 % texel_bytes)
+			return pitch;
+		return utils::align<u32>(pitch, (aspect & (VK_IMAGE_ASPECT_STENCIL_BIT | VK_IMAGE_ASPECT_DEPTH_BIT)) ? 256 * texel_bytes : 256);
+	}
+
+	// Offset of a depth or stencil plane: 512 is what D3D12 takes as it is, 256 if the buffer has no room for that
+	static u32 uwp_plane_align(const vk::buffer* buf, u64 end)
+	{
+		return !g_uwp_tight_copies && end + 1024 <= buf->size() ? 512 : 256;
+	}
+#endif
+
 	u64 calculate_working_buffer_size(u64 base_size, VkImageAspectFlags aspect)
 	{
 		if (aspect & (VK_IMAGE_ASPECT_STENCIL_BIT | VK_IMAGE_ASPECT_DEPTH_BIT))
 		{
+#ifdef RPCS3_UWP
+			base_size += 1024; // room for the plane alignment
+#endif
 			return (base_size * 3);
 		}
 		else
@@ -192,7 +212,12 @@ namespace vk
 			const u32 packed16_length = out_w * out_h * 2;
 
 			const auto data_offset = u32(region.bufferOffset);
-			const auto z32_offset = utils::align<u32>(data_offset + packed16_length, 256);
+#ifdef RPCS3_UWP
+			const u32 plane_align = uwp_plane_align(dst, u64{data_offset} + packed16_length + packed32_length);
+#else
+			constexpr u32 plane_align = 256;
+#endif
+			const auto z32_offset = utils::align<u32>(data_offset + packed16_length, plane_align);
 
 			const auto allocation_end = z32_offset + packed32_length;
 			ensure(dst->size() >= allocation_end);
@@ -249,8 +274,13 @@ namespace vk
 			const u32 in_stencil_size = out_w * out_h;
 
 			const auto data_offset = u32(region.bufferOffset);
-			const auto z_offset = utils::align<u32>(data_offset + packed_length, 256);
-			const auto s_offset = utils::align<u32>(z_offset + in_depth_size, 256);
+#ifdef RPCS3_UWP
+			const u32 plane_align = uwp_plane_align(dst, u64{data_offset} + packed_length + in_depth_size + in_stencil_size);
+#else
+			constexpr u32 plane_align = 256;
+#endif
+			const auto z_offset = utils::align<u32>(data_offset + packed_length, plane_align);
+			const auto s_offset = utils::align<u32>(z_offset + in_depth_size, plane_align);
 
 			const auto allocation_end = s_offset + in_stencil_size;
 			ensure(dst->size() >= allocation_end);
@@ -357,7 +387,12 @@ namespace vk
 			const u32 packed16_length = out_w * out_h * 2;
 
 			const auto data_offset = u32(region.bufferOffset);
-			const auto z32_offset = utils::align<u32>(data_offset + packed16_length, 256);
+#ifdef RPCS3_UWP
+			const u32 plane_align = uwp_plane_align(src, u64{data_offset} + packed16_length + packed32_length);
+#else
+			constexpr u32 plane_align = 256;
+#endif
+			const auto z32_offset = utils::align<u32>(data_offset + packed16_length, plane_align);
 
 			const auto allocation_end = z32_offset + packed32_length;
 			ensure(src->size() >= allocation_end);
@@ -401,8 +436,13 @@ namespace vk
 			const u32 in_stencil_size = out_w * out_h;
 
 			const auto data_offset = u32(region.bufferOffset);
-			const auto z_offset = utils::align<u32>(data_offset + packed_length, 256);
-			const auto s_offset = utils::align<u32>(z_offset + in_depth_size, 256);
+#ifdef RPCS3_UWP
+			const u32 plane_align = uwp_plane_align(src, u64{data_offset} + packed_length + in_depth_size + in_stencil_size);
+#else
+			constexpr u32 plane_align = 256;
+#endif
+			const auto z_offset = utils::align<u32>(data_offset + packed_length, plane_align);
+			const auto s_offset = utils::align<u32>(z_offset + in_depth_size, plane_align);
 
 			const auto allocation_end = s_offset + in_stencil_size;
 			ensure(src->size() >= allocation_end); // "Out of memory (compute heap). Lower your resolution scale setting."
@@ -518,7 +558,25 @@ namespace vk
 
 		for (u32 remaining_levels = mip_layers.mipmap_count; remaining_levels > 0; remaining_levels--)
 		{
+#ifdef RPCS3_UWP
+			u32 src_pitch = src_texel_size * src_copy.imageExtent.width;
+			if (const u32 dst_texel_size = vk::get_format_texel_width(dst->info.format);
+				dst_texel_size && src_pitch == dst_texel_size * dst_copy.imageExtent.width && src_copy.imageExtent.height == dst_copy.imageExtent.height)
+			{
+				// The same rows on both sides: both alignments are powers of 2, the larger one suits both
+				const u32 pitch = std::max(uwp_scratch_pitch(src_pitch, src_texel_size, src->aspect()), uwp_scratch_pitch(src_pitch, dst_texel_size, dst->aspect()));
+				src_copy.bufferRowLength = dst_copy.bufferRowLength = 0;
+				if (pitch != src_pitch && !(pitch % src_texel_size) && !(pitch % dst_texel_size))
+				{
+					src_pitch = pitch;
+					src_copy.bufferRowLength = pitch / src_texel_size;
+					dst_copy.bufferRowLength = pitch / dst_texel_size;
+				}
+			}
+			const auto src_length = src_pitch * src_copy.imageExtent.height * src_copy.imageExtent.depth * mip_layers.layer_count;
+#else
 			const auto src_length = src_texel_size * src_copy.imageExtent.width * src_copy.imageExtent.height * src_copy.imageExtent.depth * mip_layers.layer_count;
+#endif
 			if (!scratch_buf)
 			{
 				// Initialize scratch memory
@@ -829,7 +887,12 @@ namespace vk
 			const auto dst_w = dst_rect.abs_width();
 			const auto dst_h = dst_rect.abs_height();
 
+#ifdef RPCS3_UWP
+			const s32 src_row = uwp_scratch_pitch(src_w, 1, VK_IMAGE_ASPECT_DEPTH_BIT), dst_row = uwp_scratch_pitch(dst_w, 1, VK_IMAGE_ASPECT_DEPTH_BIT); // texels
+			auto scratch_size = std::max(src_row, dst_row) * std::max(src_h, dst_h) * 4 * mip_layers.layer_count;
+#else
 			auto scratch_size = std::max(src_w, dst_w) * std::max(src_h, dst_h) * 4 * mip_layers.layer_count;
+#endif
 			auto scratch_buf = vk::get_scratch_buffer(
 				cmd,
 				scratch_size,
@@ -849,6 +912,8 @@ namespace vk
 
 			// 1. Copy unscaled to typeless surface
 #ifdef RPCS3_UWP
+			src_copy_info.bufferRowLength = src_row;
+			dst_copy_info.bufferRowLength = dst_row;
 			uwp_note_copy(false, src, src_copy_info, 7);
 #endif
 			vkCmdCopyImageToBuffer(cmd, src->value, src->current_layout, scratch_buf->value, 1, &src_copy_info);
@@ -858,6 +923,7 @@ namespace vk
 			copy_info.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
 			copy_info.imageExtent = src_copy_info.imageExtent;
 #ifdef RPCS3_UWP
+			copy_info.bufferRowLength = src_row;
 			uwp_note_copy(true, typeless, copy_info, 8);
 #endif
 			vkCmdCopyBufferToImage(cmd, scratch_buf->value, typeless->value, VK_IMAGE_LAYOUT_GENERAL, 1, &copy_info);
@@ -883,6 +949,7 @@ namespace vk
 			copy_info.imageExtent = { static_cast<u32>(dst_w), static_cast<u32>(dst_h), 1 };
 			copy_info.imageOffset = { 0, src_h, 0 };
 #ifdef RPCS3_UWP
+			copy_info.bufferRowLength = dst_row;
 			uwp_note_copy(false, typeless, copy_info, 9);
 #endif
 			vkCmdCopyImageToBuffer(cmd, typeless->value, VK_IMAGE_LAYOUT_GENERAL, scratch_buf->value, 1, &copy_info);

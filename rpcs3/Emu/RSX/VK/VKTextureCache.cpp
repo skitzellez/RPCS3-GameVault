@@ -139,7 +139,13 @@ namespace vk
 		if (require_gpu_transform)
 		{
 			const auto transfer_pitch = real_pitch;
-			const auto task_length = transfer_pitch * src_area.height();
+#ifdef RPCS3_UWP
+			// Row length in the working buffer. The tiling job writes whole tiles of the real rows: left as it is
+			const u32 work_pitch = require_tiling ? transfer_pitch : vk::uwp_scratch_pitch(transfer_pitch, internal_bpp, src->aspect());
+#else
+			const u32 work_pitch = transfer_pitch;
+#endif
+			const auto task_length = work_pitch * src_area.height();
 			auto working_buffer_length = calculate_working_buffer_size(task_length, src->aspect());
 
 #if !DEBUG_DMA_TILING
@@ -161,6 +167,11 @@ namespace vk
 			region.imageSubresource = { src->aspect(), 0, 0, 1 };
 			region.imageOffset = { src_area.x1, src_area.y1, 0 };
 			region.imageExtent = { transfer_width, transfer_height, 1 };
+
+			if (work_pitch != transfer_pitch)
+			{
+				region.bufferRowLength = work_pitch / internal_bpp;
+			}
 
 			bool require_rw_barrier = true;
 			image_readback_options_t xfer_options{};
@@ -306,14 +317,14 @@ namespace vk
 
 			if (require_rw_barrier)
 			{
-				vk::insert_buffer_memory_barrier(cmd, working_buffer->value, result_offset, dma_sync_region.length(),
+				vk::insert_buffer_memory_barrier(cmd, working_buffer->value, result_offset, std::max<u64>(dma_sync_region.length(), work_pitch == transfer_pitch ? 0 : task_length),
 					VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 					VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
 					VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
 					VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
 			}
 
-			if (rsx_pitch == real_pitch) [[likely]]
+			if (rsx_pitch == real_pitch && work_pitch == transfer_pitch) [[likely]]
 			{
 				dma_sync(false);
 
@@ -336,7 +347,7 @@ namespace vk
 				for (unsigned row = 0; row < transfer_height; ++row)
 				{
 					copy.push_back({ src_offset, dst_offset, transfer_pitch });
-					src_offset += real_pitch;
+					src_offset += work_pitch == transfer_pitch ? real_pitch : work_pitch;
 					dst_offset += rsx_pitch;
 				}
 

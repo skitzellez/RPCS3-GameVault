@@ -150,6 +150,8 @@ extern u64 g_uwp_hires_slack_us, g_uwp_usleep_host_under, g_uwp_usleep_yield_und
 extern u64 g_uwp_spu_penalty_us; // SPUThread.cpp
 void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
+extern u32 g_uwp_spin_yield; // vm.cpp
+extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
 void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); extern bool g_uwp_dma_rsx_lock_all; // SPUThread.cpp
 void uwp_cpu_place_tick(u32 mode); void uwp_host_prof_tick(bool on); void uwp_host_prof_report(); // uwp_chain.cpp
@@ -1804,6 +1806,17 @@ namespace
 						if (manual)
 							g_uwp_usleep_host_under = v;
 						sys_log.always()("UWP: guest usleeps now %s", manual ? fmt::format("manual: under %u us wait", v) : std::string("auto"));
+					}
+					// LocalState/spin_yield: waits for guest memory give up their core (vm.cpp); no file = the default
+					{
+						static const u32 s_default = g_uwp_spin_yield;
+						fs::file yf{g_local_dir + "spin_yield"};
+						const u32 yv = yf ? static_cast<u32>(std::strtoul(yf.to_string().c_str(), nullptr, 10)) : s_default;
+						if (yv != g_uwp_spin_yield)
+						{
+							g_uwp_spin_yield = yv;
+							sys_log.always()("UWP: memory waits give up their core: %u (so far %u yields, %u sleeps)", yv, +g_uwp_spin_yields, +g_uwp_spin_sleeps);
+						}
 					}
 					// LocalState/spu_penalty_us: the SPU delay penalty wait in us (SPUThread.cpp); no file = the default.
 					{

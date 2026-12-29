@@ -31,6 +31,10 @@ DECLARE(cpu_thread::g_suspend_counter){0};
 LOG_CHANNEL(profiler);
 LOG_CHANNEL(sys_log, "SYS");
 
+#ifdef RPCS3_UWP
+void uwp_spin_wait(u32& i); // vm.cpp
+#endif
+
 static thread_local u32 s_tls_thread_slot = -1;
 
 // Suspend counter stamp
@@ -1489,6 +1493,9 @@ bool cpu_thread::suspend_work::push(cpu_thread* _this) noexcept
 			return true;
 		});
 
+#ifdef RPCS3_UWP
+		u32 uwp_spin = 0;
+#endif
 		while (copy)
 		{
 			// Check only CPUs which haven't acknowledged their waiting state yet
@@ -1507,7 +1514,11 @@ bool cpu_thread::suspend_work::push(cpu_thread* _this) noexcept
 				break;
 			}
 
+#ifdef RPCS3_UWP
+			uwp_spin_wait(uwp_spin);
+#else
 			utils::pause();
+#endif
 		}
 
 		// Second increment: all threads paused

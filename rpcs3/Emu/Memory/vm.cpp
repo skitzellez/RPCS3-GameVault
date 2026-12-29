@@ -31,6 +31,36 @@ extern bool is_memory_compatible_for_copy_from_executable_optimization(u32 addr,
 #ifdef RPCS3_UWP
 extern bool g_uwp_handoff; // lv2.cpp (LocalState/handoff_stats)
 void uwp_handoff_reservation_notify(usz index); // lv2.cpp
+extern "C" __declspec(dllimport) void __stdcall Sleep(unsigned long ms);
+
+// The waits for another thread to let go of guest memory (below, and cpu_thread::suspend_work) never gave up their core.
+// With 8 CPUs and up to 9 SPU threads waiting like that, the one thread they all waited for got no core until Windows'
+// time slice ran out: 50-100 ms freezes. 0 = RPCS3's own spin, 1 = give the core away after ~20 us, 2 = and really
+// sleep after ~300 us. LocalState/spin_yield (test runs)
+u32 g_uwp_spin_yield = 0;
+atomic_t<u64> g_uwp_spin_yields{0}, g_uwp_spin_sleeps{0};
+
+void uwp_spin_wait(u32& i)
+{
+	if (++i < 400 || !g_uwp_spin_yield) [[likely]]
+	{
+		utils::pause();
+		return;
+	}
+
+	if (g_uwp_spin_yield >= 2 && i >= 1000)
+	{
+		g_uwp_spin_sleeps++;
+		Sleep(1);
+		return;
+	}
+
+	g_uwp_spin_yields++;
+	Sleep(0); // any ready thread of the same priority, on every core (SwitchToThread: this core only)
+
+	for (u32 n = 0; n < 10; n++)
+		utils::pause();
+}
 #endif
 
 namespace vm
@@ -349,6 +379,9 @@ namespace vm
 
 		const auto range = utils::address_range32::start_length(addr, size);
 
+#ifdef RPCS3_UWP
+		u32 uwp_spin = 0;
+#endif
 		u64 to_clear = get_range_lock_bits(false).load();
 
 		while (to_clear)
@@ -368,7 +401,11 @@ namespace vm
 				break;
 			}
 
+#ifdef RPCS3_UWP
+			uwp_spin_wait(uwp_spin);
+#else
 			utils::pause();
+#endif
 		}
 
 		return range_lock;
@@ -597,6 +634,9 @@ namespace vm
 			u64 to_clear = get_range_lock_bits(false);
 
 			u64 point = addr1 / 128;
+#ifdef RPCS3_UWP
+			u32 uwp_spin = 0;
+#endif
 
 			while (true)
 			{
@@ -637,7 +677,11 @@ namespace vm
 					break;
 				}
 
+#ifdef RPCS3_UWP
+				uwp_spin_wait(uwp_spin);
+#else
 				utils::pause();
+#endif
 			}
 
 			for (auto lock = g_locks.cbegin(), end = lock + g_cfg.core.ppu_threads; lock != end; lock++)
@@ -651,7 +695,11 @@ namespace vm
 #endif
 					while (!(ptr->state & cpu_flag::wait))
 					{
+#ifdef RPCS3_UWP
+						uwp_spin_wait(uwp_spin);
+#else
 						utils::pause();
+#endif
 					}
 #ifdef RPCS3_UWP
 					if (const u64 us = uwp_p0 ? get_system_time() - uwp_p0 : 0; us >= 5'000) [[unlikely]]

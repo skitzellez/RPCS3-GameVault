@@ -1225,8 +1225,12 @@ namespace
 			{
 #include "uwp_game_settings.inc"
 			};
-			const auto it = std::lower_bound(std::begin(s_listed), std::end(s_listed), title_id, [](const listed_game& g, const std::string& id) { return id.compare(g.serial) > 0; });
-			if (it == std::end(s_listed) || title_id != it->serial || fs::is_file(g_local_dir + "no_game_list"))
+			std::string lookup = title_id;
+			if (fs::file f{g_local_dir + "listed_as"}) // test runs: "<serial of the game> <serial to look up>"
+				if (const std::string text = f.to_string(); text.size() >= 19 && text.starts_with(title_id + " "))
+					lookup = text.substr(10, 9);
+			const auto it = std::lower_bound(std::begin(s_listed), std::end(s_listed), lookup, [](const listed_game& g, const std::string& id) { return id.compare(g.serial) > 0; });
+			if (it == std::end(s_listed) || lookup != it->serial || fs::is_file(g_local_dir + "no_game_list"))
 				return {};
 
 			static constexpr const char* s_names[] = {"Write Color Buffers", "Read Color Buffers", "Write Depth Buffer", "Read Depth Buffer", "Handle RSX Memory Tiling"};

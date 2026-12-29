@@ -131,6 +131,21 @@ namespace rsx
 		}
 
 #ifdef RPCS3_UWP
+		inline u32 FIFO_control::uwp_cached_args(const be_t<u32>*& args, u32& reg, u32& inc) const
+		{
+			const u32 first = m_fifo_pos + 4;
+			const u32 off = first - m_cache_addr;
+			if (!m_remaining_commands || off >= m_cache_size)
+				return 0;
+			u32 n = std::min<u32>(m_remaining_commands, (m_cache_size - off) / 4);
+			if (const u32 ahead = (m_ctrl->put & ~3) - first; ahead < n * 4)
+				n = ahead / 4;
+			args = reinterpret_cast<const be_t<u32>*>(+m_cache[0] + off);
+			inc = m_command_inc;
+			reg = m_command_reg + inc;
+			return n;
+		}
+
 		// Everything up to PUT is read. GET was set to the end of the cached lines when they were filled (sync_get), which
 		// is past PUT when the game set PUT inside them afterwards. The game then waited for GET == PUT for ever: Earth
 		// Defense Force 2025 stood still on a loading screen with get=0xa8000 put=0xa7fe0.

@@ -32,6 +32,7 @@ namespace rsx
 	// Copies between an image and a buffer whose row pitch or offset D3D12 does not take as they are: Dozen then copies
 	// line by line, one command (~1 us of the RSX thread) per line. Lines per frame, and each kind of copy once in the log.
 	extern atomic_t<u64> g_uwp_line_copies[2]; // image to buffer, buffer to image
+	void uwp_note_texture_upload(u32 kind, u64 bytes, u32 regions, u32 lines, u64 us, u32 width, u32 height, u32 format);
 	void uwp_note_image_copy(bool to_image, u32 format, u32 texel_bytes, u32 width, u32 height, u32 row_length, u64 offset, u32 where);
 
 	// The semaphore an NV406E acquire is waiting on right now (0 = none) and the value it waits for.

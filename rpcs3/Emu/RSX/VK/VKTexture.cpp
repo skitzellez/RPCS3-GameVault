@@ -45,6 +45,8 @@ namespace vk
 	// upload ring like small ones always do; GPU byteswap and deswizzle stay. An empty LocalState/texture_dma_upload
 	// file brings back RPCS3's behaviour (uwp_main.cpp).
 	bool g_uwp_texture_dma_upload = false;
+	bool g_uwp_tex_pad = true; // LocalState/tex_upload_old turns it off (see upload_image)
+	u32 g_uwp_tex_gpu_deswizzle_min = 0x10000; // swizzled textures of this many bytes or more go through the GPU
 #endif
 
 	static void gpu_swap_bytes_impl(const vk::command_buffer& cmd, vk::buffer* buf, u32 element_size, u32 data_offset, u32 data_length)
@@ -1275,6 +1277,13 @@ namespace vk
 		VkImageAspectFlags flags, vk::data_heap &upload_heap, u32 heap_align, rsx::flags32_t image_setup_flags)
 	{
 		const bool requires_depth_processing = (dst_image->aspect() & VK_IMAGE_ASPECT_STENCIL_BIT) || (format == CELL_GCM_TEXTURE_DEPTH16_FLOAT);
+#ifdef RPCS3_UWP
+		// D3D12 copies an image in one call only with rows of a multiple of 256 bytes at an offset that is a multiple of 512.
+		// Anything else Dozen copies line by line: every small texture, and the small mips of every other one. Rows are
+		// padded here where nothing behind needs them packed (the GPU deswizzle does).
+		const u64 uwp_start = get_system_time();
+		const bool uwp_pad = g_uwp_tex_pad && !heap_align && !(image_setup_flags & source_is_gpu_resident) && !requires_depth_processing;
+#endif
 		auto pdev = vk::get_current_renderer();
 		rsx::texture_uploader_capabilities caps{ .supports_dxt = pdev->get_texture_compression_bc_support(), .alignment = heap_align };
 		rsx::texture_memory_info opt{};
@@ -1283,6 +1292,11 @@ namespace vk
 		vk::buffer* scratch_buf = nullptr;
 		u32 scratch_offset = 0;
 		u32 image_linear_size;
+#ifdef RPCS3_UWP
+		bool uwp_cpu_only = false;
+		const bool pdev_config_passthrough = rsx::get_current_renderer()->get_backend_config().supports_passthrough_dma;
+		u64 uwp_bytes = 0;
+#endif
 
 		vk::buffer* upload_buffer = nullptr;
 		usz offset_in_upload_buffer = 0;
@@ -1302,7 +1316,33 @@ namespace vk
 				continue;
 			}
 
+#ifdef RPCS3_UWP
+			auto [row_pitch, upload_pitch_in_texel] = calculate_upload_pitch(format, heap_align, dst_image, layout, caps);
+
+			if (uwp_pad && check_hw_caps)
+			{
+				// The data is copied by the CPU in any case (no zero copy), and swapping its bytes on the way costs nothing
+				// extra. The GPU swap costs a scratch copy, a dispatch and three barriers. Only big swizzled ones are worth it.
+				const bool compressed = rsx::is_compressed_host_format(caps, format);
+				const u32 packed_size = row_pitch * layout.depth * (compressed ? layout.height_in_block : layout.height_in_texel);
+				uwp_cpu_only = !g_uwp_texture_dma_upload && !pdev_config_passthrough && (compressed || !is_swizzled || packed_size < g_uwp_tex_gpu_deswizzle_min);
+			}
+
+			if (uwp_cpu_only)
+			{
+				if (const u32 padded = utils::align(row_pitch, 256u); padded != row_pitch)
+				{
+					if (rsx::is_compressed_host_format(caps, format))
+						upload_pitch_in_texel = rsx::get_format_block_size_in_texel(format) * padded / rsx::get_format_block_size_in_bytes(format);
+					else
+						upload_pitch_in_texel = padded / vk::get_format_texel_width(dst_image->format());
+
+					row_pitch = padded;
+				}
+			}
+#else
 			const auto [row_pitch, upload_pitch_in_texel] = calculate_upload_pitch(format, heap_align, dst_image, layout, caps);
+#endif
 			caps.alignment = row_pitch;
 
 			// Calculate estimated memory utilization for this subresource
@@ -1312,6 +1352,12 @@ namespace vk
 			if (check_hw_caps)
 			{
 				caps.supports_byteswap = (image_linear_size >= 1024) || (image_setup_flags & source_is_gpu_resident);
+#ifdef RPCS3_UWP
+				if (uwp_cpu_only)
+				{
+					caps.supports_byteswap = false;
+				}
+#endif
 				caps.supports_hw_deswizzle = caps.supports_byteswap;
 				caps.supports_zero_copy = caps.supports_byteswap;
 #ifdef RPCS3_UWP
@@ -1370,6 +1416,9 @@ namespace vk
 			copy_info.imageSubresource.baseArrayLayer = layout.layer;
 			copy_info.imageSubresource.mipLevel = layout.level;
 			copy_info.bufferRowLength = upload_pitch_in_texel;
+#ifdef RPCS3_UWP
+			uwp_bytes += image_linear_size;
+#endif
 
 			if (opt.require_upload)
 			{
@@ -1549,6 +1598,27 @@ namespace vk
 		{
 			vkCmdCopyBufferToImage(cmd2, upload_buffer->value, dst_image->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<u32>(copy_regions.size()), copy_regions.data());
 		}
+
+#ifdef RPCS3_UWP
+		{
+			const u32 kind = requires_depth_processing ? 3 : opt.require_deswizzle ? 2 : opt.require_swap ? 1 : 0;
+			u32 lines = 0;
+
+			for (const auto& region : copy_regions)
+			{
+				const bool packed = rsx::is_compressed_host_format(caps, format);
+				const u32 pitch = packed ? region.bufferRowLength / rsx::get_format_block_size_in_texel(format) * rsx::get_format_block_size_in_bytes(format)
+					: region.bufferRowLength * vk::get_format_texel_width(dst_image->format());
+
+				if (pitch % 256 || region.bufferOffset % 512)
+				{
+					lines += region.imageExtent.height / (packed ? 4 : 1) * region.imageExtent.depth;
+				}
+			}
+
+			rsx::uwp_note_texture_upload(kind, uwp_bytes, ::size32(copy_regions), lines, get_system_time() - uwp_start, dst_image->width(), dst_image->height(), format);
+		}
+#endif
 
 		if (cmd2.get_queue_family() != cmd.get_queue_family())
 		{

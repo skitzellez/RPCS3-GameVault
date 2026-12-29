@@ -106,6 +106,35 @@ namespace rsx
 	atomic_t<u64> g_uwp_rt_readaheads = 0;
 	atomic_t<u64> g_uwp_line_copies[2]{};
 
+	// Texture uploads of the RSX thread, for the performance log
+	struct uwp_upload_kind
+	{
+		atomic_t<u64> n{0}, bytes{0}, regions{0}, lines{0}, us{0};
+	};
+	static uwp_upload_kind g_uwp_uploads[4];
+
+	void uwp_note_texture_upload(u32 kind, u64 bytes, u32 regions, u32 lines, u64 us, u32, u32, u32)
+	{
+		auto& k = g_uwp_uploads[kind];
+		k.n++, k.bytes += bytes, k.regions += regions, k.lines += lines, k.us += us;
+	}
+
+	static std::string uwp_upload_text(f64 frames)
+	{
+		static constexpr const char* names[4]{ "by the CPU", "GPU byte swap", "GPU deswizzle", "depth" };
+		std::string out;
+
+		for (u32 i = 0; i < 4; i++)
+		{
+			auto& k = g_uwp_uploads[i];
+			const u64 n = k.n.exchange(0), b = k.bytes.exchange(0), r = k.regions.exchange(0), l = k.lines.exchange(0), us = k.us.exchange(0);
+			if (n)
+				fmt::append(out, "%s%s: %.1f (%.0f KB, %.1f mips, %.0f single lines) %.2f ms, %.0f us each", out.empty() ? "" : " | ", names[i], n / frames, b / frames / 1024., r / frames, l / frames, us / frames / 1000., 1. * us / n);
+		}
+
+		return out;
+	}
+
 	void uwp_note_image_copy(bool to_image, u32 format, u32 texel_bytes, u32 width, u32 height, u32 row_length, u64 offset, u32 where)
 	{
 		const u32 pitch = (row_length ? row_length : width) * texel_bytes;
@@ -2716,6 +2745,8 @@ namespace rsx
 					const u64 nc = g_uwp_tex_new_copies.exchange(0), dc = g_uwp_tex_dyn_copies.exchange(0), px = g_uwp_tex_copy_px.exchange(0), fb = g_uwp_fb_barriers.exchange(0);
 					rsx_log.success("UWP tex per frame: %.1f new copies, %.1f refreshed copies, %.2f Mpx copied, %.1f feedback barriers",
 						nc / frames, dc / frames, px / frames / 1e6, fb / frames);
+					if (const std::string uploads = uwp_upload_text(frames); !uploads.empty())
+						rsx_log.success("UWP texture uploads per frame: %s", uploads);
 					const u64 fl = g_uwp_flushes.exchange(0), flb = g_uwp_flush_bytes.exchange(0), flu = g_uwp_flush_us.exchange(0), flw = g_uwp_flush_wait_us.exchange(0);
 					rsx_log.success("UWP copy-backs per frame: %.1f, %.0f KB, %.2f ms guest threads blocked (%.2f ms of it waiting for the RSX thread) | copied ahead %.1f | copied line by line: %.0f lines to buffers, %.0f to images",
 						fl / frames, flb / frames / 1024., flu / frames / 1000., flw / frames / 1000., g_uwp_rt_readaheads.exchange(0) / frames, g_uwp_line_copies[0].exchange(0) / frames, g_uwp_line_copies[1].exchange(0) / frames);

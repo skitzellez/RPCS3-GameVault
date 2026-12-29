@@ -227,6 +227,11 @@ void VKGSRender::advance_queued_frames()
 	vk::advance_frame_counter();
 }
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_gpu_prof, g_uwp_gpu_prof_frame; // VKRenderPass.cpp
+void uwp_gpu_prof_frame(const vk::render_device& dev, const vk::command_buffer& cmd);
+#endif
+
 void VKGSRender::queue_swap_request()
 {
 	ensure(!m_current_frame->swap_command_buffer);

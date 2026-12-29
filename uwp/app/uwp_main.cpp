@@ -155,47 +155,80 @@ void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
 extern u32 g_uwp_spin_yield; // vm.cpp
 extern bool g_uwp_gpu_prof; // VKRenderPass.cpp
-// Test (LocalState/mwaitx_test): how late a thread in utils::spin_wait notices a write, with and without the time limit
-static void uwp_mwaitx_test()
-{
-	for (const bool no_limit : {true, false, true, false})
-	{
-		struct alignas(64) line_t { atomic_t<u32> n{0}; atomic_t<u32> seen{0}; };
-		static line_t s_line;
-		static atomic_t<u64> s_at;
-		s_line.n = 0, s_line.seen = 0;
-		utils::g_uwp_mwaitx_no_limit = no_limit;
+namespace vk { extern bool g_uwp_flush_spin; void uwp_handshake_wait(u32& i); } // VKGSRender.cpp
 
-		constexpr u32 rounds = 20000;
-		u64 worst = 0, sum = 0;
-		u32 over_100us = 0, over_1ms = 0, over_10ms = 0;
-		std::thread waiter([&]
-		{
-			for (u32 i = 1; i <= rounds; i++)
+// Test (LocalState/flush_test): the flush request handshake (VKGSRenderTypes.hpp) between a thread with the RSX thread's
+// priority and two normal ones, while as many threads as there are cores compute. How long it takes, spinning and sleeping.
+static void uwp_flush_test()
+{
+	for (const bool spin : {true, false, true, false})
+	{
+		static atomic_t<bool> s_pending;
+		static atomic_t<int> s_waiters;
+		static atomic_t<bool> s_stop;
+		s_pending = false, s_waiters = 0, s_stop = false;
+		std::vector<std::thread> threads;
+		for (u32 i = 0; i < 8; i++)
+			threads.emplace_back([] { while (!s_stop) utils::pause(); });
+
+		constexpr u32 rounds = 400;
+		atomic_t<u64> worst{0}, sum{0};
+		atomic_t<u32> n{0}, over_10ms{0}, over_1s{0}, left{2};
+		static std::mutex s_queue;
+		for (u32 t = 0; t < 2; t++)
+			threads.emplace_back([&, t]
 			{
-				utils::spin_wait(s_line.n, [i](u32 v) { return v >= i; });
-				const u64 late = get_system_time() - s_at;
-				worst = std::max(worst, late), sum += late;
-				over_100us += late > 100, over_1ms += late > 1000, over_10ms += late > 10000;
-				s_line.seen = i;
+				const u64 begin = get_system_time();
+				for (u32 i = 0; i < rounds && get_system_time() - begin < 20'000'000; i++)
+				{
+					const u64 start = get_system_time();
+					{
+						std::lock_guard lock(s_queue);
+						s_pending = true;
+						s_waiters++;
+					}
+					if (spin)
+						utils::spin_wait(s_pending, [](bool v) { return !v; });
+					else
+						for (u32 k = 0; s_pending;)
+							vk::uwp_handshake_wait(k);
+					for (const u64 until = get_system_time() + 200; get_system_time() < until;) // the copy
+						utils::pause();
+					s_waiters--;
+					const u64 took = get_system_time() - start;
+					worst.atomic_op([&](u64& v) { v = std::max(v, took); });
+					sum += took, n++, over_10ms += took > 10'000, over_1s += took > 1'000'000;
+					for (const u64 until = get_system_time() + (i * 7919u + t * 131u) % 2000; get_system_time() < until;)
+						utils::pause();
+				}
+				left--;
+			});
+
+		std::thread rsx([&]
+		{
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+			while (left)
+			{
+				if (s_pending && s_queue.try_lock())
+				{
+					s_pending = false;
+					if (spin)
+						utils::spin_wait(s_waiters, [](int v) { return v == 0; });
+					else
+						for (u32 k = 0; s_waiters;)
+							vk::uwp_handshake_wait(k);
+					s_queue.unlock();
+				}
+				utils::pause();
 			}
 		});
-
-		for (u32 i = 1; i <= rounds; i++)
-		{
-			// The gaps between two writes: 0 to 300 us
-			for (const u64 until = get_system_time() + (i * 7919u) % 300; get_system_time() < until;)
-				utils::pause();
-			s_at = get_system_time();
-			s_line.n = i;
-			while (s_line.seen != i)
-				utils::pause();
-		}
-		waiter.join();
-		sys_log.always()("UWP mwaitx test, %s: %u wake-ups, late by %.1f us on average, worst %.1f ms; over 100 us: %u, over 1 ms: %u, over 10 ms: %u",
-			no_limit ? "no time limit" : "with time limit", rounds, 1. * sum / rounds, worst / 1000., over_100us, over_1ms, over_10ms);
+		rsx.join();
+		s_stop = true;
+		for (auto& t : threads)
+			t.join();
+		sys_log.always()("UWP flush test, %s: %u handshakes, %.2f ms on average, worst %.1f ms; over 10 ms: %u, over 1 s: %u",
+			spin ? "spinning" : "sleeping", n.load(), sum / 1000. / std::max<u32>(n, 1), worst / 1000., over_10ms.load(), over_1s.load());
 	}
-	utils::g_uwp_mwaitx_no_limit = false;
 }
 
 namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFIFO.cpp
@@ -1860,10 +1893,11 @@ namespace
 					rsx::g_uwp_fifo_get_ahead = fs::is_file(g_local_dir + "fifo_get_ahead");
 					g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
 					g_uwp_user_cmd_test = fs::is_file(g_local_dir + "user_cmd_test");
-					if (static bool s_mwaitx_tested = false; !s_mwaitx_tested && fs::is_file(g_local_dir + "mwaitx_test"))
+					vk::g_uwp_flush_spin = fs::is_file(g_local_dir + "flush_spin");
+					if (static bool s_tested = false; !s_tested && fs::is_file(g_local_dir + "flush_test"))
 					{
-						s_mwaitx_tested = true;
-						std::thread(uwp_mwaitx_test).detach();
+						s_tested = true;
+						std::thread(uwp_flush_test).detach();
 					}
 					rsx::g_uwp_idle_reports = !fs::is_file(g_local_dir + "idle_reports_off");
 					// LocalState/spin_yield: waits for guest memory give up their core (vm.cpp); no file = the default

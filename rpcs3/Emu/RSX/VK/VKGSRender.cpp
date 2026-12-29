@@ -30,6 +30,29 @@
 
 #ifdef RPCS3_UWP
 void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+
+namespace vk
+{
+	// A flush request: a game thread touches memory that a GPU copy owns, asks the RSX thread to submit its work and
+	// waits for it; the RSX thread then waits until the game thread is done with the copy. Players' logs (Blur, Soulcalibur V,
+	// Uncharted 3) have waits of 94 ms, 210 ms and very often 4.8 to 5.7 s there, all threads standing still: the time
+	// after which Windows lifts a ready thread that got no core (~4.7 s, looked at once a second).
+	bool g_uwp_flush_spin = false;
+
+	void uwp_handshake_wait(u32& i)
+	{
+		static const u64 s_tsc_us = std::max<u64>(utils::get_tsc_freq() / 1'000'000, 1000);
+		static thread_local u64 s_start = 0;
+
+		if (!i++)
+			s_start = utils::get_tsc();
+
+		if (utils::get_tsc() - s_start < 50 * s_tsc_us)
+			utils::pause();
+		else
+			thread_ctrl::wait_for(100, false);
+	}
+}
 #endif
 
 namespace vk

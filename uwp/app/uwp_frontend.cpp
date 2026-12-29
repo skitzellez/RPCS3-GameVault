@@ -4333,6 +4333,15 @@ namespace uwp_frontend
 		}
 	}
 
+	void test_write_color_buffers(bool on)
+	{
+		g_host.run_on_main([on]()
+		{
+			g_cfg.video.write_color_buffers.set(on);
+			save_setting(&g_cfg.video.write_color_buffers);
+		});
+	}
+
 	void open_setting(u32 index)
 	{
 		auto& items = xaml_settings();

@@ -352,11 +352,13 @@ namespace
 			words >> hold >> after;
 			// Test words for the app's own pause menu, which reads the real controller only: "pause" pauses as the
 			// menu does, "savestate" is the menu's Save state (both queued to the main thread).
-			if (button == "pause" || button == "savestate" || button == "deletedata")
+			if (button == "pause" || button == "savestate" || button == "deletedata" || button == "wcb_on" || button == "wcb_off")
 			{
 				uwp_input_log.notice("press_now: %s", button);
 				if (button == "pause")
 					uwp_frontend::set_paused(true);
+				else if (button.starts_with("wcb_"))
+					uwp_frontend::test_write_color_buffers(button == "wcb_on"); // the pause menu's switch
 				else if (button == "deletedata")
 					uwp_frontend::delete_game_data(); // the pause menu's Delete game data
 				else

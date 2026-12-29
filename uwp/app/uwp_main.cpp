@@ -167,16 +167,17 @@ static void uwp_flush_test()
 		static atomic_t<int> s_waiters;
 		static atomic_t<bool> s_stop;
 		s_pending = false, s_waiters = 0, s_stop = false;
-		std::vector<std::thread> threads;
+		using test_thread = named_thread<std::function<void()>>;
+		std::vector<std::unique_ptr<test_thread>> threads;
 		for (u32 i = 0; i < 8; i++)
-			threads.emplace_back([] { while (!s_stop) utils::pause(); });
+			threads.emplace_back(std::make_unique<test_thread>("Flush test load", [] { while (!s_stop) utils::pause(); }));
 
 		constexpr u32 rounds = 400;
 		atomic_t<u64> worst{0}, sum{0};
 		atomic_t<u32> n{0}, over_10ms{0}, over_1s{0}, left{2};
 		static std::mutex s_queue;
 		for (u32 t = 0; t < 2; t++)
-			threads.emplace_back([&, t]
+			threads.emplace_back(std::make_unique<test_thread>("Flush test game", [&, t]
 			{
 				const u64 begin = get_system_time();
 				for (u32 i = 0; i < rounds && get_system_time() - begin < 20'000'000; i++)
@@ -202,9 +203,9 @@ static void uwp_flush_test()
 						utils::pause();
 				}
 				left--;
-			});
+			}));
 
-		std::thread rsx([&]
+		test_thread rsx("Flush test RSX", [&]
 		{
 			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 			while (left)
@@ -222,10 +223,10 @@ static void uwp_flush_test()
 				utils::pause();
 			}
 		});
-		rsx.join();
+		rsx();
 		s_stop = true;
 		for (auto& t : threads)
-			t.join();
+			(*t)();
 		sys_log.always()("UWP flush test, %s: %u handshakes, %.2f ms on average, worst %.1f ms; over 10 ms: %u, over 1 s: %u",
 			spin ? "spinning" : "sleeping", n.load(), sum / 1000. / std::max<u32>(n, 1), worst / 1000., over_10ms.load(), over_1s.load());
 	}
@@ -1897,7 +1898,7 @@ namespace
 					if (static bool s_tested = false; !s_tested && fs::is_file(g_local_dir + "flush_test"))
 					{
 						s_tested = true;
-						std::thread(uwp_flush_test).detach();
+						std::thread([] { uwp_flush_test(); }).detach();
 					}
 					rsx::g_uwp_idle_reports = !fs::is_file(g_local_dir + "idle_reports_off");
 					// LocalState/spin_yield: waits for guest memory give up their core (vm.cpp); no file = the default

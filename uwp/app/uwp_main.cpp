@@ -155,88 +155,7 @@ void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
 extern u32 g_uwp_spin_yield; // vm.cpp
 extern bool g_uwp_gpu_prof; // VKRenderPass.cpp
-namespace vk { extern bool g_uwp_flush_spin; void uwp_handshake_wait(u32& i); } // VKGSRender.cpp
-
-// Test (LocalState/flush_test): the flush request handshake (VKGSRenderTypes.hpp) between a thread with the RSX thread's
-// priority and two normal ones, while as many threads as there are cores compute. How long it takes, spinning and sleeping.
-static void uwp_flush_test()
-{
-	for (const u32 mode : {8u, 108u, 6u, 106u, 3u, 103u, 8u, 108u}) // computing threads; +100 = sleeping waits
-	{
-		const bool spin = mode < 100;
-		static atomic_t<bool> s_pending;
-		static atomic_t<u32> s_wake;
-		static atomic_t<int> s_waiters;
-		static atomic_t<bool> s_stop;
-		s_pending = false, s_waiters = 0, s_stop = false;
-		using test_thread = named_thread<std::function<void()>>;
-		std::vector<std::unique_ptr<test_thread>> threads;
-		for (u32 i = 0; i < mode % 100; i++)
-			threads.emplace_back(std::make_unique<test_thread>("Flush test load", [] { while (!s_stop) utils::pause(); }));
-
-		constexpr u32 rounds = 400;
-		atomic_t<u64> worst{0}, sum{0};
-		atomic_t<u32> n{0}, over_10ms{0}, over_1s{0}, left{2};
-		static std::mutex s_queue;
-		for (u32 t = 0; t < 2; t++)
-			threads.emplace_back(std::make_unique<test_thread>("Flush test game", [&, t]
-			{
-				const u64 begin = get_system_time();
-				for (u32 i = 0; i < rounds && get_system_time() - begin < 12'000'000; i++)
-				{
-					const u64 start = get_system_time();
-					{
-						std::lock_guard lock(s_queue);
-						s_pending = true;
-						s_waiters++;
-					}
-					s_wake++;
-					s_wake.notify_one();
-					if (spin)
-						utils::spin_wait(s_pending, [](bool v) { return !v; });
-					else
-						for (u32 k = 0; s_pending;)
-							vk::uwp_handshake_wait(k);
-					for (const u64 until = get_system_time() + 200; get_system_time() < until;) // the copy
-						utils::pause();
-					s_waiters--;
-					const u64 took = get_system_time() - start;
-					worst.atomic_op([&](u64& v) { v = std::max(v, took); });
-					sum += took, n++, over_10ms += took > 10'000, over_1s += took > 1'000'000;
-					for (const u64 until = get_system_time() + (i * 7919u + t * 131u) % 2000; get_system_time() < until;)
-						utils::pause();
-				}
-				left--;
-			}));
-
-		test_thread rsx("Flush test RSX", [&]
-		{
-			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-			while (left)
-			{
-				if (s_pending && s_queue.try_lock())
-				{
-					s_pending = false;
-					if (spin)
-						utils::spin_wait(s_waiters, [](int v) { return v == 0; });
-					else
-						for (u32 k = 0; s_waiters;)
-							vk::uwp_handshake_wait(k);
-					s_queue.unlock();
-				}
-				if (const u32 seen = s_wake; !s_pending && left)
-					thread_ctrl::wait_on(s_wake, seen, 1000);
-			}
-		});
-		rsx();
-		s_stop = true;
-		for (auto& t : threads)
-			(*t)();
-		sys_log.always()("UWP flush test, %u computing, %s: %u handshakes, %.2f ms on average, worst %.1f ms; over 10 ms: %u, over 1 s: %u",
-			mode % 100, spin ? "spinning" : "sleeping", n.load(), sum / 1000. / std::max<u32>(n, 1), worst / 1000., over_10ms.load(), over_1s.load());
-	}
-}
-
+namespace vk { extern bool g_uwp_flush_spin; } // VKGSRender.cpp
 namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFIFO.cpp
 extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
@@ -1900,11 +1819,6 @@ namespace
 					g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
 					g_uwp_user_cmd_test = fs::is_file(g_local_dir + "user_cmd_test");
 					vk::g_uwp_flush_spin = fs::is_file(g_local_dir + "flush_spin");
-					if (static bool s_tested = false; !s_tested && fs::is_file(g_local_dir + "flush_test"))
-					{
-						s_tested = true;
-						std::thread([] { uwp_flush_test(); }).detach();
-					}
 					rsx::g_uwp_idle_reports = !fs::is_file(g_local_dir + "idle_reports_off");
 					// LocalState/spin_yield: waits for guest memory give up their core (vm.cpp); no file = the default
 					{

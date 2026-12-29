@@ -282,9 +282,8 @@ namespace vk
 	};
 
 #ifdef RPCS3_UWP
-	// Waits for the other side of a flush request: spins ~50 us, then really sleeps 100 us at a time. The RSX thread has a
-	// higher priority than the game's threads: spinning, it kept its core from the very thread it waited for (see VKGSRender.cpp)
-	void uwp_handshake_wait(u32& i);
+	// Waits for the other side of a flush request: spins up to 2 ms, then really sleeps (see VKGSRender.cpp)
+	void uwp_handshake_wait(u32& i, const char* who);
 	extern bool g_uwp_flush_spin; // LocalState/flush_spin: RPCS3's spin (test runs)
 #endif
 
@@ -323,7 +322,7 @@ namespace vk
 		{
 #ifdef RPCS3_UWP
 			for (u32 i = 0; !g_uwp_flush_spin && num_waiters != 0;)
-				uwp_handshake_wait(i);
+				uwp_handshake_wait(i, "the RSX thread waits for a game thread's copy");
 #endif
 			utils::spin_wait(num_waiters, [](auto v)
 			{
@@ -335,7 +334,7 @@ namespace vk
 		{
 #ifdef RPCS3_UWP
 			for (u32 i = 0; !g_uwp_flush_spin && pending_state;)
-				uwp_handshake_wait(i);
+				uwp_handshake_wait(i, "a game thread waits for the RSX thread's answer");
 #endif
 			utils::spin_wait(pending_state, [](auto v)
 			{

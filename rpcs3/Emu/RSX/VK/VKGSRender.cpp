@@ -34,23 +34,38 @@ void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
 namespace vk
 {
 	// A flush request: a game thread touches memory that a GPU copy owns, asks the RSX thread to submit its work and
-	// waits for it; the RSX thread then waits until the game thread is done with the copy. Players' logs (Blur, Soulcalibur V,
-	// Uncharted 3) have waits of 94 ms, 210 ms and very often 4.8 to 5.7 s there, all threads standing still: the time
-	// after which Windows lifts a ready thread that got no core (~4.7 s, looked at once a second).
+	// waits for the answer; the RSX thread then waits until the game thread is done with the copy. Players' logs (Blur,
+	// Soulcalibur V, Uncharted 3) have waits of 94 ms, 210 ms and very often 4.8 to 5.7 s there: the answer was given,
+	// and the game thread did not see it. Two things can do that, neither seen in a test: MWAITX without a time limit that
+	// misses the write (AMD has an erratum for it), and a game thread without a core while the RSX thread, which has the
+	// higher priority, spins on its own (after ~4.7 s Windows lifts such a thread). So: no MWAITX, and a real sleep
+	// after 2 ms (a normal copy takes under 1 ms).
 	bool g_uwp_flush_spin = false;
 
-	void uwp_handshake_wait(u32& i)
+	void uwp_handshake_wait(u32& i, const char* who)
 	{
 		static const u64 s_tsc_us = std::max<u64>(utils::get_tsc_freq() / 1'000'000, 1000);
 		static thread_local u64 s_start = 0;
+		static thread_local bool s_said = false;
 
 		if (!i++)
-			s_start = utils::get_tsc();
+			s_start = utils::get_tsc(), s_said = false;
 
-		if (utils::get_tsc() - s_start < 50 * s_tsc_us)
+		const u64 us = (utils::get_tsc() - s_start) / s_tsc_us;
+
+		if (us < 2000)
+		{
 			utils::pause();
-		else
-			thread_ctrl::wait_for(100, false);
+			return;
+		}
+
+		if (us > 100'000 && !std::exchange(s_said, true))
+		{
+			if (static atomic_t<u32> s_n{0}; s_n++ < 20)
+				rsx_log.warning("UWP flush request: %s for over 100 ms", who);
+		}
+
+		thread_ctrl::wait_for(100, false);
 	}
 }
 #endif

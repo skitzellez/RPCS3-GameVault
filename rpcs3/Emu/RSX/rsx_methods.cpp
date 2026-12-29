@@ -51,6 +51,9 @@ namespace rsx
 		rsx_log.trace("RSX method 0x%x (arg=0x%x)", reg << 2, arg);
 	}
 
+#ifdef RPCS3_UWP
+	static void uwp_user_cmd_test(context* ctx);
+#endif
 	void flip_command(context* ctx, u32, u32 arg)
 	{
 		ensure(RSX(ctx)->isHLE);
@@ -91,7 +94,8 @@ namespace rsx
 
 		static u32 s_n = 0, s_frames = 0;
 		static u64 s_us = 0, s_worst = 0;
-		vm::_ref<RsxDriverInfo>(ctx->fw.driver_info).handlers |= SYS_RSX_EVENT_USER_CMD;
+		auto& handlers = vm::_ref<RsxDriverInfo>(ctx->fw.driver_info).handlers;
+		handlers = handlers | static_cast<u32>(SYS_RSX_EVENT_USER_CMD);
 
 		const u64 start = get_system_time();
 		for (u32 i = 0; i < 50; i++)

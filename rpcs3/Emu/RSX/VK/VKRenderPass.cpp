@@ -9,6 +9,9 @@
 #ifdef RPCS3_UWP
 #include "vkutils/device.h"
 #include "vkutils/commands.h"
+#include "Emu/Cell/timers.hpp"
+#include <map>
+#include <algorithm>
 
 // GPU profiler (test runs): with a LocalState/gpu_prof file, one frame every 10 s gets a time stamp on the graphics chip
 // after every draw and around every render pass; the log gets the most expensive draws, shaders and passes.
@@ -31,7 +34,7 @@ void uwp_gpu_prof_mark(const vk::command_buffer& cmd, std::string what, std::str
 	if (s_prof_marks.size() >= c_prof_max)
 		return;
 
-	VK_GET_SYMBOL(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_prof_pool, ::size32(s_prof_marks));
+	vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_prof_pool, ::size32(s_prof_marks));
 	s_prof_marks.push_back({std::move(what), std::move(group)});
 }
 
@@ -55,7 +58,7 @@ void uwp_gpu_prof_frame(const vk::render_device& dev, const vk::command_buffer& 
 		const u32 n = ::size32(s_prof_marks);
 		std::vector<u64> t(n);
 
-		if (n < 2 || VK_GET_SYMBOL(vkGetQueryPoolResults)(dev, s_prof_pool, 0, n, n * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+		if (n < 2 || vkGetQueryPoolResults(dev, s_prof_pool, 0, n, n * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
 		{
 			rsx_log.warning("UWP GPU prof: no result (%u stamps)", n);
 			return;
@@ -98,14 +101,14 @@ void uwp_gpu_prof_frame(const vk::render_device& dev, const vk::command_buffer& 
 		VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
 		info.queryType = VK_QUERY_TYPE_TIMESTAMP;
 		info.queryCount = c_prof_max;
-		if (VK_GET_SYMBOL(vkCreateQueryPool)(dev, &info, nullptr, &s_prof_pool) != VK_SUCCESS)
+		if (vkCreateQueryPool(dev, &info, nullptr, &s_prof_pool) != VK_SUCCESS)
 		{
 			g_uwp_gpu_prof = false;
 			return;
 		}
 	}
 
-	VK_GET_SYMBOL(vkCmdResetQueryPool)(cmd, s_prof_pool, 0, c_prof_max);
+	vkCmdResetQueryPool(cmd, s_prof_pool, 0, c_prof_max);
 	s_prof_marks.clear();
 	s_prof_state = 1;
 	g_uwp_gpu_prof_frame = true;

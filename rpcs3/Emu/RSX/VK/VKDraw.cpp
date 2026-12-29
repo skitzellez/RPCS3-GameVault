@@ -1290,7 +1290,7 @@ void VKGSRender::emit_geometry(u32 sub_index)
 #ifdef RPCS3_UWP
 	if (g_uwp_gpu_prof_frame) [[unlikely]]
 	{
-		const auto& rt = m_framebuffer_layout;
+		const auto& rt = m_ctx->fb.layout;
 		const std::string shader = fmt::format("fp %u, %ux%u aa %u, color 0x%x fmt %u, depth 0x%x", m_fragment_prog ? m_fragment_prog->id : 0, m_draw_fbo->width(), m_draw_fbo->height(),
 			static_cast<u32>(rt.aa_mode), rt.color_addresses[0], static_cast<u32>(rt.color_format), rt.zeta_address);
 		uwp_gpu_prof_mark(*m_current_command_buffer, fmt::format("draw %u verts (indexed %d, prim %u, query %d), %s, blend %d", upload_info.vertex_draw_count, !!upload_info.index_info,

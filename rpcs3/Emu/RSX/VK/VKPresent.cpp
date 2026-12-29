@@ -260,6 +260,9 @@ void VKGSRender::queue_swap_request()
 	m_primary_cb_list.trim();
 #endif
 	m_current_command_buffer->begin();
+#ifdef RPCS3_UWP
+	uwp_gpu_prof_frame(*m_device, *m_current_command_buffer);
+#endif
 
 	// Set up new pointers for the next frame
 	advance_queued_frames();

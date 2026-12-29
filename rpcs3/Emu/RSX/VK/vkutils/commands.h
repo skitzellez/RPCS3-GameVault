@@ -93,7 +93,8 @@ namespace vk
 			cb_has_open_query     = 0x08,
 			cb_load_occluson_task = 0x10,
 			cb_has_conditional_render = 0x20,
-			cb_reload_dynamic_state   = 0x40
+			cb_reload_dynamic_state   = 0x40,
+			cb_uwp_copy_wanted        = 0x80 // a copy to guest memory that the game read recently (VKGSRender.cpp)
 		};
 		u32 flags = 0;
 

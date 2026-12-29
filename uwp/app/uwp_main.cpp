@@ -155,7 +155,7 @@ void uwp_spu_sample_tick(bool report); // SPUThread.cpp
 extern bool g_uwp_handoff; // lv2.cpp
 extern u32 g_uwp_spin_yield; // vm.cpp
 extern bool g_uwp_gpu_prof; // VKRenderPass.cpp
-namespace vk { extern bool g_uwp_flush_spin; } // VKGSRender.cpp
+namespace vk { extern bool g_uwp_flush_spin, g_uwp_copy_submit_always; } // VKGSRender.cpp
 namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFIFO.cpp
 extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
@@ -1819,6 +1819,7 @@ namespace
 					g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
 					g_uwp_user_cmd_test = fs::is_file(g_local_dir + "user_cmd_test");
 					vk::g_uwp_flush_spin = fs::is_file(g_local_dir + "flush_spin");
+					vk::g_uwp_copy_submit_always = fs::is_file(g_local_dir + "copy_submit");
 					rsx::g_uwp_idle_reports = !fs::is_file(g_local_dir + "idle_reports_off");
 					// LocalState/spin_yield: waits for guest memory give up their core (vm.cpp); no file = the default
 					{

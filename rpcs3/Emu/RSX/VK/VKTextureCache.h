@@ -31,6 +31,14 @@ namespace vk
 		using viewable_image_type     = vk::viewable_image*;
 	};
 
+#ifdef RPCS3_UWP
+	// VKGSRender.cpp: render target copies the game really reads, and when their command buffer is handed in
+	extern atomic_t<u64> g_uwp_primary_serial;
+	void uwp_note_copy_read(u32 address);
+	bool uwp_copy_wanted(u32 address);
+	void uwp_submit_pending_copy();
+#endif
+
 	class cached_texture_section : public rsx::cached_texture_section<vk::cached_texture_section, vk::texture_cache_traits>
 	{
 		using baseclass = typename rsx::cached_texture_section<vk::cached_texture_section, vk::texture_cache_traits>;
@@ -40,6 +48,9 @@ namespace vk
 
 		// DMA relevant data
 		std::unique_ptr<vk::event> dma_fence;
+#ifdef RPCS3_UWP
+		u64 m_uwp_copy_serial = 0; // the primary command buffer that holds the copy (g_uwp_primary_serial), 0 = another one
+#endif
 		vk::render_device* m_device = nullptr;
 		vk::viewable_image* vram_texture = nullptr;
 
@@ -300,6 +311,13 @@ namespace vk
 		{
 			AUDIT(synchronized);
 
+#ifdef RPCS3_UWP
+			if (m_uwp_copy_serial && m_uwp_copy_serial == g_uwp_primary_serial && dma_fence->status() != VK_EVENT_SET)
+			{
+				// The copy is still in the command buffer being recorded: without this it would never finish
+				uwp_submit_pending_copy();
+			}
+#endif
 			// Synchronize, reset dma_fence after waiting
 			vk::wait_for_event(dma_fence.get(), GENERAL_WAIT_TIMEOUT);
 

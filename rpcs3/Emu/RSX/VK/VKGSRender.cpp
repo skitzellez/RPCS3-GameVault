@@ -33,6 +33,58 @@ void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
 
 namespace vk
 {
+	// With Write Color Buffers a render target is copied to guest memory when the game switches to another one, if the game
+	// may read it. RPCS3 then submits the command buffer at every such switch, so that a read finds the copy done: ~0.5 ms of
+	// the RSX thread each on the Xbox (Resident Evil Revelations: 14 submits a frame, the game read 2 of the copies).
+	// Here: only for a copy whose render target the game read in the last second. Any other read still works: the fault
+	// handler asks the RSX thread to submit. LocalState/copy_submit: RPCS3's way (test runs).
+	bool g_uwp_copy_submit_always = false;
+	atomic_t<u64> g_uwp_primary_serial{1};
+	static std::array<atomic_t<u32>, 32> s_uwp_read_addr{};
+	static std::array<atomic_t<u64>, 32> s_uwp_read_time{};
+
+	void uwp_note_copy_read(u32 address)
+	{
+		usz oldest = 0;
+		for (usz i = 0; i < s_uwp_read_addr.size(); i++)
+		{
+			if (s_uwp_read_addr[i] == address)
+			{
+				s_uwp_read_time[i] = get_system_time();
+				return;
+			}
+			if (s_uwp_read_time[i] < s_uwp_read_time[oldest])
+				oldest = i;
+		}
+		s_uwp_read_addr[oldest] = address;
+		s_uwp_read_time[oldest] = get_system_time();
+	}
+
+	bool uwp_copy_wanted(u32 address)
+	{
+		for (usz i = 0; i < s_uwp_read_addr.size(); i++)
+		{
+			if (s_uwp_read_addr[i] == address)
+				return get_system_time() - s_uwp_read_time[i] < 1'000'000;
+		}
+		return false;
+	}
+
+	void uwp_submit_pending_copy()
+	{
+		const auto rsxthr = rsx::get_current_renderer();
+		if (!rsxthr->is_current_thread())
+		{
+			// Not expected: the fault handler had the RSX thread submit before it came here
+			if (static atomic_t<u32> s_n{0}; s_n++ < 20)
+				rsx_log.error("UWP: a game thread waits for a copy that was not submitted");
+			return;
+		}
+
+		rsx::g_uwp_copy_submits_late++;
+		static_cast<VKGSRender*>(rsx::get_current_render_backend())->uwp_submit_keep_cb();
+	}
+
 	// A flush request: a game thread touches memory that a GPU copy owns, asks the RSX thread to submit its work and
 	// waits for the answer; the RSX thread then waits until the game thread is done with the copy. Players' logs (Blur,
 	// Soulcalibur V, Uncharted 3) have waits of 94 ms, 210 ms and very often 4.8 to 5.7 s there: the answer was given,
@@ -1217,7 +1269,10 @@ bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_wri
 
 #ifdef RPCS3_UWP
 		for (auto* sec : result.sections_to_flush)
+		{
 			resources->texture_cache.uwp_note_copyback(sec->get_section_range().start);
+			vk::uwp_note_copy_read(sec->get_section_range().start);
+		}
 #endif
 		resources->texture_cache.flush_all(*m_secondary_cb_list.next(), result, data_transfer_completed_callback);
 
@@ -1891,6 +1946,21 @@ void VKGSRender::clear()
 		vkCmdClearAttachments(*m_current_command_buffer, ::size32(clear_descriptors), clear_descriptors.data(), 1, &region);
 	}
 }
+
+#ifdef RPCS3_UWP
+void VKGSRender::uwp_submit_keep_cb()
+{
+	flush_command_queue(true, true);
+}
+
+// A copy to guest memory is in the command buffer: submit it now, for a game thread that will read it?
+bool VKGSRender::uwp_submit_for_copy() const
+{
+	const bool now = vk::g_uwp_copy_submit_always || (m_current_command_buffer->flags & vk::command_buffer::cb_uwp_copy_wanted);
+	(now ? rsx::g_uwp_copy_submits : rsx::g_uwp_copy_submits_saved)++;
+	return now;
+}
+#endif
 
 void VKGSRender::flush_command_queue(bool hard_sync, bool do_not_switch)
 {
@@ -2924,6 +2994,9 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore 
 	}
 
 	m_current_command_buffer->submit(primary_submit_info, force_flush);
+#ifdef RPCS3_UWP
+	vk::g_uwp_primary_serial++;
+#endif
 
 	m_queue_status.clear(flush_queue_state::flushing);
 }
@@ -3041,7 +3114,11 @@ bool VKGSRender::on_framebuffer_bound(const rsx::framebuffer_layout& layout)
 	}
 
 	// Before messing with memory properties, flush command queue if there are dma transfers queued up
+#ifdef RPCS3_UWP
+	if ((m_current_command_buffer->flags & vk::command_buffer::cb_has_dma_transfer) && uwp_submit_for_copy())
+#else
 	if (m_current_command_buffer->flags & vk::command_buffer::cb_has_dma_transfer)
+#endif
 	{
 		flush_command_queue();
 	}
@@ -3188,7 +3265,11 @@ bool VKGSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const r
 		m_samplers_dirty.store(true);
 		m_current_command_buffer->set_flag(vk::command_buffer::cb_has_blit_transfer);
 
+#ifdef RPCS3_UWP
+		if ((m_current_command_buffer->flags & vk::command_buffer::cb_has_dma_transfer) && uwp_submit_for_copy())
+#else
 		if (m_current_command_buffer->flags & vk::command_buffer::cb_has_dma_transfer)
+#endif
 		{
 			// A dma transfer has been queued onto this cb
 			// This likely means that we're done with the tranfers to the target (writes_likely_completed=1)

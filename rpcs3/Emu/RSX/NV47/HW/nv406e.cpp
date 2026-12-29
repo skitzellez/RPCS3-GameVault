@@ -74,6 +74,9 @@ namespace rsx
 			u64 last_check_val = start;
 
 #ifdef RPCS3_UWP
+			// The game may look at GET while it holds the RSX here
+			RSX(ctx)->fifo_ctrl->sync_get();
+
 			// For the app's stall report: which semaphore this wait is on and what it waits for
 			g_uwp_sema_wait_value.release(arg);
 			g_uwp_sema_wait_addr.release(addr);

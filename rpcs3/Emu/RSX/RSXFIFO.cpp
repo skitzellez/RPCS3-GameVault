@@ -1291,6 +1291,12 @@ namespace rsx
 		}
 		while (fifo_ctrl->read_unsafe(command));
 
+#ifdef RPCS3_UWP
+		// With the atomic FIFO, fetch_u32 sets GET at every refill (1 KB at most), jump and empty FIFO, and a semaphore wait
+		// sets it too. After every packet as well, the store took the cache line with GET and PUT from the game ~100,000
+		// times a frame.
+		if (!g_cfg.core.rsx_fifo_accuracy)
+#endif
 		fifo_ctrl->sync_get();
 	}
 }

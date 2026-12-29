@@ -87,6 +87,10 @@ namespace vk
 }
 #endif
 
+#ifdef RPCS3_UWP
+extern "C" void uwp_d3d12_slow_calls(char* buf, std::size_t size); // uwp/app/uwp_d3d12_watch.cpp
+#endif
+
 namespace rsx
 {
 #ifdef RPCS3_UWP
@@ -2744,6 +2748,11 @@ namespace rsx
 				rsx_log.notice("UWP hitches: %u in 10 s%s | memory poll max %.1f ms, stats overlay update max %.1f ms",
 					g_uwp_hitches, g_uwp_hitch_text, g_uwp_mem_poll_max_us.exchange(0) / 1000., g_uwp_overlay_update_max_us.exchange(0) / 1000.);
 				g_uwp_hitches = 0, g_uwp_hitch_text.clear();
+
+				if (char slow[1024]; uwp_d3d12_slow_calls(slow, sizeof(slow)), slow[0])
+				{
+					rsx_log.notice("UWP D3D12 slow calls in 10 s (any thread): %s", slow);
+				}
 
 				if (g_uwp_usleep_auto && s_win_frames)
 				{

@@ -1377,9 +1377,14 @@ namespace
 			// Dozen reuses command buffers' internal D3D12 buffers; LocalState/no_dzn_bufpool turns that off (A/B).
 			if (fs::is_file(g_local_dir + "no_dzn_bufpool"))
 				_putenv_s("DZN_NO_BUFPOOL", "1");
-			// Dozen cuts descriptor heaps from shared blocks; LocalState/no_heap_blocks turns that off (A/B).
-			if (fs::is_file(g_local_dir + "no_heap_blocks"))
-				_putenv_s("DZN_NO_HEAP_BLOCKS", "1");
+			// Dozen cuts descriptor heaps from shared blocks; LocalState/no_heap_blocks turns that off (A/B): empty = all of it,
+			// or the words cpu, gpu (that half) and clear (keep what the last owner left in them, as .1817 to .1820 did).
+			if (fs::file f{g_local_dir + "no_heap_blocks"})
+			{
+				const std::string what = f.to_string();
+				_putenv_s("DZN_NO_HEAP_BLOCKS", what.empty() ? "1" : what.c_str());
+				sys_log.always()("UWP: descriptor heap blocks off: %s", what.empty() ? "all" : what);
+			}
 			// Replays each self-contained D3D12 call on a scratch list to name the one that breaks a command list
 			// (Close E_INVALIDARG, shown as VK_ERROR_OUT_OF_HOST_MEMORY). Slow; LocalState/dzn_probe for one repro.
 			if (fs::is_file(g_local_dir + "dzn_probe"))

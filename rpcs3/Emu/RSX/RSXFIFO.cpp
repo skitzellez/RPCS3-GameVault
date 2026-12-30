@@ -45,7 +45,7 @@ namespace rsx
 #ifdef RPCS3_UWP
 			// Earth Defense Force 2025 laps the reader with GET ahead, see sync_get
 			const std::string id = Emu.GetTitleID();
-			m_uwp_get_mode = id == "BLUS31160" || id == "BLES01832" || id == "BLJS10209" || id.starts_with("NPEB01336") || id.starts_with("NPUB31162") ? 3 : 1;
+			m_uwp_get_mode = id == "BLUS31160" || id == "BLES01847" || id == "BLJS10209" || id == "NPEB01336" || id == "NPUB31164" ? 3 : 1;
 #endif
 		}
 

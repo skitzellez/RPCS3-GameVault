@@ -1244,7 +1244,7 @@ namespace
 	};
 
 	std::mutex s_prof_mutex;
-	prof_class s_prof[3]; // SPU threads, PPU main thread, RSX thread
+	prof_class s_prof[4]; // SPU threads, PPU main thread, RSX thread, PPU compile workers
 
 	// "win32u.dll!NtGdiDdDDIxxx": the exported function that starts nearest before the address
 	std::string prof_export_name(u64 rip, const std::string& file)
@@ -1344,7 +1344,7 @@ namespace
 					std::string name;
 					if (PWSTR d = nullptr; get_desc && SUCCEEDED(get_desc(next, &d)) && d)
 						name = narrow_text(d), LocalFree(d);
-					const int cls = name.starts_with("SPU[") ? 0 : name.starts_with("PPU[0x1000000]") ? 1 : name == "rsx::thread" ? 2 : -1;
+					const int cls = name.starts_with("SPU[") ? 0 : name.starts_with("PPU[0x1000000]") ? 1 : name == "rsx::thread" ? 2 : name.starts_with("PPUW.") ? 3 : -1;
 					if (cls >= 0)
 					{
 						HANDLE dup = nullptr;
@@ -1378,7 +1378,7 @@ namespace
 			for (const auto& t : targets)
 			{
 				CONTEXT ctx{};
-				ctx.ContextFlags = t.cls == 2 ? CONTEXT_CONTROL | CONTEXT_INTEGER : CONTEXT_CONTROL;
+				ctx.ContextFlags = t.cls >= 2 ? CONTEXT_CONTROL | CONTEXT_INTEGER : CONTEXT_CONTROL;
 				if (suspend(t.h) == static_cast<DWORD>(-1))
 					continue;
 				const BOOL ok = get_ctx(t.h, &ctx);
@@ -1386,7 +1386,7 @@ namespace
 				// No heap use while the thread is stopped (it may hold the heap lock).
 				alignas(16) static u64 stack[6144];
 				usz stack_n = 0;
-				if (ok && t.cls == 2)
+				if (ok && t.cls >= 2)
 				{
 					MEMORY_BASIC_INFORMATION mem{};
 					if (VirtualQuery(reinterpret_cast<void*>(ctx.Rsp), &mem, sizeof(mem)) && mem.State == MEM_COMMIT)
@@ -1440,7 +1440,7 @@ namespace
 
 				if (rip - exe_base < exe_size)
 				{
-					if (t.cls == 2 && pc.inside.size() < 20000)
+					if (t.cls >= 2 && pc.inside.size() < 20000)
 						pc.inside[{static_cast<u32>((rip - exe_base) >> 6), caller_of()}]++;
 					pc.kinds["RPCS3 code"]++;
 					pc.rvas[static_cast<u32>((rip - exe_base) >> 6)]++;
@@ -1448,7 +1448,7 @@ namespace
 				}
 
 				const std::string& where = region_of(rip);
-				if (t.cls == 2)
+				if (t.cls >= 2)
 				{
 					const u32 caller = caller_of();
 					const std::string from = where.starts_with("win32u") || where.starts_with("ntdll") || where.starts_with("KERNELBASE") ? prof_export_name(rip, where) : where;
@@ -1490,7 +1490,7 @@ namespace
 void uwp_host_prof_tick(bool on)
 {
 	s_prof_on = on;
-	if (on && !s_prof_running && Emu.IsRunning())
+	if (on && !s_prof_running && !Emu.IsStopped())
 	{
 		s_prof_running = true;
 		std::thread(prof_loop).detach();
@@ -1500,13 +1500,13 @@ void uwp_host_prof_tick(bool on)
 // Every 10 s (uwp_main.cpp, also without handoff_stats)
 void uwp_host_prof_report()
 {
-	static constexpr const char* names[3] = {"SPU threads", "PPU main thread", "RSX thread"};
+	static constexpr const char* names[4] = {"SPU threads", "PPU main thread", "RSX thread", "PPU compile workers"};
 	std::string file;
 	const u64 exe_base = reinterpret_cast<u64>(&__ImageBase);
 	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exe_base + __ImageBase.e_lfanew);
 	{
 		std::lock_guard lock(s_prof_mutex);
-		for (u32 c = 0; c < 3; c++)
+		for (u32 c = 0; c < 4; c++)
 		{
 			auto& pc = s_prof[c];
 			if (!pc.samples)

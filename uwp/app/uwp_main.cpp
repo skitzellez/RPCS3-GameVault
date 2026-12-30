@@ -161,6 +161,7 @@ namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFI
 extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
 void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); extern bool g_uwp_dma_rsx_lock_all; // SPUThread.cpp
+extern "C" int uwp_vkrec_submits(int* state, uint64_t* age_us, uint64_t* took_us, int count);
 extern "C" volatile int uwp_vkrec_want, uwp_vkrec_stress, uwp_vkrec_sync; // uwp/vkshim/vkrec.cpp
 void uwp_cpu_place_tick(u32 mode); void uwp_host_prof_tick(bool on); void uwp_host_prof_report(); // uwp_chain.cpp
 extern std::string g_uwp_chain_dir; // uwp_chain.cpp
@@ -2406,6 +2407,12 @@ namespace
 			fmt::append(out, "\n  RSX: get=0x%x put=0x%x ref=0x%x last semaphore 0x%x (cmd at 0x%x)", +render->ctrl->get, +render->ctrl->put, +render->ctrl->ref,
 				render->last_sema_addr, render->last_sema_cmd);
 			fmt::append(out, "\n  RSX: %s", rsx::uwp_rsx_stall_text(render));
+			int state[8]{};
+			uint64_t age[8]{}, took[8]{};
+			const int n = uwp_vkrec_submits(state, age, took, 8);
+			fmt::append(out, "\n  last submits, newest first (chip: 0 done, 1 not done, -1 unknown):");
+			for (int i = 0; i < n; i++)
+				fmt::append(out, " [%d, %.1f ms ago, %s]", state[i], age[i] / 1000., took[i] ? fmt::format("took %.2f ms", took[i] / 1000.) : std::string("STILL IN THE DRIVER"));
 		}
 		flush(0);
 		idm::select<named_thread<ppu_thread>>([&](u32, ppu_thread& ppu)

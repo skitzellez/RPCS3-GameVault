@@ -29,7 +29,8 @@ extern "C"
 	volatile int uwp_vkrec_stress = 0; // test: 1 = makes descriptor pools all the time while the worker plays, 2 = the same with a drain
 
 	// Test (LocalState/vkrec_sync, a number): wait for the worker after these commands. 1 = all, 2 = queries, 4 = events,
-	// 8 = fill/dispatch, 16 = draws and state, 32 = barriers, 64 = begin/reset of command buffers, 128 = descriptor sets
+	// 8 = fill/dispatch, 16 = draws and state, 32 = barriers, 64 = begin/reset of command buffers, 128 = descriptor sets,
+	// 256 = close the command buffer on the worker, 512 = submit on the worker, 1024 = worker with the owner's float settings
 	volatile int uwp_vkrec_sync = 0;
 
 	struct uwp_vkrec_stats
@@ -66,6 +67,13 @@ namespace
 	alignas(64) u64 g_head = 0;      // next byte to write (never wraps)
 	u64 g_published = 0;             // what the worker was told
 	u64 g_tail_seen = 0;             // last known g_tail
+	std::atomic<u32> g_owner_csr{0x1f80};
+
+	// The last submits, for freeze reports: is the graphics chip done with them?
+	struct submit_note { VkFence fence; u64 start, end; };
+	submit_note g_submits[8]{};
+	std::atomic<u32> g_submit_n{0};
+	VkDevice g_device = VK_NULL_HANDLE;
 	std::atomic<DWORD> g_owner{0};   // thread id
 	std::atomic<bool> g_active{false};
 	uwp_vkrec_stats g_stats{};
@@ -125,6 +133,8 @@ namespace
 				{
 					g_playing = p;
 					g_played[g_played_n++ % 16] = p->fn;
+					if (uwp_vkrec_sync & 1024) [[unlikely]]
+						_mm_setcsr(g_owner_csr.load(std::memory_order_relaxed));
 					p->fn(p + 1);
 				}
 				tail += size;
@@ -663,6 +673,7 @@ namespace
 	{
 		if (!queue_it())
 			return r_vkUpdateDescriptorSets(dev, nw, writes, nc, copies);
+		g_device = dev;
 
 		if (uwp_vkrec_stress) [[unlikely]]
 		{
@@ -731,8 +742,20 @@ namespace
 	VKAPI_ATTR VkResult VKAPI_CALL q_vkEndCommandBuffer(VkCommandBuffer cb)
 	{
 		// The submit comes right after it: take the real answer
-		if (queue_it())
+		if (!queue_it())
+			return r_vkEndCommandBuffer(cb);
+		if (uwp_vkrec_sync & 256) [[unlikely]]
+		{
+			struct A { VkCommandBuffer cb; VkResult* result; };
+			VkResult result = VK_SUCCESS;
+			{
+				writer w([](void* d) { auto& a = *static_cast<A*>(d); *a.result = r_vkEndCommandBuffer(a.cb); }, room<A>(1));
+				*w.one<A>() = {cb, &result};
+			}
 			drain();
+			return result;
+		}
+		drain();
 		return r_vkEndCommandBuffer(cb);
 	}
 
@@ -756,7 +779,22 @@ namespace
 			if (const bool want = uwp_vkrec_want && g_worker; want != g_active.load(std::memory_order_relaxed))
 				g_active = want;
 		}
-		return r_vkQueueSubmit(queue, count, infos, fence);
+		const u32 n = g_submit_n.fetch_add(1);
+		g_submits[n % 8] = {fence, now_us(), 0};
+		VkResult result = VK_SUCCESS;
+		if ((uwp_vkrec_sync & 512) && is_owner() && g_active.load(std::memory_order_relaxed)) [[unlikely]]
+		{
+			struct A { VkQueue queue; u32 count; const VkSubmitInfo* infos; VkFence fence; VkResult* result; };
+			{
+				writer w([](void* d) { auto& a = *static_cast<A*>(d); *a.result = r_vkQueueSubmit(a.queue, a.count, a.infos, a.fence); }, room<A>(1));
+				*w.one<A>() = {queue, count, infos, fence, &result};
+			}
+			drain();
+		}
+		else
+			result = r_vkQueueSubmit(queue, count, infos, fence);
+		g_submits[n % 8].end = now_us();
+		return result;
 	}
 
 	// ---- Calls that need the worker to be done first ----
@@ -856,6 +894,7 @@ extern "C"
 				SetThreadPriority(g_worker, THREAD_PRIORITY_ABOVE_NORMAL);
 		}
 		g_owner = thread_id(); // switched on at its first submit
+		g_owner_csr = _mm_getcsr();
 	}
 
 	// The recording thread is done (game closed): everything played, direct calls from here on
@@ -890,6 +929,29 @@ extern "C"
 		const int n = static_cast<int>((p->size - sizeof(packet)) / 8);
 		std::memcpy(words, p + 1, 8 * (n < count ? n : count));
 		return n < count ? n : count;
+	}
+
+	// Freeze reports: the last submits, newest first. state: 0 = the chip is done, 1 = not done, -1 = unknown. Returns how many
+	int uwp_vkrec_submits(int* state, uint64_t* age_us, uint64_t* took_us, int count)
+	{
+		static const auto fence_status = []() -> PFN_vkGetFenceStatus
+		{
+			for (size_t i = 0; i < uwp_vk_count; i++)
+				if (std::strcmp(uwp_vk_names[i], "vkGetFenceStatus") == 0)
+					return reinterpret_cast<PFN_vkGetFenceStatus>(uwp_vk_ptrs[i]);
+			return nullptr;
+		}();
+		const u32 n = g_submit_n.load();
+		const u64 now = now_us();
+		int i = 0;
+		for (; i < count && i < 8 && static_cast<u32>(i) < n; i++)
+		{
+			const submit_note s = g_submits[(n - 1 - i) % 8];
+			state[i] = s.fence && g_device && fence_status ? fence_status(g_device, s.fence) : -1;
+			age_us[i] = now - s.start;
+			took_us[i] = s.end ? s.end - s.start : 0;
+		}
+		return i;
 	}
 
 	int uwp_vkrec_on()

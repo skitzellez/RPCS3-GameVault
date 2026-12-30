@@ -12,6 +12,7 @@
 #include "uwp_frontend.h"
 #include "uwp_xaml.h"
 #include "uwp_netgame.h"
+#include "Loader/PUP.h"
 #include "uwp_firmware.h"
 #include "uwp_update.h"
 #include "uwp_patches.h"
@@ -1209,6 +1210,8 @@ namespace uwp_frontend
 		// its link asks for meanwhile waits in g_boot_after_fw and starts when the install is done.
 		atomic_t<bool> g_fw_busy{false};
 		std::string g_boot_after_fw; // main thread only
+		atomic_t<bool> g_fw_downloading{false};
+		void drop_firmware_installer();
 		void after_firmware();
 
 		// ---- Firmware install ----
@@ -1223,8 +1226,12 @@ namespace uwp_frontend
 
 			std::thread([path, prog = g_job.get()]()
 			{
+				// stays behind when the install breaks off: the installer file is then kept (drop_firmware_installer)
+				fs::write_file(g_host.local_dir + "firmware_installing", fs::rewrite, std::string("1"));
 				const std::string error = uwp_firmware::install(path, *prog);
 				const std::string version = prog->version;
+				if (error.empty())
+					fs::remove_file(g_host.local_dir + "firmware_installing");
 
 				// Unmount and pick the firmware up for the next boot, on the main thread.
 				g_host.run_on_main([error, version]()
@@ -3271,10 +3278,13 @@ namespace uwp_frontend
 			ui_log.notice("Game Vault: downloading the PS3 system software: %s -> %s", url, done);
 			bool ok;
 			{
+				g_fw_downloading = true;
 				fs::file f(part, fs::rewrite);
 				ok = f && fw_get(url, &f, nullptr);
 			}
-			if (!ok || fs::file(part).size() < (100u << 20) || !fs::rename(part, done, true))
+			ok = ok && fs::file(part).size() >= (100u << 20) && fs::rename(part, done, true);
+			g_fw_downloading = false;
+			if (!ok)
 			{
 				fs::remove_file(part);
 				return {};
@@ -3282,9 +3292,55 @@ namespace uwp_frontend
 			return done;
 		}
 
+		// "4.92" out of a PS3UPDAT.PUP: its table and the small version entry are read, not the whole 200 MB
+		std::string pup_version(const std::string& path)
+		{
+			fs::file f(path);
+			PUPHeader h{};
+			if (!f || !f.read(h) || h.magic != "SCEUF\0\0\0"_u64 || h.file_count > 64)
+				return {};
+			for (u64 i = 0; i < h.file_count; i++)
+			{
+				PUPFileEntry e{};
+				if (!f.read(e))
+					return {};
+				if (e.entry_id != 0x100u)
+					continue;
+				if (e.data_length > 64 || f.seek(e.data_offset) != e.data_offset)
+					return {};
+				std::string v(static_cast<usz>(e.data_length), '\0');
+				if (f.read(v.data(), v.size()) != v.size())
+					return {};
+				return v.substr(0, v.find_first_of(std::string_view("\r\n\0", 3)));
+			}
+			return {};
+		}
+
+		// The installer file (~200 MB) is not needed any more once the system software is in dev_flash. Only the copies
+		// in the app's own folders go, never one on a drive, and only when exactly that version is installed completely.
+		void drop_firmware_installer()
+		{
+			std::thread([]()
+			{
+				const std::string installed = utils::get_firmware_version();
+				if (installed.empty() || !firmware_installed() || g_installing || g_fw_busy || g_fw_downloading ||
+					fs::is_file(g_host.local_dir + "firmware_installing"))
+					return;
+				for (const char* sub : {"firmware/", "rpcs3/firmware/"})
+				{
+					const std::string pup = g_host.local_dir + sub + "PS3UPDAT.PUP", part = pup + ".part";
+					if (fs::is_file(pup) && pup_version(pup) == installed)
+						ui_log.notice("Game Vault: firmware %s is installed, removing its installer %s: %d", installed, pup, fs::remove_file(pup));
+					if (fs::is_file(part))
+						ui_log.notice("Game Vault: removing the unfinished download %s: %d", part, fs::remove_file(part));
+				}
+			}).detach();
+		}
+
 		void after_firmware()
 		{
 			g_fw_busy = false;
+			drop_firmware_installer();
 			if (!g_boot_after_fw.empty())
 				run_link_boot(std::exchange(g_boot_after_fw, {}));
 		}
@@ -3335,6 +3391,7 @@ namespace uwp_frontend
 		std::lock_guard lock(g_link_mutex);
 		g_ready = true;
 		auto_firmware(); // before the link's game, which then waits for it
+		drop_firmware_installer();
 		if (!g_link_path.empty())
 		{
 			g_host.run_on_main([back = std::exchange(g_link_back, {})]() { g_back_link = back; });

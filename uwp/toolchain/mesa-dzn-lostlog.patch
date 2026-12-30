@@ -196,7 +196,7 @@
 +{
 +   struct dzn_heap_blocks *blocks = &device->heap_blocks;
 +   const uint32_t block_size = type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? 32768 :
-+                               type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER ? 16384 : 4096;
++                               type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER ? 4080 : 4096;
 +
 +   if (blocks->no_cpu || !desc_count || desc_count > block_size / 4)
 +      return false;

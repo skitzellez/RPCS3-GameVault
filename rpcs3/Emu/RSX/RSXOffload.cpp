@@ -13,6 +13,8 @@
 
 #ifdef RPCS3_UWP
 void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
+extern "C" int uwp_vkrec_copy(void* dst, const void* src, u32 size); // uwp/vkshim/vkrec.cpp
+extern "C" void uwp_vkrec_copies_done();
 #endif
 
 namespace rsx
@@ -119,6 +121,18 @@ namespace rsx
 		if (length <= max_immediate_transfer_size || !g_cfg.video.multithreaded_rsx)
 		{
 			const u32 vm_addr = vm::try_get_addr(src).first;
+#ifdef RPCS3_UWP
+			if (length >= 512 && vm_addr && !g_cfg.video.strict_rendering_mode && !g_cfg.core.rsx_accurate_res_access)
+			{
+				// The driver thread copies. Touch every page here first: when the GPU owns newer data for it, the fault brings that
+				// back on this thread as always. The worker reads the mirror that is never protected.
+				const u8* from = static_cast<const u8*>(src);
+				for (const u8 *p = from, *end = from + length; p < end; p = reinterpret_cast<const u8*>((reinterpret_cast<u64>(p) | 4095) + 1))
+					static_cast<void>(*const_cast<const volatile u8*>(p));
+				if (uwp_vkrec_copy(dst, vm::g_sudo_addr + vm_addr, length))
+					return;
+			}
+#endif
 			rsx::reservation_lock<true, 1> rsx_lock(vm_addr, length, g_cfg.video.strict_rendering_mode && vm_addr);
 			std::memcpy(dst, src, length);
 		}
@@ -167,6 +181,10 @@ namespace rsx
 	bool dma_manager::sync() const
 	{
 		auto& _thr = *m_thread;
+
+#ifdef RPCS3_UWP
+		uwp_vkrec_copies_done();
+#endif
 
 		if (_thr.m_enqueued_count.load() <= _thr.m_processed_count.load()) [[likely]]
 		{

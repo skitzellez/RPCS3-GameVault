@@ -18,6 +18,14 @@ using spu_rdata_t = std::byte[128];
 extern void mov_rdata(spu_rdata_t& _dst, const spu_rdata_t& _src);
 extern bool cmp_rdata(const spu_rdata_t& _lhs, const spu_rdata_t& _rhs);
 
+#ifdef RPCS3_UWP
+// A game may take GET as "these draws are read" and reuse their vertex memory: the driver thread's copies come first
+extern "C" void uwp_vkrec_copies_done(); // uwp/vkshim/vkrec.cpp
+#define UWP_COPIES_DONE() uwp_vkrec_copies_done()
+#else
+#define UWP_COPIES_DONE() static_cast<void>(0)
+#endif
+
 namespace rsx
 {
 	bool g_uwp_fifo_get_ahead = false; // LocalState/fifo_get_ahead
@@ -60,10 +68,12 @@ namespace rsx
 #endif
 			{
 				// Atomic FIFO only path
+				UWP_COPIES_DONE();
 				m_ctrl->get.release(m_cache_addr + m_cache_size);
 			}
 			else
 			{
+				UWP_COPIES_DONE();
 				m_ctrl->get.release(m_fifo_pos);
 			}
 		}
@@ -137,6 +147,7 @@ namespace rsx
 		{
 			if (const u32 get = m_ctrl->get; get != addr)
 			{
+				UWP_COPIES_DONE();
 				m_ctrl->get.release(addr);
 
 				if (static atomic_t<u32> s_n{0}; get > addr && s_n++ < 20)
@@ -455,11 +466,13 @@ namespace rsx
 			{
 				m_memwatch_addr = get;
 				m_memwatch_cmp = spin_cmd;
+				UWP_COPIES_DONE();
 				m_ctrl->get.release(get);
 				return;
 			}
 
 			// Update ctrl registers
+			UWP_COPIES_DONE();
 			m_ctrl->get.release(m_fifo_pos = get);
 			m_remaining_commands = 0;
 		}

@@ -182,8 +182,11 @@ namespace rsx
 
 			std::pair<bool, u32> fetch_u32(u32 addr);
 #ifdef RPCS3_UWP
-			void invalidate_cache() { m_cache_size = 0; m_uwp_waited = false; }
-			bool m_uwp_waited = false, m_uwp_fill_at_put = false;
+			void invalidate_cache() { m_cache_size = 0; m_uwp_waited = false; m_uwp_fill_at_put = false; m_uwp_tail = 0; }
+			void uwp_take_tail();
+			void uwp_poll_put(); // while the RSX waits: see uwp_take_tail
+			bool m_uwp_waited = false, m_uwp_fill_at_put = false, m_uwp_tail_looked = false;
+			u32 m_uwp_put_end = 0, m_uwp_tail = 0;
 #else
 			void invalidate_cache() { m_cache_size = 0; }
 #endif

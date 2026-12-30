@@ -3,7 +3,8 @@
 # profile (use), and links it to pgo/<mode>/rpcs3_uwp.exe. Needs pgo/llvm (compiler-rt/lib/profile of the compiler's version).
 set -e
 B=~/rpcs3build; P=$B/pgo; M=$1; O=$P/$M; export PATH=$HOME/mamba/envs/rb/bin:$PATH; Z="python3 -m ziglang"
-rm -rf $O; mkdir -p $O; cd $B/build-uwp
+# everything in memory: objects + library + symbols are ~1 GB and the disk of the build server is nearly full
+R0=/dev/shm/pgo-$M; rm -rf $O $R0; mkdir -p $O $R0; O=$R0; cd $B/build-uwp
 ninja -t commands rpcs3_uwp > $P/cmds.txt
 if [ $M = gen ]; then F="-fprofile-generate -g0"; else F="-fprofile-use=$(realpath ${2:-$B/src/uwp/pgo/rpcs3.profdata}) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin"; fi
 grep "CMakeFiles/rpcs3_emu.dir/.*-c " $P/cmds.txt | sed -E "s#-o (rpcs3/[^ ]+\.obj)#$F -o $O/\1#; s#-MF ([^ ]+)#-MF /dev/null#" > $O/compile.txt
@@ -19,4 +20,4 @@ fi
 tail -1 $P/cmds.txt | sed -E "s#rpcs3/Emu/librpcs3_emu\.a#$O/core.a#; s#-o bin/rpcs3_uwp\.exe#$R -o $O/rpcs3_uwp.exe#; s#bin/rpcs3_uwp\.pdb#$O/rpcs3_uwp.pdb#g" > $O/link.sh
 sh $O/link.sh 2>&1 | grep -vE "^warning" | head -30
 [ $M = gen ] && rm -f $O/rpcs3_uwp.pdb
-[ -f $O/rpcs3_uwp.exe ] && rm -f $O/core.a; ls -la $O/*.exe
+[ -f $O/rpcs3_uwp.exe ] && { cp $O/rpcs3_uwp.exe $P/$M/; rm -rf $R0; }; ls -la $P/$M

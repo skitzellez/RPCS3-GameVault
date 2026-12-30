@@ -88,6 +88,9 @@ namespace rsx
 
 			while (sema != arg)
 			{
+#ifdef RPCS3_UWP
+				RSX(ctx)->fifo_ctrl->uwp_poll_put();
+#endif
 				if (RSX(ctx)->test_stopped())
 				{
 					RSX(ctx)->state += cpu_flag::again;

@@ -307,7 +307,7 @@ namespace
 		using R = decltype(call());
 		if constexpr (std::is_void_v<R>)
 		{
-			struct A { F* call; };
+			struct A { std::remove_reference_t<F>* call; };
 			{
 				writer w([](void* d) { (*static_cast<A*>(d)->call)(); }, room<A>(1));
 				*w.template one<A>() = {&call};

@@ -449,6 +449,38 @@ namespace
 
 		cpu_thread* cpu = cpu_thread::get_current();
 
+		// Game Vault 12-30: the holder can also be descheduled inside the mmapper syscalls. The scheduler wakes nobody until
+		// every PPU thread it suspended has answered (lv2_obj::g_pending), and a PPU thread blocked on the mutex never does:
+		// all PPU threads stood still for good (movie start: cellAudioPortOpen against cellAudioGetPortBlockTag).
+		// So a PPU waiter sleeps through lv2, which answers the suspend and leaves its slot to the holder.
+		if (ppu_thread* ppu = cpu ? cpu->try_get<ppu_thread>() : nullptr)
+		{
+			// The mixer holds the mutex for a few microseconds only
+			for (u32 i = 0; i < 20; i++)
+			{
+				busy_wait(500);
+
+				if (lock.try_lock())
+				{
+					return lock;
+				}
+			}
+
+			while (!lock.try_lock())
+			{
+				if (ppu->is_stopped())
+				{
+					// The holder leaves its syscall as well
+					lock.lock();
+					break;
+				}
+
+				lv2_sleep(100, ppu);
+			}
+
+			return lock;
+		}
+
 		if (!cpu || cpu->state & cpu_flag::wait)
 		{
 			lock.lock();
@@ -1937,7 +1969,7 @@ error_code cellAudioPortStop(ppu_thread& ppu, u32 portNum)
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2041,7 +2073,7 @@ error_code cellAudioSetPortLevel(ppu_thread& ppu, u32 portNum, float level)
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2188,7 +2220,7 @@ error_code AudioSetNotifyEventQueue(ppu_thread& ppu, u64 key, u32 iFlags)
 		}
 	}
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2262,7 +2294,7 @@ error_code AudioRemoveNotifyEventQueue(u64 key, u32 iFlags)
 {
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2456,7 +2488,7 @@ error_code cellAudioMiscSetAccessoryVolume(ppu_thread& ppu, u32 devNum, float vo
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::unique_lock lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2476,7 +2508,7 @@ error_code cellAudioSendAck(ppu_thread& ppu, u64 data3)
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2505,7 +2537,7 @@ error_code cellAudioSetPersonalDevice(ppu_thread& ppu, s32 iPersonalStream, s32 
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::unique_lock lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2531,7 +2563,7 @@ error_code cellAudioUnsetPersonalDevice(ppu_thread& ppu, s32 iPersonalStream)
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::unique_lock lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{

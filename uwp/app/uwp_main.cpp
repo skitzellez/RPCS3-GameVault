@@ -2365,6 +2365,7 @@ namespace
 			return;
 
 		reports++;
+		u32 loops_shown = 0;
 		// In pieces: Game Vault keeps the first 2 KB of a log line, so players' logs lost everything after thread 17
 		std::string out;
 		const auto flush = [&out](usz limit)
@@ -2378,7 +2379,7 @@ namespace
 		sys_log.always()("UWP stall: no new frame for %.0fs (frame %u):", idle / 100.0, serial);
 		if (const auto render = rsx::get_current_renderer(); render && render->ctrl)
 		{
-			fmt::append(out, "\n  RSX: get=0x%x put=0x%x last semaphore 0x%x (cmd at 0x%x)", +render->ctrl->get, +render->ctrl->put,
+			fmt::append(out, "\n  RSX: get=0x%x put=0x%x ref=0x%x last semaphore 0x%x (cmd at 0x%x)", +render->ctrl->get, +render->ctrl->put, +render->ctrl->ref,
 				render->last_sema_addr, render->last_sema_cmd);
 			fmt::append(out, "\n  RSX: %s", rsx::uwp_rsx_stall_text(render));
 		}
@@ -2389,6 +2390,30 @@ namespace
 			fmt::append(out, "\n  %s: cia=0x%x state=%s func=%s last=%s", ppu.get_name(), ppu.cia, +ppu.state,
 				func ? func : "-", ppu.last_function ? ppu.last_function : "-");
 			flush(1500);
+
+			// Threads that look at something over and over with a sleep in between: at what? Their registers, callers
+			// and the code around, in the 2nd report of a stall (three threads at most, a line each)
+			if (reports != 2 || !func || std::strcmp(func, "sys_timer_usleep") != 0 || loops_shown >= 3 || !vm::check_addr(ppu.cia, vm::page_readable, 4))
+				return;
+			loops_shown++;
+			flush(0);
+			fmt::append(out, "\n  loop of %s: lr=0x%x", ppu.get_name(), ppu.lr);
+			for (u32 i : {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 24, 25, 26, 27, 28, 29, 30, 31})
+				fmt::append(out, " r%u=0x%x", i, ppu.gpr[i]);
+			out += "\n  callers:";
+			for (u32 sp = static_cast<u32>(ppu.gpr[1]), n = 0; n < 8 && vm::check_addr(sp, vm::page_readable, 32); n++)
+			{
+				const u32 next = vm::_ref<be_t<u32>>(sp + 4);
+				if (next <= sp || !vm::check_addr(next, vm::page_readable, 32))
+					break;
+				fmt::append(out, " 0x%x", u32{vm::_ref<be_t<u32>>(next + 20)});
+				sp = next;
+			}
+			const u32 from = ppu.cia - 320;
+			fmt::append(out, "\n  code from 0x%x:", from);
+			for (u32 a = from; a < from + 480 && vm::check_addr(a, vm::page_readable, 4); a += 4)
+				fmt::append(out, " %08x", u32{vm::_ref<be_t<u32>>(a)});
+			flush(0);
 		});
 		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
 		{

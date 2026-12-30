@@ -1863,6 +1863,26 @@ namespace
 						sys_log.always()("UWP: guest usleeps now %s", manual ? fmt::format("manual: under %u us wait", v) : std::string("auto"));
 					}
 					g_uwp_gpu_prof = fs::is_file(g_local_dir + "gpu_prof");
+					// Test runs: LocalState/code_look with "address size" (hex, a pair per line) prints that guest memory once
+					if (fs::file look{g_local_dir + "code_look"}; look && Emu.IsRunning())
+					{
+						const std::string text = look.to_string();
+						look.close();
+						fs::remove_file(g_local_dir + "code_look");
+						for (const std::string& line : fmt::split(text, {"\n", "\r"}))
+						{
+							u32 at = 0, size = 0;
+							if (std::sscanf(line.c_str(), "%x %x", &at, &size) != 2)
+								continue;
+							for (u32 end = at + std::min<u32>(size, 0x10000); at < end;)
+							{
+								std::string out;
+								for (const u32 from = at; at < end && at < from + 256; at += 4)
+									fmt::append(out, " %08x", vm::check_addr(at, vm::page_readable, 4) ? u32{vm::_ref<be_t<u32>>(at)} : 0u);
+								sys_log.always()("UWP look 0x%x:%s", (at - 1) & ~255u, out);
+							}
+						}
+					}
 					{
 						const fs::file f(g_local_dir + "fifo_get_ahead"); // test runs: 1-4, see RSXFIFO.cpp
 						const std::string s = f ? f.to_string() : std::string{};

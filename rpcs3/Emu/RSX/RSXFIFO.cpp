@@ -30,7 +30,7 @@ namespace rsx
 #endif
 
 	// How GET is reported while copied lines are left (test runs: LocalState/fifo_get_ahead holds the digit)
-	// 0: per game: 1, or 3 for the games that need it (FIFO_control::FIFO_control)
+	// 0: like 3
 	// 4: PUT once everything up to PUT is copied or the RSX waits on a semaphore, else where the reader is
 	// 1: always the end of the copied lines | 2: that, but not when the copy stopped at PUT | 3: always where the reader is
 	atomic_t<int> g_uwp_fifo_get_ahead = 0;
@@ -42,11 +42,6 @@ namespace rsx
 			m_thread = pctrl;
 			m_ctrl = pctrl->ctrl;
 			m_iotable = &pctrl->iomap_table;
-#ifdef RPCS3_UWP
-			// Earth Defense Force 2025 laps the reader with GET ahead, see sync_get
-			const std::string id = Emu.GetTitleID();
-			m_uwp_get_mode = id == "BLUS31160" || id == "BLES01847" || id == "BLJS10209" || id == "NPEB01336" || id == "NPUB31164" ? 3 : 1;
-#endif
 		}
 
 		u32 FIFO_control::translate_address(u32 address) const
@@ -72,11 +67,8 @@ namespace rsx
 			// draw was running here, and put the new PUT inside the lines that were still being read. The reader met PUT,
 			// saw "nothing left" and dropped a whole ring of commands: Earth Defense Force 2025 then waited for ever for
 			// a label from them. LocalState/fifo_get_ahead brings the old way back (test runs).
-			// Harry Potter 7 needs the other half: GET == PUT as soon as everything up to PUT was fetched, else its next
-			// commands go to the wrong place and the RSX calls a block that was never written (19606). Such a game may
-			// reuse the memory at once, so the word at the old PUT is taken as soon as PUT moves (uwp_take_tail).
-			const int forced = g_uwp_fifo_get_ahead;
-			const int mode = forced ? forced : m_uwp_get_mode;
+			// The other rules are for tests; none of them helped Harry Potter 7 (12-30: "Dead FIFO" with every one).
+			const int mode = g_uwp_fifo_get_ahead ? +g_uwp_fifo_get_ahead : 3;
 			const bool ahead = mode == 1 || (mode != 3 && m_uwp_waited) || (mode == 4 && m_uwp_fill_at_put) || (mode == 2 && !m_uwp_fill_at_put);
 
 			if (ahead && m_cache_size && m_fifo_pos - m_cache_addr <= m_cache_size)

@@ -140,6 +140,7 @@ extern "C" void* uwp_lazy_lookup(const wchar_t* dll, const char* name); // uwp_l
 namespace rsx { extern bool g_uwp_rsx_nap_wake; }
 namespace rsx { extern u32 g_uwp_rsx_idle_sleep_us; extern bool g_uwp_fifo_partial_line, g_uwp_fifo_retry_cap; } // RSXFIFO.cpp
 namespace rsx { extern atomic_t<u64> g_uwp_mem_poll_at_us, g_uwp_mem_poll_max_us; } // RSXThread.cpp
+namespace vk { extern bool g_uwp_cb_ring_long; } // VKGSRender.cpp
 namespace vk { extern bool g_uwp_async_present_copy; } // VKCommandStream.cpp
 namespace vk { extern bool g_uwp_texture_dma_upload; } // VKTexture.cpp
 extern u64 g_uwp_usleep_spin_us; // lv2.cpp
@@ -1859,6 +1860,7 @@ namespace
 							sys_log.always()("UWP: vkrec_sync %d", sync);
 						uwp_vkrec_sync = sync;
 					}
+					vk::g_uwp_cb_ring_long = fs::is_file(g_local_dir + "cb_ring_long"); // the old ring of 512 command buffers (A/B)
 					uwp_vkrec_want = fs::is_file(g_local_dir + "vk_thread_on") && !fs::is_file(g_local_dir + "vk_thread_off");
 					if (static bool dumped = false; !dumped && fs::is_file(g_local_dir + "drv_dump"))
 						dumped = true, uwp_dump_driver(); // driver calls on a thread of their own (uwp/vkshim/vkrec.cpp)

@@ -31,6 +31,10 @@
 #ifdef RPCS3_UWP
 void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
 
+#ifdef RPCS3_UWP
+namespace vk { bool g_uwp_cb_ring_long = false; } // LocalState/cb_ring_long
+#endif
+
 namespace vk
 {
 	// A flush request: a game thread touches memory that a GPU copy owns, asks the RSX thread to submit its work and
@@ -1920,7 +1924,11 @@ void VKGSRender::flush_command_queue(bool hard_sync, bool do_not_switch)
 	{
 		// Grab next cb in line and make it usable
 		// NOTE: Even in the case of a hard sync, this is required to free any waiters on the CB (ZCULL)
+#ifdef RPCS3_UWP
+		m_current_command_buffer = m_primary_cb_list.next_compact();
+#else
 		m_current_command_buffer = m_primary_cb_list.next();
+#endif
 		m_current_command_buffer->reset();
 #ifdef RPCS3_UWP
 		m_primary_cb_list.trim();

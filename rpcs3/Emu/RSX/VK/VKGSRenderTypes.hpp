@@ -29,6 +29,9 @@
 
 namespace vk
 {
+#ifdef RPCS3_UWP
+	extern bool g_uwp_cb_ring_long; // VKGSRender.cpp
+#endif
 	struct buffer_view;
 	struct program_cache;
 	struct pipeline_props;
@@ -60,6 +63,8 @@ namespace vk
 #ifdef RPCS3_UWP
 		// Executed but not yet reset: the driver still holds this buffer's temporary resources
 		bool needs_trim = false;
+		// Frame in which the chain last handed this buffer out
+		u64 last_frame = 0;
 #endif
 
 		command_buffer_chunk() = default;
@@ -363,6 +368,9 @@ namespace vk
 	{
 		atomic_t<u32> m_current_index = 0;
 		std::array<vk::command_buffer_chunk, Count> m_cb_list;
+#ifdef RPCS3_UWP
+		u32 m_active = 24;
+#endif
 
 	public:
 		command_buffer_chain() = default;
@@ -419,6 +427,42 @@ namespace vk
 		}
 
 #ifdef RPCS3_UWP
+		// Like next(), but goes round a few buffers instead of all of them. The first use of a buffer is slow on the
+		// Xbox (its memory and descriptor heaps are made then, 100 ms and more for a big frame), so a game with one
+		// submission per frame crawled for its first 512 frames. A buffer comes back when the GPU is done with it and
+		// it is a few frames old (frame contexts still point at it before that); otherwise the ring grows.
+		command_buffer_chunk* next_compact()
+		{
+			if (g_uwp_cb_ring_long)
+			{
+				return next();
+			}
+
+			const u64 frame = vk::get_current_frame_id();
+			u32 id = m_current_index % Count + 1;
+
+			if (id >= m_active)
+			{
+				id = 0;
+			}
+
+			if (m_active < Count && (m_cb_list[id].last_frame + 4 > frame || !m_cb_list[id].poke()))
+			{
+				id = m_active++;
+			}
+
+			auto result = &m_cb_list[id];
+
+			if (!result->poke())
+			{
+				rsx_log.error("CB chain has run out of free entries!");
+			}
+
+			result->last_frame = frame;
+			m_current_index = id;
+			return result;
+		}
+
 		// Reset every finished command buffer except the current one (see command_buffer_chunk::trim)
 		void trim()
 		{

@@ -254,7 +254,11 @@ void VKGSRender::queue_swap_request()
 	present(m_current_frame);
 
 	// Grab next cb in line and make it usable
+#ifdef RPCS3_UWP
+	m_current_command_buffer = m_primary_cb_list.next_compact();
+#else
 	m_current_command_buffer = m_primary_cb_list.next();
+#endif
 	m_current_command_buffer->reset();
 #ifdef RPCS3_UWP
 	m_primary_cb_list.trim();

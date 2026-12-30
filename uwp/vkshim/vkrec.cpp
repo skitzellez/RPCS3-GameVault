@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cstdint>
 #include <tuple>
+#include <type_traits>
 #include <new>
 #include <intrin.h>
 
@@ -30,7 +31,7 @@ extern "C"
 
 	// Test (LocalState/vkrec_sync, a number): wait for the worker after these commands. 1 = all, 2 = queries, 4 = events,
 	// 8 = fill/dispatch, 16 = draws and state, 32 = barriers, 64 = begin/reset of command buffers, 128 = descriptor sets,
-	// 256 = close the command buffer on the worker, 512 = submit on the worker, 1024 = worker with the owner's float settings
+	// 256 = close the command buffer on the owner (the old bug), 512 = submit on the worker, 1024 = worker with the owner's float settings
 	volatile int uwp_vkrec_sync = 0;
 
 	struct uwp_vkrec_stats
@@ -297,6 +298,31 @@ namespace
 			drain();
 	}
 
+	// Owner: runs one call on the worker, in order, and waits for its answer. The Xbox driver wants a command list to be
+	// recorded AND closed by one thread: closed by another one, a later submit sometimes never came back (EDF 2025, 12-30).
+	// So whatever cannot be queued goes this way, never straight to the driver.
+	template <typename F>
+	auto on_worker(F&& call) -> decltype(call())
+	{
+		using R = decltype(call());
+		if constexpr (std::is_void_v<R>)
+		{
+			struct A { F* call; };
+			{
+				writer w([](void* d) { (*static_cast<A*>(d)->call)(); }, room<A>(1));
+				*w.template one<A>() = {&call};
+			}
+			drain();
+		}
+		else
+		{
+			R result{};
+			auto keep = [&] { result = call(); };
+			on_worker(keep);
+			return result;
+		}
+	}
+
 	// ---- Commands with plain arguments ----
 	int group_of(void* real);
 
@@ -423,7 +449,7 @@ namespace
 		struct A { VkCommandBuffer cb; VkBuffer src, dst; u32 count; const VkBufferCopy* regions; };
 		const u64 bytes = room<A>(1) + room<VkBufferCopy>(count);
 		if (bytes > max_packet)
-			return drain(), r_vkCmdCopyBuffer(cb, src, dst, count, regions);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdCopyBuffer(cb, src, dst, count, regions); });
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdCopyBuffer(a.cb, a.src, a.dst, a.count, a.regions); }, bytes);
 		A* a = w.one<A>();
 		*a = {cb, src, dst, count, w.arr(regions, count)};
@@ -467,7 +493,7 @@ namespace
 		struct A { VkCommandBuffer cb; VkBuffer src; VkImage dst; VkImageLayout dl; u32 count; const VkBufferImageCopy* regions; };
 		const u64 bytes = room<A>(1) + room<VkBufferImageCopy>(count);
 		if (bytes > max_packet)
-			return drain(), r_vkCmdCopyBufferToImage(cb, src, dst, dl, count, regions);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdCopyBufferToImage(cb, src, dst, dl, count, regions); });
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdCopyBufferToImage(a.cb, a.src, a.dst, a.dl, a.count, a.regions); }, bytes);
 		A* a = w.one<A>();
 		*a = {cb, src, dst, dl, count, w.arr(regions, count)};
@@ -480,7 +506,7 @@ namespace
 		struct A { VkCommandBuffer cb; VkImage src; VkImageLayout sl; VkBuffer dst; u32 count; const VkBufferImageCopy* regions; };
 		const u64 bytes = room<A>(1) + room<VkBufferImageCopy>(count);
 		if (bytes > max_packet)
-			return drain(), r_vkCmdCopyImageToBuffer(cb, src, sl, dst, count, regions);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdCopyImageToBuffer(cb, src, sl, dst, count, regions); });
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdCopyImageToBuffer(a.cb, a.src, a.sl, a.dst, a.count, a.regions); }, bytes);
 		A* a = w.one<A>();
 		*a = {cb, src, sl, dst, count, w.arr(regions, count)};
@@ -534,7 +560,7 @@ namespace
 		struct A { VkCommandBuffer cb; VkPipelineStageFlags src, dst; VkDependencyFlags flags; u32 nm, nb, ni; const VkMemoryBarrier* m; const VkBufferMemoryBarrier* b; const VkImageMemoryBarrier* im; };
 		const u64 bytes = room<A>(1) + room<VkMemoryBarrier>(nm) + room<VkBufferMemoryBarrier>(nb) + room<VkImageMemoryBarrier>(ni);
 		if (bytes > max_packet || chained(m, nm) || chained(b, nb) || chained(im, ni))
-			return drain(), g_stats.direct++, r_vkCmdPipelineBarrier(cb, src, dst, flags, nm, m, nb, b, ni, im);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdPipelineBarrier(cb, src, dst, flags, nm, m, nb, b, ni, im); });
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdPipelineBarrier(a.cb, a.src, a.dst, a.flags, a.nm, a.m, a.nb, a.b, a.ni, a.im); }, bytes);
 		A* a = w.one<A>();
 		*a = {cb, src, dst, flags, nm, nb, ni, nullptr, nullptr, nullptr};
@@ -550,7 +576,7 @@ namespace
 		if (!queue_it())
 			return r_vkCmdBeginRenderPass(cb, info, contents);
 		if (info->pNext)
-			return drain(), g_stats.direct++, r_vkCmdBeginRenderPass(cb, info, contents);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdBeginRenderPass(cb, info, contents); });
 		struct A { VkCommandBuffer cb; VkRenderPassBeginInfo info; VkSubpassContents contents; };
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdBeginRenderPass(a.cb, &a.info, a.contents); }, room<A>(1) + room<VkClearValue>(info->clearValueCount));
 		A* a = w.one<A>();
@@ -581,7 +607,7 @@ namespace
 		if (!queue_it())
 			return r_vkCmdPipelineBarrier2KHR(cb, info);
 		if (!dep_ok(*info))
-			return drain(), g_stats.direct++, r_vkCmdPipelineBarrier2KHR(cb, info);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdPipelineBarrier2KHR(cb, info); });
 		struct A { VkCommandBuffer cb; VkDependencyInfo info; };
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdPipelineBarrier2KHR(a.cb, &a.info); }, room<A>(1) + dep_room(*info));
 		A* a = w.one<A>();
@@ -594,7 +620,7 @@ namespace
 		if (!queue_it())
 			return r_vkCmdSetEvent2KHR(cb, event, info);
 		if (!dep_ok(*info))
-			return drain(), g_stats.direct++, r_vkCmdSetEvent2KHR(cb, event, info);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdSetEvent2KHR(cb, event, info); });
 		struct A { VkCommandBuffer cb; VkEvent event; VkDependencyInfo info; };
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdSetEvent2KHR(a.cb, a.event, &a.info); }, room<A>(1) + dep_room(*info));
 		A* a = w.one<A>();
@@ -606,14 +632,14 @@ namespace
 	VKAPI_ATTR void VKAPI_CALL q_vkCmdWaitEvents2KHR(VkCommandBuffer cb, u32 count, const VkEvent* events, const VkDependencyInfo* infos)
 	{
 		if (queue_it())
-			drain(), g_stats.direct++;
+			return g_stats.direct++, on_worker([&] { r_vkCmdWaitEvents2KHR(cb, count, events, infos); });
 		r_vkCmdWaitEvents2KHR(cb, count, events, infos);
 	}
 
 	VKAPI_ATTR void VKAPI_CALL q_vkCmdWaitEvents(VkCommandBuffer cb, u32 count, const VkEvent* events, VkPipelineStageFlags src, VkPipelineStageFlags dst, u32 nm, const VkMemoryBarrier* m, u32 nb, const VkBufferMemoryBarrier* b, u32 ni, const VkImageMemoryBarrier* im)
 	{
 		if (queue_it())
-			drain(), g_stats.direct++;
+			return g_stats.direct++, on_worker([&] { r_vkCmdWaitEvents(cb, count, events, src, dst, nm, m, nb, b, ni, im); });
 		r_vkCmdWaitEvents(cb, count, events, src, dst, nm, m, nb, b, ni, im);
 	}
 
@@ -624,7 +650,7 @@ namespace
 		struct A { VkCommandBuffer cb; u32 count; const VkMultiDrawInfoEXT* draws; u32 instances, first_instance, stride; };
 		const u64 bytes = room<A>(1) + room<u8>(u64{count} * stride);
 		if (bytes > max_packet)
-			return drain(), g_stats.direct++, r_vkCmdDrawMultiEXT(cb, count, draws, instances, first_instance, stride);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdDrawMultiEXT(cb, count, draws, instances, first_instance, stride); });
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdDrawMultiEXT(a.cb, a.count, a.draws, a.instances, a.first_instance, a.stride); }, bytes);
 		A* a = w.one<A>();
 		*a = {cb, count, reinterpret_cast<const VkMultiDrawInfoEXT*>(w.arr(reinterpret_cast<const u8*>(draws), u64{count} * stride)), instances, first_instance, stride};
@@ -637,7 +663,7 @@ namespace
 		struct A { VkCommandBuffer cb; u32 count; const VkMultiDrawIndexedInfoEXT* draws; u32 instances, first_instance, stride; const int32_t* vertex_offset; };
 		const u64 bytes = room<A>(1) + room<u8>(u64{count} * stride) + room<int32_t>(1);
 		if (bytes > max_packet)
-			return drain(), g_stats.direct++, r_vkCmdDrawMultiIndexedEXT(cb, count, draws, instances, first_instance, stride, vertex_offset);
+			return g_stats.direct++, on_worker([&] { return r_vkCmdDrawMultiIndexedEXT(cb, count, draws, instances, first_instance, stride, vertex_offset); });
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkCmdDrawMultiIndexedEXT(a.cb, a.count, a.draws, a.instances, a.first_instance, a.stride, a.vertex_offset); }, bytes);
 		A* a = w.one<A>();
 		*a = {cb, count, reinterpret_cast<const VkMultiDrawIndexedInfoEXT*>(w.arr(reinterpret_cast<const u8*>(draws), u64{count} * stride)), instances, first_instance, stride, nullptr};
@@ -647,14 +673,14 @@ namespace
 	VKAPI_ATTR void VKAPI_CALL q_vkCmdBeginConditionalRenderingEXT(VkCommandBuffer cb, const VkConditionalRenderingBeginInfoEXT* info)
 	{
 		if (queue_it())
-			drain(), g_stats.direct++;
+			return g_stats.direct++, on_worker([&] { r_vkCmdBeginConditionalRenderingEXT(cb, info); });
 		r_vkCmdBeginConditionalRenderingEXT(cb, info);
 	}
 
 	VKAPI_ATTR void VKAPI_CALL q_vkCmdInsertDebugUtilsLabelEXT(VkCommandBuffer cb, const VkDebugUtilsLabelEXT* info)
 	{
 		if (queue_it())
-			drain(), g_stats.direct++;
+			return g_stats.direct++, on_worker([&] { r_vkCmdInsertDebugUtilsLabelEXT(cb, info); });
 		r_vkCmdInsertDebugUtilsLabelEXT(cb, info);
 	}
 
@@ -699,7 +725,7 @@ namespace
 			bytes += is_image_type(x.descriptorType) ? room<VkDescriptorImageInfo>(x.descriptorCount) : is_texel_type(x.descriptorType) ? room<VkBufferView>(x.descriptorCount) : room<VkDescriptorBufferInfo>(x.descriptorCount);
 		}
 		if (!plain || bytes > max_packet)
-			return drain(), g_stats.direct++, r_vkUpdateDescriptorSets(dev, nw, writes, nc, copies);
+			return g_stats.direct++, on_worker([&] { return r_vkUpdateDescriptorSets(dev, nw, writes, nc, copies); });
 
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkUpdateDescriptorSets(a.dev, a.nw, a.writes, a.nc, a.copies); }, bytes);
 		A* a = w.one<A>();
@@ -725,7 +751,7 @@ namespace
 		if (!queue_it())
 			return r_vkBeginCommandBuffer(cb, info);
 		if (info->pNext)
-			return drain(), g_stats.direct++, r_vkBeginCommandBuffer(cb, info);
+			return g_stats.direct++, on_worker([&] { return r_vkBeginCommandBuffer(cb, info); });
 		struct A { VkCommandBuffer cb; VkCommandBufferUsageFlags flags; };
 		writer w([](void* d)
 		{
@@ -744,19 +770,9 @@ namespace
 		// The submit comes right after it: take the real answer
 		if (!queue_it())
 			return r_vkEndCommandBuffer(cb);
-		if (uwp_vkrec_sync & 256) [[unlikely]]
-		{
-			struct A { VkCommandBuffer cb; VkResult* result; };
-			VkResult result = VK_SUCCESS;
-			{
-				writer w([](void* d) { auto& a = *static_cast<A*>(d); *a.result = r_vkEndCommandBuffer(a.cb); }, room<A>(1));
-				*w.one<A>() = {cb, &result};
-			}
-			drain();
-			return result;
-		}
-		drain();
-		return r_vkEndCommandBuffer(cb);
+		if (uwp_vkrec_sync & 256) [[unlikely]] // test: as it was before, freezes EDF 2025
+			return drain(), r_vkEndCommandBuffer(cb);
+		return on_worker([&] { return r_vkEndCommandBuffer(cb); });
 	}
 
 	VKAPI_ATTR VkResult VKAPI_CALL q_vkResetCommandBuffer(VkCommandBuffer cb, VkCommandBufferResetFlags flags)

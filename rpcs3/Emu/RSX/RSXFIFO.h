@@ -181,16 +181,7 @@ namespace rsx
 			u32 translate_address(u32 addr) const;
 
 			std::pair<bool, u32> fetch_u32(u32 addr);
-#ifdef RPCS3_UWP
-			void invalidate_cache() { m_cache_size = 0; m_uwp_waited = false; m_uwp_fill_at_put = false; m_uwp_tail = 0; }
-			void uwp_take_tail();
-			void uwp_sync_get_for_label(); // before the RSX tells the game that it got here
-			void uwp_poll_put(); // while the RSX waits: see uwp_take_tail
-			bool m_uwp_waited = false, m_uwp_fill_at_put = false, m_uwp_tail_looked = false;
-			u32 m_uwp_put_end = 0, m_uwp_tail = 0;
-#else
 			void invalidate_cache() { m_cache_size = 0; }
-#endif
 
 			u32 get_pos() const { return m_fifo_pos; }
 			u32 last_cmd() const { return m_cmd; }
@@ -203,9 +194,6 @@ namespace rsx
 			bool uwp_inside_packet() const { return m_next_cmd_entry != umax && m_fifo_pos > m_uwp_packet_start && m_fifo_pos < m_next_cmd_entry; }
 #endif
 			void sync_get() const;
-#ifdef RPCS3_UWP
-			void uwp_sync_get_for_wait(); // before the RSX waits on a semaphore: GET is the end of the fetched words
-#endif
 #ifdef RPCS3_UWP
 			void uwp_get_at_put(u32 addr) const;
 #endif

@@ -25,9 +25,6 @@ namespace rsx
 			// Write ref+get (get will be written again with the same value at command end)
 			auto& dma = *vm::_ptr<RsxDmaControl>(RSX(ctx)->dma_address);
 			//dma.get.store(RSX(ctx)->fifo_ctrl->get_pos() + 4);
-#ifdef RPCS3_UWP
-			RSX(ctx)->fifo_ctrl->uwp_sync_get_for_label();
-#endif
 			dma.ref.store(arg);
 		}
 
@@ -78,7 +75,7 @@ namespace rsx
 
 #ifdef RPCS3_UWP
 			// The game may look at GET while it holds the RSX here
-			RSX(ctx)->fifo_ctrl->uwp_sync_get_for_wait();
+			RSX(ctx)->fifo_ctrl->sync_get();
 
 			// For the app's stall report: which semaphore this wait is on and what it waits for
 			g_uwp_sema_wait_value.release(arg);
@@ -91,9 +88,6 @@ namespace rsx
 
 			while (sema != arg)
 			{
-#ifdef RPCS3_UWP
-				RSX(ctx)->fifo_ctrl->uwp_poll_put();
-#endif
 				if (RSX(ctx)->test_stopped())
 				{
 					RSX(ctx)->state += cpu_flag::again;

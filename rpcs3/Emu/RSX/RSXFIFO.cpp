@@ -29,11 +29,7 @@ namespace rsx
 	static uwp_call_note s_uwp_calls[1024]{};
 #endif
 
-	// How GET is reported while copied lines are left (test runs: LocalState/fifo_get_ahead holds the digit)
-	// 0: like 3
-	// 4: PUT once everything up to PUT is copied or the RSX waits on a semaphore, else where the reader is
-	// 1: always the end of the copied lines | 2: that, but not when the copy stopped at PUT | 3: always where the reader is
-	atomic_t<int> g_uwp_fifo_get_ahead = 0;
+	bool g_uwp_fifo_get_ahead = false; // LocalState/fifo_get_ahead
 
 	namespace FIFO
 	{
@@ -67,11 +63,7 @@ namespace rsx
 			// draw was running here, and put the new PUT inside the lines that were still being read. The reader met PUT,
 			// saw "nothing left" and dropped a whole ring of commands: Earth Defense Force 2025 then waited for ever for
 			// a label from them. LocalState/fifo_get_ahead brings the old way back (test runs).
-			// The other rules are for tests; none of them helped Harry Potter 7 (12-30: "Dead FIFO" with every one).
-			const int mode = g_uwp_fifo_get_ahead ? +g_uwp_fifo_get_ahead : 3;
-			const bool ahead = mode == 1 || (mode != 3 && m_uwp_waited) || (mode == 4 && m_uwp_fill_at_put) || (mode == 2 && !m_uwp_fill_at_put);
-
-			if (ahead && m_cache_size && m_fifo_pos - m_cache_addr <= m_cache_size)
+			if (g_uwp_fifo_get_ahead && m_fifo_pos - m_cache_addr <= m_cache_size)
 #else
 			if (m_fifo_pos - m_cache_addr <= m_cache_size)
 #endif
@@ -84,47 +76,6 @@ namespace rsx
 				m_ctrl->get.release(m_fifo_pos);
 			}
 		}
-
-#ifdef RPCS3_UWP
-		void FIFO_control::uwp_sync_get_for_wait()
-		{
-			m_uwp_waited = m_cache_size != 0;
-			sync_get();
-		}
-
-		void FIFO_control::uwp_sync_get_for_label()
-		{
-			if (g_uwp_fifo_get_ahead == 4 && !(m_uwp_fill_at_put && m_cache_size))
-			{
-				// The word after the one that releases the label (m_fifo_pos is still on that one)
-				m_ctrl->get.release(m_fifo_pos + 4);
-			}
-		}
-
-		// PUT was E when the lines were copied, and GET says that everything up to E was read. Real hardware takes the JUMP
-		// at E within a microsecond of PUT moving on, even while the RSX is busy; a game may overwrite it right after
-		// (Resistance 3, upstream 20055). So it is kept from the first time PUT is seen to have moved.
-		void FIFO_control::uwp_take_tail()
-		{
-			m_uwp_tail_looked = true;
-
-			if (const u32 ea = translate_address(m_uwp_put_end); ea != umax)
-			{
-				if (const u32 cmd = vm::read32(ea); cmd & RSX_METHOD_NON_METHOD_CMD_MASK)
-				{
-					m_uwp_tail = cmd;
-				}
-			}
-		}
-
-		void FIFO_control::uwp_poll_put()
-		{
-			if (m_uwp_fill_at_put && !m_uwp_tail_looked && m_cache_size && read_put<false>() != m_uwp_put_end)
-			{
-				uwp_take_tail();
-			}
-		}
-#endif
 
 		void FIFO_control::restore_state(u32 cmd, u32 count, u32 position)
 		{
@@ -210,23 +161,11 @@ namespace rsx
 			// moved PUT back (to 0x10a13bc) while the RSX waited in a SEMAPHORE_ACQUIRE; the cache filled before
 			// the wait still held the zeros after it, so the reader went past PUT and, never meeting it again,
 			// read 1,030,929 zero words as NOPs up to 0x1490000 (vertex data: "possible desync", black screen).
-			if (addr - m_cache_addr < m_cache_size)
+			if (addr - m_cache_addr < m_cache_size && addr == read_put())
 			{
-				const u32 put = read_put();
-
-				if (addr == put)
-				{
-					m_cache_size = 0;
-					m_uwp_fill_at_put = false;
-					m_uwp_tail = 0;
-					uwp_get_at_put(addr);
-					return {false, FIFO_EMPTY};
-				}
-
-				if (m_uwp_fill_at_put && !m_uwp_tail_looked && put != m_uwp_put_end)
-				{
-					uwp_take_tail();
-				}
+				m_cache_size = 0;
+				uwp_get_at_put(addr);
+				return {false, FIFO_EMPTY};
 			}
 #endif
 			if (addr - m_cache_addr >= m_cache_size)
@@ -241,17 +180,6 @@ namespace rsx
 					return {false, FIFO_EMPTY};
 				}
 
-#ifdef RPCS3_UWP
-				m_uwp_waited = false;
-				m_uwp_fill_at_put = false;
-
-				if (const u32 tail = std::exchange(m_uwp_tail, 0); tail && addr == m_uwp_put_end && addr == m_next_cmd_entry)
-				{
-					m_cache_addr = addr;
-					m_cache_size = 4;
-					return {true, tail};
-				}
-#endif
 				m_cache_addr = addr & -128;
 
 				const u32 addr1 = translate_address(m_cache_addr);
@@ -302,11 +230,6 @@ namespace rsx
 				{
 					// Adjust to knownly-prepared FIFO buffer bounds
 					m_cache_size = put - m_cache_addr;
-#ifdef RPCS3_UWP
-					m_uwp_fill_at_put = true;
-					m_uwp_tail_looked = false;
-					m_uwp_put_end = put;
-#endif
 
 #ifdef RPCS3_UWP
 					// The line holding PUT is usually still being written past PUT by the game. Its bytes

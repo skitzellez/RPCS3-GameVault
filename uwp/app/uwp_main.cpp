@@ -157,7 +157,7 @@ extern bool g_uwp_handoff; // lv2.cpp
 extern u32 g_uwp_spin_yield; // vm.cpp
 extern bool g_uwp_gpu_prof; // VKRenderPass.cpp
 namespace vk { extern bool g_uwp_flush_spin, g_uwp_tight_copies, g_uwp_tex_pad; extern u32 g_uwp_tex_gpu_deswizzle_min; } // VKGSRender.cpp
-namespace rsx { extern bool g_uwp_idle_reports; extern atomic_t<int> g_uwp_fifo_get_ahead; } // RSXFIFO.cpp
+namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFIFO.cpp
 extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
 void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); extern bool g_uwp_dma_rsx_lock_all; // SPUThread.cpp
@@ -1883,11 +1883,7 @@ namespace
 							}
 						}
 					}
-					{
-						const fs::file f(g_local_dir + "fifo_get_ahead"); // test runs: 1-4, see RSXFIFO.cpp
-						const std::string s = f ? f.to_string() : std::string{};
-						rsx::g_uwp_fifo_get_ahead = s.empty() || s[0] < '1' || s[0] > '4' ? 0 : s[0] - '0';
-					}
+					rsx::g_uwp_fifo_get_ahead = fs::is_file(g_local_dir + "fifo_get_ahead");
 					g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
 					g_uwp_user_cmd_test = fs::is_file(g_local_dir + "user_cmd_test");
 					vk::g_uwp_flush_spin = fs::is_file(g_local_dir + "flush_spin");

@@ -181,6 +181,25 @@ extern bool g_uwp_host_wait_plain, g_uwp_usleep_auto; // lv2.cpp
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
 
+// LocalState/drv_dump: the loaded graphics driver as it is in memory, to read a crash address (stays on this PC)
+static void uwp_dump_driver()
+{
+	const auto base = reinterpret_cast<const u8*>(GetModuleHandleW(L"umd12ddi_arden.dll"));
+	fs::file out{g_local_dir + "umd_dump.bin", fs::rewrite};
+	if (!base || !out)
+		return;
+
+	MEMORY_BASIC_INFORMATION info{};
+	for (const u8* at = base; VirtualQuery(at, &info, sizeof(info)) && info.AllocationBase == base; at = static_cast<const u8*>(info.BaseAddress) + info.RegionSize)
+	{
+		const bool ok = info.State == MEM_COMMIT && !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+		out.seek(static_cast<const u8*>(info.BaseAddress) - base);
+		if (ok)
+			out.write(info.BaseAddress, info.RegionSize);
+	}
+	sys_log.always()("UWP: driver at %p, %llu bytes written", base, out.size());
+}
+
 // Sleep about `us` microseconds on this thread's high-resolution timer; false if there is none.
 bool uwp_hires_sleep(u64 us)
 {
@@ -1840,7 +1859,9 @@ namespace
 							sys_log.always()("UWP: vkrec_sync %d", sync);
 						uwp_vkrec_sync = sync;
 					}
-					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"); // driver calls on a thread of their own (uwp/vkshim/vkrec.cpp)
+					uwp_vkrec_want = fs::is_file(g_local_dir + "vk_thread_on") && !fs::is_file(g_local_dir + "vk_thread_off");
+					if (static bool dumped = false; !dumped && fs::is_file(g_local_dir + "drv_dump"))
+						dumped = true, uwp_dump_driver(); // driver calls on a thread of their own (uwp/vkshim/vkrec.cpp)
 					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live
 					{
 						fs::file cp{g_local_dir + "cpu_place"};

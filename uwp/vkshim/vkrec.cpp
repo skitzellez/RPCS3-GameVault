@@ -26,7 +26,7 @@ extern "C"
 	extern void* uwp_vk_ptrs[];
 
 	// 1 = record on the worker, 0 = call the driver directly. May change at any time, taken over at the next submit.
-	volatile int uwp_vkrec_want = 1;
+	volatile int uwp_vkrec_want = 0; // off by default: LocalState/vk_thread_on
 	volatile int uwp_vkrec_stress = 0; // test: 1 = makes descriptor pools all the time while the worker plays, 2 = the same with a drain
 
 	// Test (LocalState/vkrec_sync, a number): wait for the worker after these commands. 1 = all, 2 = queries, 4 = events,
@@ -369,7 +369,9 @@ namespace
 	X(vkDeviceWaitIdle) X(vkQueueWaitIdle) X(vkDestroyDevice) X(vkResetDescriptorPool) X(vkFreeDescriptorSets) X(vkDestroyDescriptorPool) \
 	X(vkDestroyImageView) X(vkDestroyBufferView) X(vkDestroyImage) X(vkDestroyBuffer) X(vkDestroyFramebuffer) X(vkDestroyPipeline) \
 	X(vkDestroySampler) X(vkDestroyRenderPass) X(vkDestroyEvent) X(vkDestroyQueryPool) X(vkGetDeviceProcAddr) \
-	X(vkCreateDescriptorPool) X(vkDestroyDescriptorSetLayout) X(vkDestroyPipelineLayout) X(vkFreeMemory)
+	X(vkCreateDescriptorPool) X(vkDestroyDescriptorSetLayout) X(vkDestroyPipelineLayout) X(vkFreeMemory) \
+	X(vkCreateImage) X(vkCreateBuffer) X(vkBindImageMemory) X(vkBindBufferMemory) X(vkAllocateMemory) \
+	X(vkCreateImageView) X(vkCreateBufferView) X(vkCreateSampler)
 
 #define X(n) PFN_##n r_##n = nullptr;
 	SIMPLE_COMMANDS(X)
@@ -827,6 +829,21 @@ namespace
 		}
 	};
 
+	// The same for calls that make resources (test, vkrec_sync 2048: do not wait)
+	template <typename F, F* Real>
+	struct drained_make;
+
+	template <typename R, typename... A, R (VKAPI_PTR** Real)(A...)>
+	struct drained_make<R (VKAPI_PTR*)(A...), Real>
+	{
+		static VKAPI_ATTR R VKAPI_CALL call(A... a)
+		{
+			if (!(uwp_vkrec_sync & 2048))
+				drain_if_owner();
+			return (*Real)(a...);
+		}
+	};
+
 	void* replacement(const char* name);
 
 	VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL q_vkGetDeviceProcAddr(VkDevice dev, const char* name)
@@ -843,6 +860,7 @@ namespace
 #define S(n) {#n, reinterpret_cast<void*>(&simple<PFN_##n, &r_##n>::call), reinterpret_cast<void**>(&r_##n)},
 #define Q(n) {#n, reinterpret_cast<void*>(&q_##n), reinterpret_cast<void**>(&r_##n)},
 #define D(n) {#n, reinterpret_cast<void*>(&drained<PFN_##n, &r_##n>::call), reinterpret_cast<void**>(&r_##n)},
+#define M(n) {#n, reinterpret_cast<void*>(&drained_make<PFN_##n, &r_##n>::call), reinterpret_cast<void**>(&r_##n)},
 #define T(n, ...) {#n, reinterpret_cast<void*>(&__VA_ARGS__), reinterpret_cast<void**>(&r_##n)},
 	const entry g_entries[]
 	{
@@ -862,10 +880,13 @@ namespace
 		D(vkDestroyImageView) D(vkDestroyBufferView) D(vkDestroyImage) D(vkDestroyBuffer) D(vkDestroyFramebuffer) D(vkDestroyPipeline)
 		D(vkDestroySampler) D(vkDestroyRenderPass) D(vkDestroyEvent) D(vkDestroyQueryPool)
 		D(vkCreateDescriptorPool) D(vkDestroyDescriptorSetLayout) D(vkDestroyPipelineLayout) D(vkFreeMemory)
+		M(vkCreateImage) M(vkCreateBuffer) M(vkBindImageMemory) M(vkBindBufferMemory) M(vkAllocateMemory)
+		M(vkCreateImageView) M(vkCreateBufferView) M(vkCreateSampler)
 	};
 #undef S
 #undef Q
 #undef D
+#undef M
 #undef T
 
 	void* replacement(const char* name)

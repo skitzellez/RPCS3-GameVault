@@ -29,7 +29,10 @@ namespace rsx
 	static uwp_call_note s_uwp_calls[1024]{};
 #endif
 
-	bool g_uwp_fifo_get_ahead = false; // LocalState/fifo_get_ahead
+	// How GET is reported while copied lines are left (test runs: LocalState/fifo_get_ahead holds the digit)
+	// 0: where the reader is, but the end of the copied lines once it waits on a semaphore | 1: always the end of the
+	// copied lines | 2: like 1, but like 0 when the copy stopped at PUT | 3: always where the reader is
+	atomic_t<int> g_uwp_fifo_get_ahead = 0;
 
 	namespace FIFO
 	{
@@ -63,7 +66,12 @@ namespace rsx
 			// draw was running here, and put the new PUT inside the lines that were still being read. The reader met PUT,
 			// saw "nothing left" and dropped a whole ring of commands: Earth Defense Force 2025 then waited for ever for
 			// a label from them. LocalState/fifo_get_ahead brings the old way back (test runs).
-			if (g_uwp_fifo_get_ahead && m_fifo_pos - m_cache_addr <= m_cache_size)
+			// Harry Potter 7 needs the other half: it looks at GET while the RSX waits on a semaphore, and only fills the
+			// next block once everything up to the end was fetched (19606). Until the next refill GET then stays there.
+			const int mode = g_uwp_fifo_get_ahead;
+			const bool ahead = mode == 1 || (mode != 3 && m_uwp_waited) || (mode == 2 && !m_uwp_fill_at_put);
+
+			if (ahead && m_cache_size && m_fifo_pos - m_cache_addr <= m_cache_size)
 #else
 			if (m_fifo_pos - m_cache_addr <= m_cache_size)
 #endif
@@ -76,6 +84,14 @@ namespace rsx
 				m_ctrl->get.release(m_fifo_pos);
 			}
 		}
+
+#ifdef RPCS3_UWP
+		void FIFO_control::uwp_sync_get_for_wait()
+		{
+			m_uwp_waited = m_cache_size != 0;
+			sync_get();
+		}
+#endif
 
 		void FIFO_control::restore_state(u32 cmd, u32 count, u32 position)
 		{
@@ -181,6 +197,10 @@ namespace rsx
 				}
 
 				m_cache_addr = addr & -128;
+#ifdef RPCS3_UWP
+				m_uwp_waited = false;
+				m_uwp_fill_at_put = false;
+#endif
 
 				const u32 addr1 = translate_address(m_cache_addr);
 
@@ -230,6 +250,9 @@ namespace rsx
 				{
 					// Adjust to knownly-prepared FIFO buffer bounds
 					m_cache_size = put - m_cache_addr;
+#ifdef RPCS3_UWP
+					m_uwp_fill_at_put = true;
+#endif
 
 #ifdef RPCS3_UWP
 					// The line holding PUT is usually still being written past PUT by the game. Its bytes

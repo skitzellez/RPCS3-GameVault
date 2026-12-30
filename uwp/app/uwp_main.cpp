@@ -1864,9 +1864,9 @@ namespace
 					}
 					g_uwp_gpu_prof = fs::is_file(g_local_dir + "gpu_prof");
 					{
-						const fs::file f(g_local_dir + "fifo_get_ahead"); // test runs: 1-3, see RSXFIFO.cpp
+						const fs::file f(g_local_dir + "fifo_get_ahead"); // test runs: 1-4, see RSXFIFO.cpp
 						const std::string s = f ? f.to_string() : std::string{};
-						rsx::g_uwp_fifo_get_ahead = s.empty() || s[0] < '1' || s[0] > '3' ? 0 : s[0] - '0';
+						rsx::g_uwp_fifo_get_ahead = s.empty() || s[0] < '1' || s[0] > '4' ? 0 : s[0] - '0';
 					}
 					g_uwp_user_cmd_shared = fs::is_file(g_local_dir + "user_cmd_shared");
 					g_uwp_user_cmd_test = fs::is_file(g_local_dir + "user_cmd_test");

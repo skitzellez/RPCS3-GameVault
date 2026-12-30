@@ -184,6 +184,8 @@ namespace rsx
 #ifdef RPCS3_UWP
 			void invalidate_cache() { m_cache_size = 0; m_uwp_waited = false; m_uwp_fill_at_put = false; m_uwp_tail = 0; }
 			void uwp_take_tail();
+			void uwp_sync_get_for_label(); // before the RSX tells the game that it got here
+			int m_uwp_get_mode = 1;
 			void uwp_poll_put(); // while the RSX waits: see uwp_take_tail
 			bool m_uwp_waited = false, m_uwp_fill_at_put = false, m_uwp_tail_looked = false;
 			u32 m_uwp_put_end = 0, m_uwp_tail = 0;

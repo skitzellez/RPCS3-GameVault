@@ -30,7 +30,8 @@ namespace rsx
 #endif
 
 	// How GET is reported while copied lines are left (test runs: LocalState/fifo_get_ahead holds the digit)
-	// 0: PUT once everything up to PUT is copied or the RSX waits on a semaphore, else where the reader is
+	// 0: per game: 1, or 3 for the games that need it (FIFO_control::FIFO_control)
+	// 4: PUT once everything up to PUT is copied or the RSX waits on a semaphore, else where the reader is
 	// 1: always the end of the copied lines | 2: that, but not when the copy stopped at PUT | 3: always where the reader is
 	atomic_t<int> g_uwp_fifo_get_ahead = 0;
 
@@ -41,6 +42,11 @@ namespace rsx
 			m_thread = pctrl;
 			m_ctrl = pctrl->ctrl;
 			m_iotable = &pctrl->iomap_table;
+#ifdef RPCS3_UWP
+			// Earth Defense Force 2025 laps the reader with GET ahead, see sync_get
+			const std::string id = Emu.GetTitleID();
+			m_uwp_get_mode = id == "BLUS31160" || id == "BLES01832" || id == "BLJS10209" || id.starts_with("NPEB01336") || id.starts_with("NPUB31162") ? 3 : 1;
+#endif
 		}
 
 		u32 FIFO_control::translate_address(u32 address) const
@@ -69,8 +75,9 @@ namespace rsx
 			// Harry Potter 7 needs the other half: GET == PUT as soon as everything up to PUT was fetched, else its next
 			// commands go to the wrong place and the RSX calls a block that was never written (19606). Such a game may
 			// reuse the memory at once, so the word at the old PUT is taken as soon as PUT moves (uwp_take_tail).
-			const int mode = g_uwp_fifo_get_ahead;
-			const bool ahead = mode == 1 || (mode != 3 && m_uwp_waited) || (mode == 0 && m_uwp_fill_at_put) || (mode == 2 && !m_uwp_fill_at_put);
+			const int forced = g_uwp_fifo_get_ahead;
+			const int mode = forced ? forced : m_uwp_get_mode;
+			const bool ahead = mode == 1 || (mode != 3 && m_uwp_waited) || (mode == 4 && m_uwp_fill_at_put) || (mode == 2 && !m_uwp_fill_at_put);
 
 			if (ahead && m_cache_size && m_fifo_pos - m_cache_addr <= m_cache_size)
 #else
@@ -91,6 +98,15 @@ namespace rsx
 		{
 			m_uwp_waited = m_cache_size != 0;
 			sync_get();
+		}
+
+		void FIFO_control::uwp_sync_get_for_label()
+		{
+			if (g_uwp_fifo_get_ahead == 4 && !(m_uwp_fill_at_put && m_cache_size))
+			{
+				// The word after the one that releases the label (m_fifo_pos is still on that one)
+				m_ctrl->get.release(m_fifo_pos + 4);
+			}
 		}
 
 		// PUT was E when the lines were copied, and GET says that everything up to E was read. Real hardware takes the JUMP

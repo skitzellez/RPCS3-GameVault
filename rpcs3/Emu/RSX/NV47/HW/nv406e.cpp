@@ -25,6 +25,9 @@ namespace rsx
 			// Write ref+get (get will be written again with the same value at command end)
 			auto& dma = *vm::_ptr<RsxDmaControl>(RSX(ctx)->dma_address);
 			//dma.get.store(RSX(ctx)->fifo_ctrl->get_pos() + 4);
+#ifdef RPCS3_UWP
+			RSX(ctx)->fifo_ctrl->uwp_sync_get_for_label();
+#endif
 			dma.ref.store(arg);
 		}
 

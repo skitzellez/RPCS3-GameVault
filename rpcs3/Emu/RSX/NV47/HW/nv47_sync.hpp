@@ -13,6 +13,9 @@ namespace rsx
 		template <bool FlushDMA, bool FlushPipe>
 		static void write_gcm_label(context* ctx, u32 type, u32 address, u32 data)
 		{
+#ifdef RPCS3_UWP
+			RSX(ctx)->fifo_ctrl->uwp_sync_get_for_label();
+#endif
 			// Ensure atomic seq-cst memory ordering for FIFO GET updates
 			atomic_fence_seq_cst();
 

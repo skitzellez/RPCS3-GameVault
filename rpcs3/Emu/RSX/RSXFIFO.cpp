@@ -1052,8 +1052,8 @@ namespace rsx
 					std::string mem;
 					for (u32 a = (fifo_ctrl->get_pos() & ~127u) - 1024; a < (fifo_ctrl->get_pos() & ~127u) + 512; a += 4)
 						fmt::append(mem, "%s%08x", a % 32 ? " " : "\n   ", [&] { const u32 ea = fifo_ctrl->translate_address(a); return ea == umax ? 0xdeadbeefu : static_cast<u32>(vm::read32(ea)); }());
-					rsx_log.error("UWP FIFO called block 0x%x: %s, first word 0x%08x (earlier 0x%08x), called %u times, frames %u (first) %u %u, now %u, io 0x%x = guest 0x%x, memory from -0x400:%s", n.addr,
-						n.addr == fifo_ctrl->get_pos() ? "known" : "NOT this one", n.word, n.old_word, n.count, n.first_frame, n.before, n.last_frame, static_cast<u32>(vblank_count.load()), fifo_ctrl->get_pos(), fifo_ctrl->translate_address(fifo_ctrl->get_pos()), mem);
+					rsx_log.error("UWP FIFO called block 0x%x: %s, first word 0x%08x (earlier 0x%08x), called %u times, at ms %u (first) %u %u, now %u, io 0x%x = guest 0x%x, memory from -0x400:%s", n.addr,
+						n.addr == fifo_ctrl->get_pos() ? "known" : "NOT this one", n.word, n.old_word, n.count, n.first_frame, n.before, n.last_frame, static_cast<u32>(get_system_time() / 1000), fifo_ctrl->get_pos(), fifo_ctrl->translate_address(fifo_ctrl->get_pos()), mem);
 					rsx_log.error("UWP FIFO at desync: %s | restore point 0x%x, last jump from 0x%x, code start 0x%x | %s",
 						fifo_ctrl->uwp_describe(), restore_point, last_code_jump, last_known_code_start, fifo_ctrl->uwp_history());
 				}
@@ -1120,8 +1120,8 @@ namespace rsx
 					const u32 ea = fifo_ctrl->translate_address(offs);
 					const u32 word = ea == umax ? 0 : static_cast<u32>(vm::read32(ea));
 					if (n.addr != offs)
-						n = {offs, word, word, 0, 0, 0, static_cast<u32>(vblank_count.load())};
-					n.before = n.last_frame, n.last_frame = static_cast<u32>(vblank_count.load()), n.count++;
+						n = {offs, word, word, 0, 0, 0, static_cast<u32>(get_system_time() / 1000)};
+					n.before = n.last_frame, n.last_frame = static_cast<u32>(get_system_time() / 1000), n.count++;
 					if (n.word != word)
 						n.old_word = n.word, n.word = word;
 				}

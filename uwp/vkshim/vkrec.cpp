@@ -26,6 +26,7 @@ extern "C"
 
 	// 1 = record on the worker, 0 = call the driver directly. May change at any time, taken over at the next submit.
 	volatile int uwp_vkrec_want = 1;
+	volatile int uwp_vkrec_stress = 0; // test: 1 = makes descriptor pools all the time while the worker plays, 2 = the same with a drain
 
 	struct uwp_vkrec_stats
 	{
@@ -308,7 +309,8 @@ namespace
 	X(vkQueueSubmit) X(vkAllocateCommandBuffers) X(vkFreeCommandBuffers) X(vkResetCommandPool) X(vkDestroyCommandPool) \
 	X(vkDeviceWaitIdle) X(vkQueueWaitIdle) X(vkDestroyDevice) X(vkResetDescriptorPool) X(vkFreeDescriptorSets) X(vkDestroyDescriptorPool) \
 	X(vkDestroyImageView) X(vkDestroyBufferView) X(vkDestroyImage) X(vkDestroyBuffer) X(vkDestroyFramebuffer) X(vkDestroyPipeline) \
-	X(vkDestroySampler) X(vkDestroyRenderPass) X(vkDestroyEvent) X(vkDestroyQueryPool) X(vkGetDeviceProcAddr)
+	X(vkDestroySampler) X(vkDestroyRenderPass) X(vkDestroyEvent) X(vkDestroyQueryPool) X(vkGetDeviceProcAddr) \
+	X(vkCreateDescriptorPool) X(vkDestroyDescriptorSetLayout) X(vkDestroyPipelineLayout) X(vkFreeMemory)
 
 #define X(n) PFN_##n r_##n = nullptr;
 	SIMPLE_COMMANDS(X)
@@ -625,6 +627,21 @@ namespace
 		if (!queue_it())
 			return r_vkUpdateDescriptorSets(dev, nw, writes, nc, copies);
 
+		if (uwp_vkrec_stress) [[unlikely]]
+		{
+			static u32 s_n = 0;
+			if (++s_n % 16 == 0)
+			{
+				if (uwp_vkrec_stress == 2)
+					drain();
+				const VkDescriptorPoolSize sizes[2]{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 256}};
+				VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 16, 2, sizes};
+				VkDescriptorPool pool = VK_NULL_HANDLE;
+				if (r_vkCreateDescriptorPool(dev, &info, nullptr, &pool) == VK_SUCCESS)
+					r_vkDestroyDescriptorPool(dev, pool, nullptr);
+			}
+		}
+
 		struct A { VkDevice dev; u32 nw, nc; const VkWriteDescriptorSet* writes; const VkCopyDescriptorSet* copies; };
 		u64 bytes = room<A>(1) + room<VkWriteDescriptorSet>(nw) + room<VkCopyDescriptorSet>(nc);
 		bool plain = !chained(writes, nw) && !chained(copies, nc);
@@ -750,6 +767,7 @@ namespace
 		D(vkQueueWaitIdle) D(vkDestroyDevice) D(vkResetDescriptorPool) D(vkFreeDescriptorSets) D(vkDestroyDescriptorPool)
 		D(vkDestroyImageView) D(vkDestroyBufferView) D(vkDestroyImage) D(vkDestroyBuffer) D(vkDestroyFramebuffer) D(vkDestroyPipeline)
 		D(vkDestroySampler) D(vkDestroyRenderPass) D(vkDestroyEvent) D(vkDestroyQueryPool)
+		D(vkCreateDescriptorPool) D(vkDestroyDescriptorSetLayout) D(vkDestroyPipelineLayout) D(vkFreeMemory)
 	};
 #undef S
 #undef Q

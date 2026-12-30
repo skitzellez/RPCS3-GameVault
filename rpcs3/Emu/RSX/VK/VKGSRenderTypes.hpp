@@ -31,6 +31,7 @@ namespace vk
 {
 #ifdef RPCS3_UWP
 	extern bool g_uwp_cb_ring_long; // VKGSRender.cpp
+	u64 get_current_frame_id(); // VKHelpers.cpp
 #endif
 	struct buffer_view;
 	struct program_cache;

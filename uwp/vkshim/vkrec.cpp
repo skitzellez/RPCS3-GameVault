@@ -26,11 +26,10 @@ extern "C"
 
 	// 1 = record on the worker, 0 = call the driver directly. May change at any time, taken over at the next submit.
 	volatile int uwp_vkrec_want = 1;
-	volatile int uwp_vkrec_copy_want = 1; // vertex copies on the worker
 
 	struct uwp_vkrec_stats
 	{
-		uint64_t packets, bytes, publishes, wakes, drains, drain_wait_us, full_waits, foreign, direct, worker_us, copies, copy_bytes, copy_waits, copy_wait_us;
+		uint64_t packets, bytes, publishes, wakes, drains, drain_wait_us, full_waits, foreign, direct, worker_us;
 	};
 }
 
@@ -58,7 +57,6 @@ namespace
 	alignas(64) u64 g_head = 0;      // next byte to write (never wraps)
 	u64 g_published = 0;             // what the worker was told
 	u64 g_tail_seen = 0;             // last known g_tail
-	u64 g_last_copy = 0;             // end of the last guest memory copy in the ring
 	std::atomic<DWORD> g_owner{0};   // thread id
 	std::atomic<bool> g_active{false};
 	uwp_vkrec_stats g_stats{};
@@ -813,57 +811,6 @@ extern "C"
 		if (g_worker && GetThreadTimes(g_worker, &a, &b, &k, &u))
 			s.worker_us = (((u64{k.dwHighDateTime} << 32) | k.dwLowDateTime) + ((u64{u.dwHighDateTime} << 32) | u.dwLowDateTime)) / 10;
 		return s;
-	}
-
-	// RSX thread: memcpy by the worker, before any later command. The source must stay readable and unchanged until
-	// uwp_vkrec_copies_done. 0 = not taken, copy it yourself
-	int uwp_vkrec_copy(void* dst, const void* src, uint32_t size)
-	{
-		if (!uwp_vkrec_copy_want || !is_owner() || !g_active.load(std::memory_order_relaxed))
-			return 0;
-		struct A { void* dst; const void* src; u64 size; };
-		{
-			writer w([](void* d) { auto& a = *static_cast<A*>(d); std::memcpy(a.dst, a.src, a.size); }, room<A>(1));
-			*w.one<A>() = {dst, src, size};
-		}
-		g_last_copy = g_head;
-		g_stats.copies++;
-		g_stats.copy_bytes += size;
-		return 1;
-	}
-
-	// RSX thread: a store the game may see only after the copies queued so far. 0 = nothing is waiting, store it yourself
-	int uwp_vkrec_store_after_copies(volatile uint32_t* dst, uint32_t value)
-	{
-		if (!is_owner() || g_last_copy <= g_tail_seen || g_last_copy <= (g_tail_seen = g_tail.load(std::memory_order_acquire)))
-			return 0;
-		struct A { volatile u32* dst; u32 value; };
-		{
-			writer w([](void* d) { auto& a = *static_cast<A*>(d); std::atomic_thread_fence(std::memory_order_seq_cst); *a.dst = a.value; }, room<A>(1));
-			*w.one<A>() = {dst, value};
-		}
-		g_last_copy = g_head;
-		return 1;
-	}
-
-	// Before the game can learn that the RSX is past a draw: it may write new vertices over the old ones then
-	void uwp_vkrec_copies_done()
-	{
-		if (!is_owner())
-		{
-			// Another thread asks: what was handed over so far
-			const u64 target = g_avail.load(std::memory_order_acquire);
-			while (g_tail.load(std::memory_order_acquire) < target)
-				SwitchToThread();
-			return;
-		}
-		if (g_last_copy <= g_tail_seen || g_last_copy <= (g_tail_seen = g_tail.load(std::memory_order_acquire)))
-			return;
-		publish();
-		const u64 start = now_us();
-		wait_tail(g_last_copy);
-		g_stats.copy_waits++;
-		g_stats.copy_wait_us += now_us() - start;
 	}
 
 	int uwp_vkrec_on()

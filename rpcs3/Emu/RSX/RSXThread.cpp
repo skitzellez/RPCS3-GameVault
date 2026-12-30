@@ -93,13 +93,12 @@ extern "C"
 {
 	struct uwp_vkrec_stats
 	{
-		uint64_t packets, bytes, publishes, wakes, drains, drain_wait_us, full_waits, foreign, direct, worker_us, copies, copy_bytes, copy_waits, copy_wait_us;
+		uint64_t packets, bytes, publishes, wakes, drains, drain_wait_us, full_waits, foreign, direct, worker_us;
 	};
 	void uwp_vkrec_begin();
 	void uwp_vkrec_end();
 	uwp_vkrec_stats uwp_vkrec_get();
 	int uwp_vkrec_on();
-	void uwp_vkrec_copies_done();
 }
 #endif
 
@@ -992,7 +991,6 @@ namespace rsx
 	{
 #ifdef RPCS3_UWP
 		uwp_rsx_scope uwp_scope(uwp_phase_fifo_wait);
-		uwp_vkrec_copies_done(); // the game may wait for a GET that is still in the queue
 #endif
 		if (external_interrupt_lock)
 		{
@@ -1958,9 +1956,6 @@ namespace rsx
 		eng_interrupt_mask.clear(rsx::pipe_flush_interrupt);
 
 		mm_flush();
-#ifdef RPCS3_UWP
-		uwp_vkrec_copies_done();
-#endif
 
 		if (zcull_ctrl->has_pending())
 		{
@@ -2482,7 +2477,6 @@ namespace rsx
 	{
 #ifdef RPCS3_UWP
 		uwp_rsx_scope uwp_scope(uwp_phase_ext_pause);
-		uwp_vkrec_copies_done();
 #endif
 		do
 		{
@@ -2790,8 +2784,6 @@ namespace rsx
 						uwp_vkrec_on() ? "on" : "off", (r.packets - s_rec.packets) / frames, (r.bytes - s_rec.bytes) / frames / 1024., (r.worker_us - s_rec.worker_us) / secs / 10000.,
 						(r.drain_wait_us - s_rec.drain_wait_us) / frames / 1000., (r.drains - s_rec.drains) / frames, (r.full_waits - s_rec.full_waits) / frames, (r.publishes - s_rec.publishes) / frames,
 						(r.wakes - s_rec.wakes) / frames, (r.direct - s_rec.direct) / frames, (r.foreign - s_rec.foreign) / frames);
-					rsx_log.success("UWP driver thread copies per frame: %.0f, %.0f KB, waited %.1f times, %.2f ms", (r.copies - s_rec.copies) / frames, (r.copy_bytes - s_rec.copy_bytes) / frames / 1024.,
-						(r.copy_waits - s_rec.copy_waits) / frames, (r.copy_wait_us - s_rec.copy_wait_us) / frames / 1000.);
 					s_rec = r;
 				}
 				{

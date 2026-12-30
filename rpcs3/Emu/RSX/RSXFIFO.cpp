@@ -18,15 +18,6 @@ using spu_rdata_t = std::byte[128];
 extern void mov_rdata(spu_rdata_t& _dst, const spu_rdata_t& _src);
 extern bool cmp_rdata(const spu_rdata_t& _lhs, const spu_rdata_t& _rhs);
 
-#ifdef RPCS3_UWP
-// A game may take GET as "these draws are read" and reuse their vertex memory: the driver thread's copies come first
-extern "C" void uwp_vkrec_copies_done(); // uwp/vkshim/vkrec.cpp
-extern "C" int uwp_vkrec_store_after_copies(volatile u32* dst, u32 value);
-#define UWP_COPIES_DONE() uwp_vkrec_copies_done()
-#else
-#define UWP_COPIES_DONE() static_cast<void>(0)
-#endif
-
 namespace rsx
 {
 	bool g_uwp_fifo_get_ahead = false; // LocalState/fifo_get_ahead
@@ -69,19 +60,10 @@ namespace rsx
 #endif
 			{
 				// Atomic FIFO only path
-#ifdef RPCS3_UWP
-				static_assert(sizeof(m_ctrl->get) == 4);
-				if (const be_t<u32> v = m_cache_addr + m_cache_size; !uwp_vkrec_store_after_copies(reinterpret_cast<volatile u32*>(&m_ctrl->get), std::bit_cast<u32>(v)))
-#endif
 				m_ctrl->get.release(m_cache_addr + m_cache_size);
 			}
 			else
 			{
-#ifdef RPCS3_UWP
-				// Up to 700 times a frame: the driver thread stores it behind the copies, nobody waits. Everything that blocks
-				// this thread calls UWP_COPIES_DONE first
-				if (const be_t<u32> v = m_fifo_pos; !uwp_vkrec_store_after_copies(reinterpret_cast<volatile u32*>(&m_ctrl->get), std::bit_cast<u32>(v)))
-#endif
 				m_ctrl->get.release(m_fifo_pos);
 			}
 		}
@@ -119,7 +101,6 @@ namespace rsx
 				// NOTE: Only supposed to be invoked to wait for a single arg on command[0] (4 bytes)
 				// Wait for put to allow us to proceed execution
 				sync_get();
-				UWP_COPIES_DONE();
 				invalidate_cache();
 
 				// NOTE: lv2 waits for a freed context to go away, which only happens once this command returns
@@ -154,7 +135,6 @@ namespace rsx
 		// Defense Force 2025 stood still on a loading screen with get=0xa8000 put=0xa7fe0.
 		void FIFO_control::uwp_get_at_put(u32 addr) const
 		{
-			UWP_COPIES_DONE();
 			if (const u32 get = m_ctrl->get; get != addr)
 			{
 				m_ctrl->get.release(addr);
@@ -475,13 +455,11 @@ namespace rsx
 			{
 				m_memwatch_addr = get;
 				m_memwatch_cmp = spin_cmd;
-				UWP_COPIES_DONE();
 				m_ctrl->get.release(get);
 				return;
 			}
 
 			// Update ctrl registers
-			UWP_COPIES_DONE();
 			m_ctrl->get.release(m_fifo_pos = get);
 			m_remaining_commands = 0;
 		}

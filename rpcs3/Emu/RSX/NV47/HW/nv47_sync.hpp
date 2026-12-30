@@ -6,10 +6,6 @@
 
 #include "context_accessors.define.h"
 
-#ifdef RPCS3_UWP
-extern "C" void uwp_vkrec_copies_done(); // uwp/vkshim/vkrec.cpp
-#endif
-
 namespace rsx
 {
 	namespace util
@@ -63,9 +59,6 @@ namespace rsx
 				}
 			}
 
-#ifdef RPCS3_UWP
-			uwp_vkrec_copies_done();
-#endif
 			vm::write<atomic_t<RsxSemaphore>>(address, data);
 		}
 	}

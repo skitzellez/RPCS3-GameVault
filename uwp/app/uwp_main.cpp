@@ -161,7 +161,7 @@ namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFI
 extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
 void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); extern bool g_uwp_dma_rsx_lock_all; // SPUThread.cpp
-extern "C" volatile int uwp_vkrec_want, uwp_vkrec_copy_want; // uwp/vkshim/vkrec.cpp
+extern "C" volatile int uwp_vkrec_want; // uwp/vkshim/vkrec.cpp
 void uwp_cpu_place_tick(u32 mode); void uwp_host_prof_tick(bool on); void uwp_host_prof_report(); // uwp_chain.cpp
 extern std::string g_uwp_chain_dir; // uwp_chain.cpp
 static bool g_uwp_tm_dump = false; // LocalState/tm_dump
@@ -1830,7 +1830,7 @@ namespace
 						uwp_pgo_dump_fn((g_local_dir + "rpcs3.profraw").c_str());
 						sys_log.success("UWP: training profile written");
 					}
-					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"), uwp_vkrec_copy_want = !fs::is_file(g_local_dir + "vk_copy_off"); // driver calls on a thread of their own (uwp/vkshim/vkrec.cpp)
+					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"); // driver calls on a thread of their own (uwp/vkshim/vkrec.cpp)
 					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live
 					{
 						fs::file cp{g_local_dir + "cpu_place"};

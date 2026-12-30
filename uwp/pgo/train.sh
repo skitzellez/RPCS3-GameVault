@@ -10,12 +10,12 @@ grep "CMakeFiles/rpcs3_emu.dir/.*-c " $P/cmds.txt | sed -E "s#-o (rpcs3/[^ ]+\.o
 grep -oE "$O/rpcs3/[^ ]+\.obj" $O/compile.txt | sort -u > $O/objs.rsp
 xargs -n1 dirname < $O/objs.rsp | sort -u | xargs mkdir -p
 xargs -d '\n' -P 6 -n 1 sh -c 'eval "$0" || { echo "FAILED: $0" | cut -c1-200; exit 255; }' < $O/compile.txt 2>&1 | grep -E "error|FAILED" | head
-R=""
+R=""; rm -f $O/core.a; $B/src/uwp/toolchain/zig-ar qc $O/core.a @$O/objs.rsp; rm -rf $O/rpcs3
 if [ $M = gen ]; then
-	for f in InstrProfiling InstrProfilingBuffer InstrProfilingInternal InstrProfilingMerge InstrProfilingPlatformWindows InstrProfilingValue InstrProfilingVersionVar InstrProfilingWriter; do
+	for f in InstrProfiling InstrProfilingBuffer InstrProfilingInternal InstrProfilingMerge InstrProfilingPlatformWindows InstrProfilingUtil InstrProfilingValue InstrProfilingVersionVar InstrProfilingWriter; do
 		$Z cc -target x86_64-windows-gnu -mcpu=x86_64_v3 -O2 -I$P/llvm/compiler-rt/include -c $P/llvm/compiler-rt/lib/profile/$f.c -o $O/$f.o; R="$R $O/$f.o"; done
 	$Z cc -target x86_64-windows-gnu -mcpu=x86_64_v3 -O2 -I$P/llvm/compiler-rt/include -I$P/llvm/compiler-rt/lib/profile -c $B/src/uwp/pgo/pgo_dump.c -o $O/pgo_dump.o; R="$R $O/pgo_dump.o"
 fi
-tail -1 $P/cmds.txt | sed -E "s#rpcs3/Emu/librpcs3_emu\.a#@$O/objs.rsp#; s#-o bin/rpcs3_uwp\.exe#$R -o $O/rpcs3_uwp.exe#; s#bin/rpcs3_uwp\.pdb#$O/rpcs3_uwp.pdb#g" > $O/link.sh
+tail -1 $P/cmds.txt | sed -E "s#rpcs3/Emu/librpcs3_emu\.a#$O/core.a#; s#-o bin/rpcs3_uwp\.exe#$R -o $O/rpcs3_uwp.exe#; s#bin/rpcs3_uwp\.pdb#$O/rpcs3_uwp.pdb#g" > $O/link.sh
 sh $O/link.sh 2>&1 | grep -vE "^warning" | head -30
-rm -rf $O/rpcs3; ls -la $O/*.exe
+rm -f $O/core.a; ls -la $O/*.exe

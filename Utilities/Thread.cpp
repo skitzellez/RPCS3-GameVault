@@ -2413,6 +2413,10 @@ static LONG exception_handler(PEXCEPTION_POINTERS pExp) noexcept
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 
+#ifdef RPCS3_UWP
+extern "C" int uwp_vkrec_describe(uint64_t* fns, uint64_t* words, int count); // uwp/vkshim/vkrec.cpp
+#endif
+
 static LONG exception_filter(PEXCEPTION_POINTERS pExp) noexcept
 {
 	std::string msg = fmt::format("Unhandled Win32 exception 0x%08X.\n", pExp->ExceptionRecord->ExceptionCode);
@@ -2527,6 +2531,45 @@ static LONG exception_filter(PEXCEPTION_POINTERS pExp) noexcept
 
 	const auto stack_trace = utils::get_backtrace(64, pExp->ContextRecord);
 	const auto stack_symbols = utils::get_backtrace_symbols(stack_trace);
+
+#ifdef RPCS3_UWP
+	{
+		const u64 exe = reinterpret_cast<u64>(GetModuleHandle(NULL));
+		u64 fns[16]{}, words[24]{};
+		if (const int n = uwp_vkrec_describe(fns, words, 24))
+		{
+			msg += "Driver thread, commands (last first):";
+			for (u64 fn : fns)
+				fmt::append(msg, " +%x", fn ? fn - exe : 0);
+			msg += "\nIts data:";
+			for (int i = 0; i < n; i++)
+				fmt::append(msg, " %x", words[i]);
+			msg += "\n";
+		}
+
+		// Return addresses found on the stack (driver code has no unwind data we can use)
+		msg += "On the stack:";
+		const u64* sp = reinterpret_cast<const u64*>(pExp->ContextRecord->Rsp);
+		MEMORY_BASIC_INFORMATION mem{};
+		const u64 end = VirtualQuery(sp, &mem, sizeof(mem)) ? reinterpret_cast<u64>(mem.BaseAddress) + mem.RegionSize : 0;
+		for (u32 i = 0, found = 0; i < 1024 && found < 40 && reinterpret_cast<u64>(sp + i + 1) <= end; i++)
+		{
+			for (HMODULE _module : modules)
+			{
+				MODULEINFO info;
+				if (GetModuleInformation(GetCurrentProcess(), _module, &info, sizeof(info)) && sp[i] - reinterpret_cast<u64>(info.lpBaseOfDll) < info.SizeOfImage)
+				{
+					char name[64]{};
+					GetModuleBaseNameA(GetCurrentProcess(), _module, name, sizeof(name) - 1);
+					fmt::append(msg, " %s+%x", name, sp[i] - reinterpret_cast<u64>(info.lpBaseOfDll));
+					found++;
+					break;
+				}
+			}
+		}
+		msg += "\n";
+	}
+#endif
 
 	msg += "Stack Trace:\n";
 

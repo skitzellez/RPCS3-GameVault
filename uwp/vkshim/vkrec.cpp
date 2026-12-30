@@ -50,6 +50,10 @@ namespace
 	};
 
 	u8* g_ring = nullptr;
+	DWORD g_worker_id = 0;
+	packet* volatile g_playing = nullptr;
+	void (*g_played[16])(void*){}; // last commands, for error reports
+	u32 g_played_n = 0;
 	HANDLE g_worker = nullptr;
 	HANDLE g_wake = nullptr;
 
@@ -112,7 +116,11 @@ namespace
 				packet* p = reinterpret_cast<packet*>(g_ring + tail % ring_size);
 				const u64 size = p->size;
 				if (p->fn)
+				{
+					g_playing = p;
+					g_played[g_played_n++ % 16] = p->fn;
 					p->fn(p + 1);
+				}
 				tail += size;
 				g_tail.store(tail, std::memory_order_release);
 			}
@@ -785,7 +793,7 @@ extern "C"
 			g_ring = static_cast<u8*>(VirtualAlloc(nullptr, ring_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
 			g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 			if (g_ring && g_wake)
-				g_worker = CreateThread(nullptr, 1 << 20, worker, nullptr, 0, nullptr);
+				g_worker = CreateThread(nullptr, 1 << 20, worker, nullptr, 0, &g_worker_id);
 			if (g_worker)
 				SetThreadPriority(g_worker, THREAD_PRIORITY_ABOVE_NORMAL);
 		}
@@ -811,6 +819,19 @@ extern "C"
 		if (g_worker && GetThreadTimes(g_worker, &a, &b, &k, &u))
 			s.worker_us = (((u64{k.dwHighDateTime} << 32) | k.dwLowDateTime) + ((u64{u.dwHighDateTime} << 32) | u.dwLowDateTime)) / 10;
 		return s;
+	}
+
+	// Error reports, on the thread that failed: the command being played, its first words and the ones before it
+	int uwp_vkrec_describe(uint64_t* fns, uint64_t* words, int count)
+	{
+		if (GetCurrentThreadId() != g_worker_id || !g_playing)
+			return 0;
+		for (int i = 0; i < 16; i++)
+			fns[i] = reinterpret_cast<uint64_t>(g_played[(g_played_n - 1 - i) % 16]);
+		packet* const p = g_playing;
+		const int n = static_cast<int>((p->size - sizeof(packet)) / 8);
+		std::memcpy(words, p + 1, 8 * (n < count ? n : count));
+		return n < count ? n : count;
 	}
 
 	int uwp_vkrec_on()

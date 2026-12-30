@@ -43,3 +43,14 @@ __attribute__((constructor)) static void setup(void)
 {
 	uwp_pgo_dump_fn = dump;
 }
+
+// From InstrProfilingUtil.c, which also wants file mapping functions an app package cannot have
+uint32_t lprofBoolCmpXchg(void** ptr, void* old_value, void* new_value)
+{
+	return __sync_bool_compare_and_swap(ptr, old_value, new_value);
+}
+
+void* lprofPtrFetchAdd(void** mem, long by)
+{
+	return (void*)__sync_fetch_and_add((intptr_t*)mem, by);
+}

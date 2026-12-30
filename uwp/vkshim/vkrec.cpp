@@ -28,6 +28,10 @@ extern "C"
 	volatile int uwp_vkrec_want = 1;
 	volatile int uwp_vkrec_stress = 0; // test: 1 = makes descriptor pools all the time while the worker plays, 2 = the same with a drain
 
+	// Test (LocalState/vkrec_sync, a number): wait for the worker after these commands. 1 = all, 2 = queries, 4 = events,
+	// 8 = fill/dispatch, 16 = draws and state, 32 = barriers, 64 = begin/reset of command buffers, 128 = descriptor sets
+	volatile int uwp_vkrec_sync = 0;
+
 	struct uwp_vkrec_stats
 	{
 		uint64_t packets, bytes, publishes, wakes, drains, drain_wait_us, full_waits, foreign, direct, worker_us;
@@ -65,6 +69,7 @@ namespace
 	std::atomic<DWORD> g_owner{0};   // thread id
 	std::atomic<bool> g_active{false};
 	uwp_vkrec_stats g_stats{};
+	bool g_sync_next = false; // wait before the next command (the packet is only finished at the end of its function)
 	std::atomic<u64> g_foreign{0};
 
 	// Shared
@@ -181,7 +186,11 @@ namespace
 		if (is_owner()) [[likely]]
 		{
 			if (g_active.load(std::memory_order_relaxed)) [[likely]]
+			{
+				if (g_sync_next) [[unlikely]]
+					g_sync_next = false, drain();
 				return true;
+			}
 			return false;
 		}
 
@@ -261,6 +270,8 @@ namespace
 			g_head += p->size;
 			if (g_head - g_published >= publish_step)
 				publish();
+			if (uwp_vkrec_sync & 1) [[unlikely]]
+				drain();
 		}
 	};
 
@@ -270,7 +281,15 @@ namespace
 		return (sizeof(T) * count + 7) & ~u64{7};
 	}
 
+	inline void sync_for(int group)
+	{
+		if (uwp_vkrec_sync & group) [[unlikely]]
+			drain();
+	}
+
 	// ---- Commands with plain arguments ----
+	int group_of(void* real);
+
 	template <typename F, F* Real>
 	struct simple;
 
@@ -288,8 +307,12 @@ namespace
 		{
 			if (!queue_it())
 				return (*Real)(a...);
-			writer w(play, room<args>(1));
-			new (w.one<args>()) args(a...);
+			{
+				writer w(play, room<args>(1));
+				new (w.one<args>()) args(a...);
+			}
+			if (uwp_vkrec_sync) [[unlikely]]
+				sync_for(group_of(reinterpret_cast<void*>(Real)));
 		}
 	};
 
@@ -316,6 +339,18 @@ namespace
 	SIMPLE_COMMANDS(X)
 	OTHER_COMMANDS(X)
 #undef X
+
+	int group_of(void* real)
+	{
+		for (void* p : {static_cast<void*>(&r_vkCmdBeginQuery), static_cast<void*>(&r_vkCmdEndQuery), static_cast<void*>(&r_vkCmdResetQueryPool), static_cast<void*>(&r_vkCmdCopyQueryPoolResults)})
+			if (p == real)
+				return 2;
+		if (real == &r_vkCmdSetEvent || real == &r_vkCmdResetEvent)
+			return 4;
+		if (real == &r_vkCmdFillBuffer || real == &r_vkCmdDispatch)
+			return 8;
+		return 16;
+	}
 
 	// ---- Commands with arrays ----
 	VKAPI_ATTR void VKAPI_CALL q_vkCmdPushConstants(VkCommandBuffer cb, VkPipelineLayout layout, VkShaderStageFlags stages, u32 offset, u32 size, const void* values)
@@ -496,6 +531,8 @@ namespace
 		a->m = w.arr(m, nm);
 		a->b = w.arr(b, nb);
 		a->im = w.arr(im, ni);
+		if (uwp_vkrec_sync & 32) [[unlikely]]
+			g_sync_next = true;
 	}
 
 	VKAPI_ATTR void VKAPI_CALL q_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo* info, VkSubpassContents contents)
@@ -656,6 +693,7 @@ namespace
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkUpdateDescriptorSets(a.dev, a.nw, a.writes, a.nc, a.copies); }, bytes);
 		A* a = w.one<A>();
 		VkWriteDescriptorSet* out = w.arr(writes, nw);
+		g_sync_next = !!(uwp_vkrec_sync & 128);
 		*a = {dev, nw, nc, out, nullptr};
 		a->copies = w.arr(copies, nc);
 		for (u32 i = 0; i < nw; i++)
@@ -686,6 +724,7 @@ namespace
 			r_vkBeginCommandBuffer(a.cb, &begin);
 		}, room<A>(1));
 		*w.one<A>() = {cb, info->flags};
+		g_sync_next = !!(uwp_vkrec_sync & 64);
 		return VK_SUCCESS;
 	}
 
@@ -703,6 +742,7 @@ namespace
 			return r_vkResetCommandBuffer(cb, flags);
 		struct A { VkCommandBuffer cb; VkCommandBufferResetFlags flags; };
 		writer w([](void* d) { auto& a = *static_cast<A*>(d); r_vkResetCommandBuffer(a.cb, a.flags); }, room<A>(1));
+		g_sync_next = !!(uwp_vkrec_sync & 64);
 		*w.one<A>() = {cb, flags};
 		return VK_SUCCESS;
 	}

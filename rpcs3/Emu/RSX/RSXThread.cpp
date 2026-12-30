@@ -88,6 +88,21 @@ namespace vk
 #endif
 
 #ifdef RPCS3_UWP
+// uwp/vkshim/vkrec.cpp: the driver calls of this thread are played by a worker
+extern "C"
+{
+	struct uwp_vkrec_stats
+	{
+		uint64_t packets, bytes, publishes, wakes, drains, drain_wait_us, full_waits, foreign, direct, worker_us;
+	};
+	void uwp_vkrec_begin();
+	void uwp_vkrec_end();
+	uwp_vkrec_stats uwp_vkrec_get();
+	int uwp_vkrec_on();
+}
+#endif
+
+#ifdef RPCS3_UWP
 extern "C" void uwp_d3d12_slow_calls(char* buf, std::size_t size); // uwp/app/uwp_d3d12_watch.cpp
 #endif
 
@@ -954,6 +969,10 @@ namespace rsx
 			Emu.WaitReady();
 		}
 
+#ifdef RPCS3_UWP
+		uwp_vkrec_begin();
+#endif
+
 		do
 		{
 			on_task();
@@ -963,6 +982,9 @@ namespace rsx
 		while (!is_stopped());
 
 		on_exit();
+#ifdef RPCS3_UWP
+		uwp_vkrec_end();
+#endif
 	}
 
 	void thread::cpu_wait(bs_t<cpu_flag> old)
@@ -2675,7 +2697,7 @@ namespace rsx
 		{
 			// idle_time restarts from 0 when the perf overlay samples it (get_load), hence the per-frame steps.
 			static u64 s_win_start = 0, s_win_idle = 0, s_prev_idle = 0, s_win_frames = 0, s_win_draws = 0, s_win_submits = 0;
-			static u64 s_win_setup = 0, s_win_vertex = 0, s_win_tex = 0, s_win_draw = 0, s_win_rsx_cycles = 0;
+			static u64 s_win_setup = 0, s_win_vertex = 0, s_win_tex = 0, s_win_draw = 0, s_win_rsx_cycles = 0, s_win_timed = 0;
 			static std::unordered_map<u32, u64> s_win_thread_cycles;
 			// For telemetry: longest frame, slow frame counts and the Vulkan counters at the window's start.
 			static u64 s_win_frame_max = 0, s_win_50 = 0, s_win_100 = 0, s_win_gpu_wait = 0, s_win_submit = 0, s_win_pwait = 0, s_win_pipelines = 0;
@@ -2684,6 +2706,7 @@ namespace rsx
 			s_win_idle += idle >= s_prev_idle ? idle - s_prev_idle : idle;
 			s_prev_idle = idle;
 			s_win_frames++, s_win_draws += st.draw_calls, s_win_submits += st.submit_count;
+			s_win_timed += m_profiler.enabled;
 			s_win_setup += st.setup_time, s_win_vertex += st.vertex_upload_time, s_win_tex += st.textures_upload_time, s_win_draw += st.draw_exec_time;
 			if (uwp_frame_us < 30'000'000)
 			{
@@ -2700,7 +2723,7 @@ namespace rsx
 			if (!s_win_start || now < s_win_start || uwp_new_run)
 			{
 				s_win_start = now, s_win_idle = 0, s_win_rsx_cycles = thread_ctrl::get_current() ? thread_ctrl::get_current()->get_cpu_time_us() : 0;
-				s_win_frames = s_win_draws = s_win_submits = s_win_setup = s_win_vertex = s_win_tex = s_win_draw = 0;
+				s_win_timed = s_win_frames = s_win_draws = s_win_submits = s_win_setup = s_win_vertex = s_win_tex = s_win_draw = 0;
 				s_win_thread_cycles.clear();
 				win_reset_tel();
 			}
@@ -2738,10 +2761,11 @@ namespace rsx
 				});
 
 				const f64 frames = static_cast<f64>(std::max<u64>(s_win_frames, 1));
+				const f64 timed = static_cast<f64>(std::max<u64>(s_win_timed, 1));
 				rsx_log.success("UWP perf: %.1f fps | RSX busy %.0f%% (idle %.0f%%) | %.0f draws, %.1f submits/frame | ms/frame: setup %.2f, vertex %.2f, texture %.2f, draw %.2f | PPU busy:%s | SPU busy:%s",
 					s_win_frames / secs, busy(rsx_cycles - s_win_rsx_cycles), 100. * s_win_idle / (now - s_win_start),
 					s_win_draws / frames, s_win_submits / frames,
-					s_win_setup / frames / 1000., s_win_vertex / frames / 1000., s_win_tex / frames / 1000., s_win_draw / frames / 1000.,
+					s_win_setup / timed / 1000., s_win_vertex / timed / 1000., s_win_tex / timed / 1000., s_win_draw / timed / 1000.,
 					ppu_text, spu_text);
 				{
 					const u64 nc = g_uwp_tex_new_copies.exchange(0), dc = g_uwp_tex_dyn_copies.exchange(0), px = g_uwp_tex_copy_px.exchange(0), fb = g_uwp_fb_barriers.exchange(0);
@@ -2752,6 +2776,15 @@ namespace rsx
 					const u64 fl = g_uwp_flushes.exchange(0), flb = g_uwp_flush_bytes.exchange(0), flu = g_uwp_flush_us.exchange(0), flw = g_uwp_flush_wait_us.exchange(0);
 					rsx_log.success("UWP copy-backs per frame: %.1f, %.0f KB, %.2f ms guest threads blocked (%.2f ms of it waiting for the RSX thread) | copied ahead %.1f | copied line by line: %.0f lines to buffers, %.0f to images",
 						fl / frames, flb / frames / 1024., flu / frames / 1000., flw / frames / 1000., g_uwp_rt_readaheads.exchange(0) / frames, g_uwp_line_copies[0].exchange(0) / frames, g_uwp_line_copies[1].exchange(0) / frames);
+				}
+				{
+					static uwp_vkrec_stats s_rec{};
+					const uwp_vkrec_stats r = uwp_vkrec_get();
+					rsx_log.success("UWP driver thread %s: %.0f calls, %.0f KB per frame, busy %.0f%% | waited for it %.2f ms per frame (%.1f times), ring full %.1f, bundles %.0f, wakes %.0f | direct %.1f, other threads %.1f",
+						uwp_vkrec_on() ? "on" : "off", (r.packets - s_rec.packets) / frames, (r.bytes - s_rec.bytes) / frames / 1024., (r.worker_us - s_rec.worker_us) / secs / 10000.,
+						(r.drain_wait_us - s_rec.drain_wait_us) / frames / 1000., (r.drains - s_rec.drains) / frames, (r.full_waits - s_rec.full_waits) / frames, (r.publishes - s_rec.publishes) / frames,
+						(r.wakes - s_rec.wakes) / frames, (r.direct - s_rec.direct) / frames, (r.foreign - s_rec.foreign) / frames);
+					s_rec = r;
 				}
 				{
 					static uwp_fifo_counters s_win_fifo;
@@ -2807,7 +2840,7 @@ namespace rsx
 					rep.frame_max_ms = s_win_frame_max / 1000., rep.frames_50ms = static_cast<u32>(s_win_50), rep.frames_100ms = static_cast<u32>(s_win_100);
 					rep.rsx_busy = busy(rsx_cycles - s_win_rsx_cycles), rep.rsx_idle = 100. * s_win_idle / (now - s_win_start);
 					rep.draws = s_win_draws / frames, rep.submits = s_win_submits / frames;
-					rep.setup_ms = s_win_setup / frames / 1000., rep.vertex_ms = s_win_vertex / frames / 1000., rep.texture_ms = s_win_tex / frames / 1000., rep.draw_ms = s_win_draw / frames / 1000.;
+					rep.setup_ms = s_win_setup / timed / 1000., rep.vertex_ms = s_win_vertex / timed / 1000., rep.texture_ms = s_win_tex / timed / 1000., rep.draw_ms = s_win_draw / timed / 1000.;
 					rep.gpu_wait_ms = (vk::g_uwp_fence_wait_us.load() - s_win_gpu_wait) / frames / 1000.;
 					rep.submit_ms = (vk::g_uwp_submit_us.load() - s_win_submit) / frames / 1000.;
 					rep.present_wait_ms = (vk::g_uwp_present_wait_us.load() - s_win_pwait) / frames / 1000.;
@@ -2822,7 +2855,7 @@ namespace rsx
 				win_reset_tel();
 
 				s_win_start = now, s_win_idle = 0, s_win_rsx_cycles = rsx_cycles;
-				s_win_frames = s_win_draws = s_win_submits = s_win_setup = s_win_vertex = s_win_tex = s_win_draw = 0;
+				s_win_timed = s_win_frames = s_win_draws = s_win_submits = s_win_setup = s_win_vertex = s_win_tex = s_win_draw = 0;
 				s_win_thread_cycles = std::move(cycles_now);
 			}
 		}
@@ -2871,9 +2904,17 @@ namespace rsx
 		}
 
 		// Reset current stats
+#ifdef RPCS3_UWP
+		const u32 uwp_last_draws = ctx->stats.draw_calls;
+#endif
 		ctx->stats = {};
 #ifdef RPCS3_UWP
-		m_profiler.enabled = true; // for the slow-frame log above
+		// For the slow-frame log above. Reading the clock 14 times a draw costs 6% of this thread in games with 10,000 draws:
+		// with many draws only every 8th frame is timed (the others show 0 in the log).
+		{
+			static u32 s_frame = 0;
+			m_profiler.enabled = uwp_last_draws < 2000 || (++s_frame % 8) == 0;
+		}
 #else
 		m_profiler.enabled = !!g_cfg.video.debug_overlay;
 #endif

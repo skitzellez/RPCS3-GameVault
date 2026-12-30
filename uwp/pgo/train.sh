@@ -18,4 +18,5 @@ if [ $M = gen ]; then
 fi
 tail -1 $P/cmds.txt | sed -E "s#rpcs3/Emu/librpcs3_emu\.a#$O/core.a#; s#-o bin/rpcs3_uwp\.exe#$R -o $O/rpcs3_uwp.exe#; s#bin/rpcs3_uwp\.pdb#$O/rpcs3_uwp.pdb#g" > $O/link.sh
 sh $O/link.sh 2>&1 | grep -vE "^warning" | head -30
+[ $M = gen ] && rm -f $O/rpcs3_uwp.pdb
 [ -f $O/rpcs3_uwp.exe ] && rm -f $O/core.a; ls -la $O/*.exe

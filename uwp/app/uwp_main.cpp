@@ -165,6 +165,8 @@ extern "C" volatile int uwp_vkrec_want, uwp_vkrec_copy_want; // uwp/vkshim/vkrec
 void uwp_cpu_place_tick(u32 mode); void uwp_host_prof_tick(bool on); void uwp_host_prof_report(); // uwp_chain.cpp
 extern std::string g_uwp_chain_dir; // uwp_chain.cpp
 static bool g_uwp_tm_dump = false; // LocalState/tm_dump
+extern "C" void (*uwp_pgo_dump_fn)(const char* path);
+void (*uwp_pgo_dump_fn)(const char* path) = nullptr; // set in training builds (uwp/pgo)
 bool uwp_game_is_played(); // VKPipelineCompiler.cpp
 static bool g_uwp_mem_breakdown_always = false;
 extern bool g_uwp_spu_penalty_block, g_uwp_spu_penalty_repeat_only, g_uwp_spu_sites, g_uwp_spu_branch_cache; // SPUThread.cpp
@@ -1823,6 +1825,11 @@ namespace
 				{
 					g_uwp_spu_sample = fs::is_file(g_local_dir + "spu_sample");
 					g_uwp_tm_dump = fs::is_file(g_local_dir + "tm_dump");
+					if (uwp_pgo_dump_fn && fs::remove_file(g_local_dir + "pgo_dump"))
+					{
+						uwp_pgo_dump_fn((g_local_dir + "rpcs3.profraw").c_str());
+						sys_log.success("UWP: training profile written");
+					}
 					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"), uwp_vkrec_copy_want = !fs::is_file(g_local_dir + "vk_copy_off"); // driver calls on a thread of their own (uwp/vkshim/vkrec.cpp)
 					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live
 					{

@@ -992,6 +992,7 @@ namespace rsx
 	{
 #ifdef RPCS3_UWP
 		uwp_rsx_scope uwp_scope(uwp_phase_fifo_wait);
+		uwp_vkrec_copies_done(); // the game may wait for a GET that is still in the queue
 #endif
 		if (external_interrupt_lock)
 		{
@@ -2481,6 +2482,7 @@ namespace rsx
 	{
 #ifdef RPCS3_UWP
 		uwp_rsx_scope uwp_scope(uwp_phase_ext_pause);
+		uwp_vkrec_copies_done();
 #endif
 		do
 		{

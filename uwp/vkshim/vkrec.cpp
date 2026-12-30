@@ -832,6 +832,20 @@ extern "C"
 		return 1;
 	}
 
+	// RSX thread: a store the game may see only after the copies queued so far. 0 = nothing is waiting, store it yourself
+	int uwp_vkrec_store_after_copies(volatile uint32_t* dst, uint32_t value)
+	{
+		if (!is_owner() || g_last_copy <= g_tail_seen || g_last_copy <= (g_tail_seen = g_tail.load(std::memory_order_acquire)))
+			return 0;
+		struct A { volatile u32* dst; u32 value; };
+		{
+			writer w([](void* d) { auto& a = *static_cast<A*>(d); std::atomic_thread_fence(std::memory_order_seq_cst); *a.dst = a.value; }, room<A>(1));
+			*w.one<A>() = {dst, value};
+		}
+		g_last_copy = g_head;
+		return 1;
+	}
+
 	// Before the game can learn that the RSX is past a draw: it may write new vertices over the old ones then
 	void uwp_vkrec_copies_done()
 	{

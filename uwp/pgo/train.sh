@@ -1,0 +1,21 @@
+#!/bin/bash
+# train.sh gen|use [profile]: remakes only the emulator core (rpcs3_emu) of an existing build-uwp, with counters (gen) or with a
+# profile (use), and links it to pgo/<mode>/rpcs3_uwp.exe. Needs pgo/llvm (compiler-rt/lib/profile of the compiler's version).
+set -e
+B=~/rpcs3build; P=$B/pgo; M=$1; O=$P/$M; export PATH=$HOME/mamba/envs/rb/bin:$PATH; Z="python3 -m ziglang"
+rm -rf $O; mkdir -p $O; cd $B/build-uwp
+ninja -t commands rpcs3_uwp > $P/cmds.txt
+if [ $M = gen ]; then F="-fprofile-generate -g0"; else F="-fprofile-use=$(realpath ${2:-$B/src/uwp/pgo/rpcs3.profdata}) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin"; fi
+grep "CMakeFiles/rpcs3_emu.dir/.*-c " $P/cmds.txt | sed -E "s#-o (rpcs3/[^ ]+\.obj)#$F -o $O/\1#; s#-MF ([^ ]+)#-MF /dev/null#" > $O/compile.txt
+grep -oE "$O/rpcs3/[^ ]+\.obj" $O/compile.txt | sort -u > $O/objs.rsp
+xargs -n1 dirname < $O/objs.rsp | sort -u | xargs mkdir -p
+xargs -d '\n' -P 6 -n 1 sh -c 'eval "$0" || { echo "FAILED: $0" | cut -c1-200; exit 255; }' < $O/compile.txt 2>&1 | grep -E "error|FAILED" | head
+R=""
+if [ $M = gen ]; then
+	for f in InstrProfiling InstrProfilingBuffer InstrProfilingInternal InstrProfilingMerge InstrProfilingPlatformWindows InstrProfilingValue InstrProfilingVersionVar InstrProfilingWriter; do
+		$Z cc -target x86_64-windows-gnu -mcpu=x86_64_v3 -O2 -I$P/llvm/compiler-rt/include -c $P/llvm/compiler-rt/lib/profile/$f.c -o $O/$f.o; R="$R $O/$f.o"; done
+	$Z cc -target x86_64-windows-gnu -mcpu=x86_64_v3 -O2 -I$P/llvm/compiler-rt/include -I$P/llvm/compiler-rt/lib/profile -c $B/src/uwp/pgo/pgo_dump.c -o $O/pgo_dump.o; R="$R $O/pgo_dump.o"
+fi
+tail -1 $P/cmds.txt | sed -E "s#rpcs3/Emu/librpcs3_emu\.a#@$O/objs.rsp#; s#-o bin/rpcs3_uwp\.exe#$R -o $O/rpcs3_uwp.exe#; s#bin/rpcs3_uwp\.pdb#$O/rpcs3_uwp.pdb#g" > $O/link.sh
+sh $O/link.sh 2>&1 | grep -vE "^warning" | head -30
+rm -rf $O/rpcs3; ls -la $O/*.exe

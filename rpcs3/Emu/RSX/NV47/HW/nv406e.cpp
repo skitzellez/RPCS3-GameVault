@@ -30,6 +30,9 @@ namespace rsx
 
 		void semaphore_acquire(context* ctx, u32 /*reg*/, u32 arg)
 		{
+#ifdef RPCS3_UWP
+			uwp_vkrec_copies_done(); // GET and copies out before this thread may wait
+#endif
 			RSX(ctx)->sync_point_request.release(true);
 			const u32 addr = get_address(ctx, REGS(ctx)->semaphore_offset_406e(), REGS(ctx)->semaphore_context_dma_406e());
 

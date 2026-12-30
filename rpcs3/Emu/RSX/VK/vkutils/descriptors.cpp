@@ -162,6 +162,22 @@ namespace vk
 
 	void descriptor_pool::create(const vk::render_device& dev, const rsx::simple_array<VkDescriptorPoolSize>& pool_sizes, u32 min_sets, u32 max_sets)
 	{
+#ifdef RPCS3_UWP
+		// The Xbox driver finds a sampler's slot by the low 16 bits of its address, with slot 0 of each 64 KB for itself:
+		// a heap with more than 4095 samplers is read and written in the wrong place from number 4096 on (driver crash).
+		u32 samplers_per_set = 0;
+		for (const auto& size : pool_sizes)
+		{
+			if (size.type == VK_DESCRIPTOR_TYPE_SAMPLER || size.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+			{
+				samplers_per_set += size.descriptorCount;
+			}
+		}
+		if (samplers_per_set)
+		{
+			max_sets = std::max(std::min(max_sets, 4080u / samplers_per_set), 16u);
+		}
+#endif
 		m_autoscaling_config.min_pool_size = std::max(min_sets, 16u);
 		m_autoscaling_config.max_pool_size = std::max(min_sets, max_sets);
 

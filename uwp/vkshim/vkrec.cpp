@@ -829,7 +829,7 @@ namespace
 		}
 	};
 
-	// The same for calls that make resources (test, vkrec_sync 2048: do not wait)
+	// The same for calls that make resources (test, only with vkrec_sync 2048)
 	template <typename F, F* Real>
 	struct drained_make;
 
@@ -838,7 +838,7 @@ namespace
 	{
 		static VKAPI_ATTR R VKAPI_CALL call(A... a)
 		{
-			if (!(uwp_vkrec_sync & 2048))
+			if (uwp_vkrec_sync & 2048) [[unlikely]]
 				drain_if_owner();
 			return (*Real)(a...);
 		}

@@ -192,7 +192,7 @@ if(USE_VULKAN)
 			COMMAND python3 ${CMAKE_SOURCE_DIR}/uwp/vkshim/gen_vkshim.py ${UWP_VKSHIM_THUNKS}
 				${RPCS3_UWP_VULKAN_INCLUDE_DIR}/vulkan/vulkan_core.h ${RPCS3_UWP_VULKAN_INCLUDE_DIR}/vulkan/vulkan_win32.h
 			DEPENDS ${CMAKE_SOURCE_DIR}/uwp/vkshim/gen_vkshim.py)
-		add_library(uwp_vkshim STATIC ${CMAKE_SOURCE_DIR}/uwp/vkshim/vkshim.cpp ${UWP_VKSHIM_THUNKS})
+		add_library(uwp_vkshim STATIC ${CMAKE_SOURCE_DIR}/uwp/vkshim/vkshim.cpp ${CMAKE_SOURCE_DIR}/uwp/vkshim/vkrec.cpp ${UWP_VKSHIM_THUNKS})
 		target_include_directories(uwp_vkshim SYSTEM PUBLIC ${RPCS3_UWP_VULKAN_INCLUDE_DIR})
 		target_compile_definitions(uwp_vkshim PRIVATE VK_USE_PLATFORM_WIN32_KHR)
 

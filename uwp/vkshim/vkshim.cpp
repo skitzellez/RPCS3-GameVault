@@ -19,6 +19,8 @@ extern "C"
 	void (*uwp_vkshim_log)(const char* where, const char* text) = nullptr;
 }
 
+void uwp_vkrec_install(); // vkrec.cpp
+
 namespace
 {
 	PFN_vkGetInstanceProcAddr g_gipa = nullptr;
@@ -43,6 +45,7 @@ namespace
 			if (auto fn = g_gipa(instance, uwp_vk_names[i]))
 				uwp_vk_ptrs[i] = reinterpret_cast<void*>(fn);
 		}
+		uwp_vkrec_install();
 	}
 
 	template <typename F>

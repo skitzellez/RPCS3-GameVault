@@ -49,7 +49,8 @@ if(HAS_MEMORY_BREAKPOINTS)
     target_compile_definitions(rpcs3_emu PRIVATE RPCS3_HAS_MEMORY_BREAKPOINTS)
 endif()
 
-# Xbox build: optimized with a recording of the emulator core at work on the console (uwp/pgo/README.md)
+# Xbox build: optimized with a recording (run CMake again after adding or removing the file)
+# of the emulator core at work on the console (uwp/pgo/README.md)
 if(RPCS3_UWP AND EXISTS "${CMAKE_SOURCE_DIR}/uwp/pgo/core.profdata.xz" AND NOT RPCS3_UWP_NO_PGO)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/uwp/pgo/core.profdata.xz")
     execute_process(COMMAND xz -dc "${CMAKE_SOURCE_DIR}/uwp/pgo/core.profdata.xz"

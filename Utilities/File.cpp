@@ -1995,6 +1995,14 @@ bool fs::create_dir(const std::string& path)
 
 bool fs::create_path(const std::string& path)
 {
+#ifdef RPCS3_UWP
+	// Creating a folder that is already there can take 1.8 s on the Xbox (three times at each start of the app)
+	if (is_dir(path))
+	{
+		return true;
+	}
+
+#endif
 	const std::string parent = get_parent_dir(path);
 
 #ifdef _WIN32

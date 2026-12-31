@@ -820,7 +820,7 @@ bool VKGSRender::present_frame(const rsx::display_flip_info_t& info)
 			image_to_flip->pop_layout(*m_current_command_buffer);
 			m_overlay_recording_img->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
-			vk::framebuffer_holder* sshot_fbo = vk::get_framebuffer(*m_device, buffer_width, buffer_height, VK_FALSE, single_target_pass, { m_overlay_recording_img.get() });
+			vk::framebuffer_holder* sshot_fbo = vk::get_framebuffer(*m_device, buffer_width, buffer_height, VK_FALSE, single_target_pass, std::to_array<vk::image*>({ m_overlay_recording_img.get() }));
 			sshot_fbo->add_ref();
 			render_overlays(sshot_fbo, areau(rect));
 			sshot_fbo->release();

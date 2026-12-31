@@ -9,6 +9,7 @@
 // none: blue = booting/running, green = exited cleanly, red = boot failed or fatal error.
 
 #include "stdafx.h"
+#include <set>
 #include <algorithm>
 #include <winsock2.h>
 #include "winrt_min.h"
@@ -2488,8 +2489,18 @@ namespace
 			flush(0);
 		}
 		u32 spu_loops_shown = 0;
+		std::set<u32> spurs_shown;
 		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
 		{
+			// SPURS management areas (2nd report): ready counts, contention, workload state = is a job still waiting to be taken?
+			if (reports == 2 && spu.spurs_addr && spu.spurs_addr != umax && vm::check_addr(spu.spurs_addr, vm::page_readable, 0x200) && spurs_shown.emplace(spu.spurs_addr).second)
+			{
+				flush(0);
+				fmt::append(out, "\n  SPURS 0x%x:", spu.spurs_addr);
+				for (u32 i = 0; i < 0x100; i += 4)
+					fmt::append(out, "%s%08x", i % 16 ? "." : " ", u32{vm::_ref<be_t<u32>>(spu.spurs_addr + i)});
+				flush(0);
+			}
 			fmt::append(out, "\n  %s: pc=0x%x state=%s", spu.get_name(), spu.pc, +spu.state);
 			if (reports == 1 && g_cfg.core.mfc_debug && !spu.mfc_history.empty())
 			{

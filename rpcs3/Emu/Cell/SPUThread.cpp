@@ -46,6 +46,13 @@
 #endif
 #endif
 
+#ifdef RPCS3_UWP
+// The MFC history (config "MFC Debug") holds the time here, so that the histories of several SPUs can be put together
+#define UWP_MFC_STAMP(x) get_system_time()
+#else
+#define UWP_MFC_STAMP(x) x
+#endif
+
 // LUTs for SPU instructions
 
 const u32 spu_frest_fraction_lut[32] =
@@ -2780,7 +2787,7 @@ void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8*
 					auto& dump = _this->mfc_history[_this->mfc_dump_idx++ % spu_thread::max_mfc_dump_idx];
 					dump.cmd = args;
 					dump.cmd.eah = _this->pc;
-					dump.block_hash = _this->block_hash;
+					dump.block_hash = UWP_MFC_STAMP(_this->block_hash);
 					std::memcpy(dump.data, is_get ? dst : src, std::min<u32>(args.size, 128));
 				}
 
@@ -2985,7 +2992,7 @@ void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8*
 				auto& dump = _this->mfc_history[_this->mfc_dump_idx++ % spu_thread::max_mfc_dump_idx];
 				dump.cmd = args;
 				dump.cmd.eah = _this->pc;
-				dump.block_hash = _this->block_hash;
+				dump.block_hash = UWP_MFC_STAMP(_this->block_hash);
 				std::memcpy(dump.data, is_get ? dst : src, std::min<u32>(args.size, 128));
 			}
 
@@ -3189,7 +3196,7 @@ void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8*
 			auto& dump = _this->mfc_history[_this->mfc_dump_idx++ % spu_thread::max_mfc_dump_idx];
 			dump.cmd = args;
 			dump.cmd.eah = _this->pc;
-			dump.block_hash = _this->block_hash;
+			dump.block_hash = UWP_MFC_STAMP(_this->block_hash);
 			std::memcpy(dump.data, is_get ? dst : src, std::min<u32>(args.size, 128));
 		}
 
@@ -3266,7 +3273,7 @@ plain_access:
 		auto& dump = _this->mfc_history[_this->mfc_dump_idx++ % spu_thread::max_mfc_dump_idx];
 		dump.cmd = args;
 		dump.cmd.eah = _this->pc;
-		dump.block_hash = _this->block_hash;
+		dump.block_hash = UWP_MFC_STAMP(_this->block_hash);
 		std::memcpy(dump.data, is_get ? dst : src, std::min<u32>(args.size, 128));
 	}
 }
@@ -4903,7 +4910,7 @@ bool spu_thread::process_mfc_cmd()
 								auto& dump = mfc_history[mfc_dump_idx++ % spu_thread::max_mfc_dump_idx];
 								dump.cmd = ch_mfc_cmd;
 								dump.cmd.eah = pc;
-								dump.block_hash = block_hash;
+								dump.block_hash = UWP_MFC_STAMP(block_hash);
 								std::memcpy(dump.data, rdata, 128);
 							}
 
@@ -4982,7 +4989,7 @@ bool spu_thread::process_mfc_cmd()
 								auto& dump = mfc_history[mfc_dump_idx++ % spu_thread::max_mfc_dump_idx];
 								dump.cmd = ch_mfc_cmd;
 								dump.cmd.eah = pc;
-								dump.block_hash = block_hash;
+								dump.block_hash = UWP_MFC_STAMP(block_hash);
 								std::memcpy(dump.data, rdata, 128);
 							}
 
@@ -5134,7 +5141,7 @@ bool spu_thread::process_mfc_cmd()
 			auto& dump = mfc_history[mfc_dump_idx++ % spu_thread::max_mfc_dump_idx];
 			dump.cmd = ch_mfc_cmd;
 			dump.cmd.eah = pc;
-			dump.block_hash = block_hash;
+			dump.block_hash = UWP_MFC_STAMP(block_hash);
 			std::memcpy(dump.data, rdata, 128);
 		}
 
@@ -5315,7 +5322,7 @@ bool spu_thread::process_mfc_cmd()
 			dump.cmd = ch_mfc_cmd;
 			dump.cmd.eah = pc;
 			dump.cmd.tag = static_cast<u32>(ch_atomic_stat.get_value()); // Use tag as atomic status
-			dump.block_hash = block_hash;
+			dump.block_hash = UWP_MFC_STAMP(block_hash);
 			std::memcpy(dump.data, _ptr<u8>(ch_mfc_cmd.lsa & 0x3ff80), 128);
 		}
 
@@ -5329,7 +5336,7 @@ bool spu_thread::process_mfc_cmd()
 			auto& dump = mfc_history[mfc_dump_idx++ % max_mfc_dump_idx];
 			dump.cmd = ch_mfc_cmd;
 			dump.cmd.eah = pc;
-			dump.block_hash = block_hash;
+			dump.block_hash = UWP_MFC_STAMP(block_hash);
 			std::memcpy(dump.data, _ptr<u8>(ch_mfc_cmd.lsa & 0x3ff80), 128);
 		}
 
@@ -5345,7 +5352,7 @@ bool spu_thread::process_mfc_cmd()
 			auto& dump = mfc_history[mfc_dump_idx++ % max_mfc_dump_idx];
 			dump.cmd = ch_mfc_cmd;
 			dump.cmd.eah = pc;
-			dump.block_hash = block_hash;
+			dump.block_hash = UWP_MFC_STAMP(block_hash);
 			std::memcpy(dump.data, _ptr<u8>(ch_mfc_cmd.lsa & 0x3ff80), 128);
 		}
 

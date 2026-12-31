@@ -2475,6 +2475,12 @@ namespace
 		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
 		{
 			fmt::append(out, "\n  %s: pc=0x%x state=%s", spu.get_name(), spu.pc, +spu.state);
+			if (reports == 1 && g_cfg.core.mfc_debug && !spu.mfc_history.empty())
+			{
+				// Entries: command (pc in the high address), time, 128 bytes; the oldest one is at the index in the name
+				fs::file(g_local_dir + fmt::format("mfc_%x_%u.bin", spu.lv2_id, spu.mfc_dump_idx % spu_thread::max_mfc_dump_idx), fs::rewrite)
+					.write(spu.mfc_history.data(), spu.mfc_history.size() * sizeof(mfc_cmd_dump));
+			}
 			if (const u32 n = std::min<u32>(spu.mfc_size, 16))
 			{
 				fmt::append(out, " memory commands waiting (barrier 0x%x, fence 0x%x):", +spu.mfc_barrier, +spu.mfc_fence);

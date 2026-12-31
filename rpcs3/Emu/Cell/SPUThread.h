@@ -823,7 +823,7 @@ public:
 
 	std::vector<mfc_cmd_dump> mfc_history;
 	u64 mfc_dump_idx = 0;
-	static constexpr u32 max_mfc_dump_idx = 4096;
+	static constexpr u32 max_mfc_dump_idx = 4096 * 16;
 
 	struct alignas(16) raw_spu_log_stats_t
 	{

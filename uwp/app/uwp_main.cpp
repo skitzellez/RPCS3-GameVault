@@ -2444,9 +2444,9 @@ namespace
 				func ? func : "-", ppu.last_function ? ppu.last_function : "-");
 			flush(1500);
 
-			// Threads that look at something over and over with a sleep in between: at what? Their registers, callers
+			// Threads that look at something over and over, with a sleep in between or without (Naughty Dog games): at what? Their registers, callers
 			// and the code around, in the 2nd report of a stall (three threads at most, a line each)
-			if (reports != 2 || !func || std::strcmp(func, "sys_timer_usleep") != 0 || loops_shown >= 3 || !vm::check_addr(ppu.cia, vm::page_readable, 4))
+			if (reports != 2 || (func ? std::strcmp(func, "sys_timer_usleep") != 0 : !!(ppu.state & cpu_flag::wait)) || loops_shown >= 3 || !vm::check_addr(ppu.cia, vm::page_readable, 4))
 				return;
 			loops_shown++;
 			flush(0);

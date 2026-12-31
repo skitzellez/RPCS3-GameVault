@@ -4782,10 +4782,12 @@ bool spu_thread::process_mfc_cmd()
 	// microseconds. PlayStation All-Stars counts on it: a job counts itself as done, then reads the line again for the
 	// address of the jump the RSX waits at. The PPU, seeing it done, had already cleared that address for the next
 	// frame, so the jump stayed and the game froze. Giving the SPU its own data is what an SPU that is fast enough
-	// sees; the reservation is already lost then, so a PUTLLC after it fails as it should.
-	if (const u32 own_line = std::exchange(uwp_own_line, 0); own_line && ch_mfc_cmd.cmd == MFC_GETLLAR_CMD && own_line == (ch_mfc_cmd.eal & -128)
-		&& !cmp_rdata(uwp_own_data, vm::_ref<spu_rdata_t>(own_line)))
+	// sees; the reservation time is the one of its own PUTLLC, so a later PUTLLC fails if the line has changed since.
+	if (const u32 own_line = std::exchange(uwp_own_line, 0); own_line && ch_mfc_cmd.cmd == MFC_GETLLAR_CMD && own_line == (ch_mfc_cmd.eal & -128))
 	{
+		// Always, not only when the line has changed already: it could change right after a look at it
+		const bool changed = !cmp_rdata(uwp_own_data, vm::_ref<spu_rdata_t>(own_line));
+
 		last_faddr = 0;
 		raddr = own_line;
 		rtime = uwp_own_rtime;
@@ -4795,7 +4797,7 @@ bool spu_thread::process_mfc_cmd()
 
 		static atomic_t<u32> s_count{0};
 
-		if (const u32 count = ++s_count; !(count & (count - 1)))
+		if (const u32 count = changed ? ++s_count : 0; changed && !(count & (count - 1)))
 		{
 			spu_log.always()("UWP: an SPU read its own line after another thread had changed it already (%u times; pc=0x%x, addr=0x%x)", count, pc, own_line);
 		}

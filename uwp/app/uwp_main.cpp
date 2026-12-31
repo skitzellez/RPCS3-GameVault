@@ -15,6 +15,7 @@
 #include "uwp_frontend.h"
 #include "uwp_localized.h"
 #include "uwp_telemetry.h"
+#include "uwp_update.h"
 #include "uwp_xaml.h"
 
 #include "Emu/System.h"

@@ -1,0 +1,62 @@
+Lists whose Close failed are replaced by an empty one instead of ending the game
+
+--- a/src/microsoft/vulkan/dzn_cmd_buffer.c
++++ b/src/microsoft/vulkan/dzn_cmd_buffer.c
+@@ -23,6 +23,8 @@
+ 
+ #include "dzn_private.h"
+ 
++#include "util/u_atomic.h"
++
+ #include "vk_alloc.h"
+ #include "vk_debug_report.h"
+ #include "vk_format.h"
+@@ -1163,6 +1165,32 @@
+    ID3D12InfoQueue_Release(info_queue);
+ }
+ 
++/* Game Vault: submitting a list whose Close failed removes the device, and it cannot be reset either. An empty new one
++ * in its place costs a frame, not the game. */
++static bool
++dzn_cmd_buffer_replace_bad_list(struct dzn_cmd_buffer *cmdbuf)
++{
++   struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
++   ID3D12GraphicsCommandList1 *list = NULL;
++
++   if (cmdbuf->cmdlist8)
++      ID3D12GraphicsCommandList8_Release(cmdbuf->cmdlist8);
++   if (cmdbuf->cmdlist9)
++      ID3D12GraphicsCommandList9_Release(cmdbuf->cmdlist9);
++   cmdbuf->cmdlist8 = NULL;
++   cmdbuf->cmdlist9 = NULL;
++
++   if (FAILED(ID3D12Device4_CreateCommandList1(device->dev, 0, cmdbuf->type, D3D12_COMMAND_LIST_FLAG_NONE,
++                                               &IID_ID3D12GraphicsCommandList1, (void **)&list)))
++      return false;
++
++   ID3D12GraphicsCommandList1_Release(cmdbuf->cmdlist);
++   cmdbuf->cmdlist = list;
++   (void)ID3D12GraphicsCommandList_QueryInterface(list, &IID_ID3D12GraphicsCommandList8, (void **)&cmdbuf->cmdlist8);
++   (void)ID3D12GraphicsCommandList_QueryInterface(list, &IID_ID3D12GraphicsCommandList9, (void **)&cmdbuf->cmdlist9);
++   return true;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ dzn_EndCommandBuffer(VkCommandBuffer commandBuffer)
+ {
+@@ -1175,8 +1203,13 @@
+       if (FAILED(hres)) {
+          mesa_loge("dzn: ID3D12GraphicsCommandList::Close failed: 0x%08x", (unsigned)hres);
+          dzn_log_d3d12_messages(container_of(cmdbuf->vk.base.device, struct dzn_device, vk));
+-         dzn_trace_dump(cmdbuf->cmdlist, 400);
+-         vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
++         static int32_t dumped;
++         if (p_atomic_inc_return(&dumped) <= 3)
++            dzn_trace_dump(cmdbuf->cmdlist, 400);
++         if (hres != E_INVALIDARG || !dzn_cmd_buffer_replace_bad_list(cmdbuf))
++            vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
++         else
++            mesa_loge("dzn: skipping the commands of that list");
+       }
+    }
+ 

@@ -61,6 +61,12 @@ namespace vk
 		, color_value(0.f)
 	{}
 
+	static float clamp_lod_bias(float bias)
+	{
+		const float limit = std::min(g_render_device->gpu().get_limits().maxSamplerLodBias, 15.99f);
+		return std::clamp(bias, -limit, limit);
+	}
+
 	sampler::sampler(const vk::render_device& dev, VkSamplerAddressMode clamp_u, VkSamplerAddressMode clamp_v, VkSamplerAddressMode clamp_w,
 		VkBool32 unnormalized_coordinates, float mipLodBias, float max_anisotropy, float min_lod, float max_lod,
 		VkFilter min_filter, VkFilter mag_filter, VkSamplerMipmapMode mipmap_mode, const vk::border_color_t& border_color,
@@ -74,7 +80,9 @@ namespace vk
 		info.anisotropyEnable = max_anisotropy >= 2. && dev.get_anisotropic_filtering_support();
 		info.compareEnable = depth_compare;
 		info.unnormalizedCoordinates = unnormalized_coordinates;
-		info.mipLodBias = mipLodBias;
+		// Game Vault: RSX goes up to 16 - 1/256, D3D12 only to 15.99, and it takes the whole device down for more (0x887a0001:
+		// Driver San Francisco after its first movie). matches() compares with this value, so callers clamp there too.
+		info.mipLodBias = clamp_lod_bias(mipLodBias);
 		info.maxAnisotropy = max_anisotropy;
 		info.maxLod = max_lod;
 		info.minLod = min_lod;
@@ -115,7 +123,7 @@ namespace vk
 		if (info.magFilter != mag_filter || info.minFilter != min_filter || info.mipmapMode != mipmap_mode ||
 		    info.addressModeU != clamp_u || info.addressModeV != clamp_v || info.addressModeW != clamp_w ||
 		    info.compareEnable != depth_compare || info.unnormalizedCoordinates != unnormalized_coordinates ||
-		    !rsx::fcmp(info.maxLod, max_lod) || !rsx::fcmp(info.mipLodBias, mipLodBias) || !rsx::fcmp(info.minLod, min_lod) ||
+		    !rsx::fcmp(info.maxLod, max_lod) || !rsx::fcmp(info.mipLodBias, clamp_lod_bias(mipLodBias)) || !rsx::fcmp(info.minLod, min_lod) ||
 		    !rsx::fcmp(info.maxAnisotropy, max_anisotropy) ||
 		    info.compareOp != depth_compare_mode || m_border_color != border_color)
 			return false;

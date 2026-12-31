@@ -427,7 +427,8 @@ dzn_lost_check(struct ID3D12Device *dev, const char *what, struct ID3D12Resource
 /* ---- View checks -------------------------------------------------------------------------
  * There is no debug layer on the Xbox, and an invalid view ends the game (device removed, 0x887a0001). What is
  * certainly wrong (outside the resource, or a use the resource was not made for) becomes a null view, which draws
- * black at worst; formats that do not belong together are only written down. */
+ * black at worst. What the runtime really removes the device for was measured with 145 invalid calls on a PC (12-31):
+ * views and samplers at once, submitting a list that is open or whose Close failed; never the commands inside a list. */
 #include <string.h>
 #include "util/simple_mtx.h"
 
@@ -454,6 +455,12 @@ view_typeless(DXGI_FORMAT f)
    case 70: case 73: case 76: case 79: case 82: case 90: case 92: case 94: case 97: return true;
    default: return false;
    }
+}
+
+static bool
+view_depth_format(DXGI_FORMAT f)
+{
+   return f == DXGI_FORMAT_D16_UNORM || f == DXGI_FORMAT_D24_UNORM_S8_UINT || f == DXGI_FORMAT_D32_FLOAT || f == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
 }
 
 static int view_block = -1;
@@ -490,7 +497,7 @@ view_report(const char *kind, const char *why, bool certain, const D3D12_RESOURC
       for (unsigned i = 0, k = 0; i + 4 <= size && k < sizeof(hex) - 12; i += 4)
          k += snprintf(hex + k, sizeof(hex) - k, " %x", *(const uint32_t *)((const char *)desc + i));
       mesa_loge("dzn: bad view: %s: %s (x%u, %s): desc%s | resource dim %d %llux%u x%u mips %u fmt %d samples %u flags 0x%x",
-                kind, why, n, certain && view_block ? "made a null view" : "passed on", hex,
+                kind, why, n, certain && view_block ? "made harmless" : "passed on", hex,
                 r ? (int)r->Dimension : -1, r ? (unsigned long long)r->Width : 0, r ? (unsigned)r->Height : 0,
                 r ? (unsigned)r->DepthOrArraySize : 0, r ? (unsigned)r->MipLevels : 0, r ? (int)r->Format : 0,
                 r ? (unsigned)r->SampleDesc.Count : 0, r ? (unsigned)r->Flags : 0);
@@ -534,6 +541,13 @@ view_range_why(const D3D12_RESOURCE_DESC *r, unsigned mip, unsigned mips, unsign
    if (r->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D && layers != ~0u && layer + layers > r->DepthOrArraySize)
       return "past the last layer";
    return NULL;
+}
+
+/* Certain: the runtime removes the device for these. Casts inside one family depend on the driver, so those are only logged. */
+static bool
+view_format_fatal(const D3D12_RESOURCE_DESC *r, DXGI_FORMAT f)
+{
+   return f == DXGI_FORMAT_UNKNOWN ? view_typeless(r->Format) : view_typeless(f) || view_family(f) != view_family(r->Format);
 }
 
 static const char *
@@ -583,13 +597,37 @@ dzn_checked_srv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_SHADER_RESOU
             why = "view of another dimension";
          else if (r.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
             why = "resource not made for reading";
+         else if (view_depth_format(desc->Format))
+            why = "depth format for reading";
+         else if (desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D &&
+                  (desc->Format == DXGI_FORMAT_X24_TYPELESS_G8_UINT || desc->Format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) != (desc->Texture2D.PlaneSlice == 1))
+            why = "stencil plane and format differ";
          else
             fmt = view_format_why(&r, desc->Format);
       }
       if (view_report("SRV", why, true, &r, desc, sizeof(*desc)))
          res = NULL;
       else
-         view_report("SRV", fmt, false, &r, desc, sizeof(*desc));
+         if (view_report("SRV", fmt, fmt && view_format_fatal(&r, desc->Format), &r, desc, sizeof(*desc)))
+            res = NULL;
+   }
+   D3D12_SHADER_RESOURCE_VIEW_DESC null_desc;
+   if (!res && desc) { /* the description of a null view has to be valid as well */
+      null_desc = *desc;
+      if (null_desc.ViewDimension == D3D12_SRV_DIMENSION_BUFFER) {
+         null_desc.Buffer.FirstElement = 0;
+         null_desc.Buffer.NumElements = 4;
+         if (null_desc.Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW)
+            null_desc.Format = DXGI_FORMAT_R32_TYPELESS;
+         else if (!null_desc.Buffer.StructureByteStride && (view_typeless(null_desc.Format) || null_desc.Format == DXGI_FORMAT_UNKNOWN))
+            null_desc.Format = DXGI_FORMAT_R32_UINT;
+      } else {
+         if (view_typeless(null_desc.Format) || null_desc.Format == DXGI_FORMAT_UNKNOWN || view_depth_format(null_desc.Format))
+            null_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+         if (null_desc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D && null_desc.Texture2D.PlaneSlice)
+            null_desc.Format = DXGI_FORMAT_R8G8B8A8_UINT, null_desc.Texture2D.PlaneSlice = 0;
+      }
+      desc = &null_desc;
    }
    dev->lpVtbl->CreateShaderResourceView(dev, res, desc, h);
 }
@@ -617,7 +655,8 @@ dzn_checked_uav(ID3D12Device *dev, ID3D12Resource *res, ID3D12Resource *counter,
       if (view_report("UAV", why, true, &r, desc, sizeof(*desc)))
          res = NULL, counter = NULL;
       else
-         view_report("UAV", fmt, false, &r, desc, sizeof(*desc));
+         if (view_report("UAV", fmt, fmt && view_format_fatal(&r, desc->Format), &r, desc, sizeof(*desc)))
+            res = NULL, counter = NULL;
    }
    dev->lpVtbl->CreateUnorderedAccessView(dev, res, counter, desc, h);
 }
@@ -650,7 +689,8 @@ dzn_checked_rtv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_RENDER_TARGE
       if (view_report("RTV", why, true, &r, desc, sizeof(*desc)))
          res = NULL;
       else
-         view_report("RTV", view_format_why(&r, desc->Format), false, &r, desc, sizeof(*desc));
+         if (view_report("RTV", view_format_why(&r, desc->Format), view_format_fatal(&r, desc->Format), &r, desc, sizeof(*desc)))
+            res = NULL;
    }
    dev->lpVtbl->CreateRenderTargetView(dev, res, desc, h);
 }
@@ -668,10 +708,41 @@ dzn_checked_dsv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_DEPTH_STENCI
       }
       if (!why && !(r.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
          why = "resource not made for depth";
+      if (!why && desc->Format != DXGI_FORMAT_UNKNOWN && !view_depth_format(desc->Format))
+         why = "not a depth format";
       if (view_report("DSV", why, true, &r, desc, sizeof(*desc)))
          res = NULL;
       else
-         view_report("DSV", view_format_why(&r, desc->Format), false, &r, desc, sizeof(*desc));
+         if (view_report("DSV", view_format_why(&r, desc->Format), view_format_fatal(&r, desc->Format), &r, desc, sizeof(*desc)))
+            res = NULL;
+   }
+   D3D12_DEPTH_STENCIL_VIEW_DESC null_desc;
+   if (!res && desc && !view_depth_format(desc->Format)) {
+      null_desc = *desc;
+      null_desc.Format = DXGI_FORMAT_D32_FLOAT;
+      desc = &null_desc;
    }
    dev->lpVtbl->CreateDepthStencilView(dev, res, desc, h);
+}
+
+/* LOD bias outside -16..15.99 (RSX goes up to 15.996), anisotropy over 16 and NaN all remove the device. */
+void
+dzn_checked_sampler(ID3D12Device *dev, const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h)
+{
+   D3D12_SAMPLER_DESC s = *desc;
+   const char *why = !(s.MipLODBias >= D3D12_MIP_LOD_BIAS_MIN && s.MipLODBias <= D3D12_MIP_LOD_BIAS_MAX) ? "LOD bias out of range" :
+                     s.MaxAnisotropy > D3D12_REQ_MAXANISOTROPY ? "anisotropy over 16" :
+                     !(s.MinLOD == s.MinLOD) || !(s.MaxLOD == s.MaxLOD) ? "LOD is not a number" :
+                     (unsigned)s.AddressU - 1 > 4 || (unsigned)s.AddressV - 1 > 4 || (unsigned)s.AddressW - 1 > 4 ? "address mode" : NULL;
+   if (view_report("sampler", why, true, NULL, desc, sizeof(*desc))) {
+      s.MipLODBias = s.MipLODBias > D3D12_MIP_LOD_BIAS_MAX ? D3D12_MIP_LOD_BIAS_MAX : s.MipLODBias >= D3D12_MIP_LOD_BIAS_MIN ? s.MipLODBias :
+                     s.MipLODBias < D3D12_MIP_LOD_BIAS_MIN ? D3D12_MIP_LOD_BIAS_MIN : 0.0f;
+      if (s.MaxAnisotropy > D3D12_REQ_MAXANISOTROPY) s.MaxAnisotropy = D3D12_REQ_MAXANISOTROPY;
+      if (!(s.MinLOD == s.MinLOD)) s.MinLOD = 0.0f;
+      if (!(s.MaxLOD == s.MaxLOD)) s.MaxLOD = D3D12_FLOAT32_MAX;
+      if ((unsigned)s.AddressU - 1 > 4) s.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+      if ((unsigned)s.AddressV - 1 > 4) s.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+      if ((unsigned)s.AddressW - 1 > 4) s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+   }
+   dev->lpVtbl->CreateSampler(dev, &s, h);
 }

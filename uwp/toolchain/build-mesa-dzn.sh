@@ -20,6 +20,8 @@ git -C "$1" apply --check "$tc/mesa-dzn-copy-clamp.patch" 2>/dev/null && git -C 
 git -C "$1" apply --check "$tc/mesa-dzn-bindlog.patch" 2>/dev/null && git -C "$1" apply "$tc/mesa-dzn-bindlog.patch"
 # Log which view or submission made the runtime remove the device (dzn_lost_check in mesa-dzn_trace.c): players' logs only had the later failures.
 git -C "$1" apply --check "$tc/mesa-dzn-lostlog.patch" 2>/dev/null && git -C "$1" apply "$tc/mesa-dzn-lostlog.patch"
+# A list whose Close failed is sent empty: submitting it would remove the device.
+git -C "$1" apply --check "$tc/mesa-dzn-badlist.patch" 2>/dev/null && git -C "$1" apply "$tc/mesa-dzn-badlist.patch"
 # D3D12 command-list call tracer (logs the last calls when a command list fails to close).
 cp "$tc/mesa-dzn_trace.c" "$1/src/microsoft/vulkan/dzn_trace.c"
 cp "$tc/mesa-dzn_trace_macros.h" "$1/src/microsoft/vulkan/dzn_trace_macros.h"

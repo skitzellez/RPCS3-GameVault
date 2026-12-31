@@ -1497,4 +1497,9 @@ void dzn_checked_dsv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_DEPTH_S
 #define ID3D12Device1_CreateRenderTargetView(This,pResource,pDesc,DestDescriptor) dzn_checked_rtv((ID3D12Device *)(This), pResource, pDesc, DestDescriptor)
 #undef ID3D12Device1_CreateDepthStencilView
 #define ID3D12Device1_CreateDepthStencilView(This,pResource,pDesc,DestDescriptor) dzn_checked_dsv((ID3D12Device *)(This), pResource, pDesc, DestDescriptor)
+void dzn_checked_sampler(ID3D12Device *dev, const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h);
+#undef ID3D12Device1_CreateSampler
+#define ID3D12Device1_CreateSampler(This,pDesc,DestDescriptor) dzn_checked_sampler((ID3D12Device *)(This), pDesc, DestDescriptor)
+#undef ID3D12Device4_CreateSampler
+#define ID3D12Device4_CreateSampler(This,pDesc,DestDescriptor) dzn_checked_sampler((ID3D12Device *)(This), pDesc, DestDescriptor)
 #endif

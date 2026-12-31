@@ -24,6 +24,7 @@ add_executable(rpcs3_uwp WIN32
     uwp_lazyimports.c
     uwp_lazyresolve.c
     uwp_heap_guard.cpp
+    ${CMAKE_SOURCE_DIR}/3rdparty/mimalloc/src/static.c
     uwp_d3d12_watch.cpp
     uwp_localized.cpp
     ${CMAKE_BINARY_DIR}/uwp_localized/uwp_localized_strings.inc
@@ -47,7 +48,13 @@ add_executable(rpcs3_uwp WIN32
     ${CMAKE_SOURCE_DIR}/rpcs3/Input/wiimote_handler.cpp
     ${CMAKE_SOURCE_DIR}/rpcs3/Input/xinput_pad_handler.cpp)
 
+# operator new/delete (uwp_heap_guard.cpp). MI_MINGW_UCRT64: our mingw runtime is the UCRT one, so the start-up hooks work.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/3rdparty/mimalloc/src/static.c PROPERTIES
+    COMPILE_DEFINITIONS "MI_STATIC_LIB;MI_MINGW_UCRT64=1;MI_DEBUG=0;NDEBUG"
+    INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/3rdparty/mimalloc/include)
+
 target_include_directories(rpcs3_uwp PRIVATE
+    ${CMAKE_SOURCE_DIR}/3rdparty/mimalloc/include
     ${CMAKE_SOURCE_DIR}/rpcs3
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_BINARY_DIR}/uwp_localized

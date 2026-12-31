@@ -208,13 +208,19 @@ void compressed_serialization_file_handler::initialize(utils::serial& ar)
 			finalize(ar);
 		}
 
+#ifdef RPCS3_UWP
+		// Mostly compiled PPU/SPU objects: level 9 took 2-3% of the time of compiling a game, for a few % less space
+		constexpr int little_data_level = 4;
+#else
+		constexpr int little_data_level = 9;
+#endif
 		z_stream& m_zs = m_stream->m_zs;
 		m_zs = {};
 #ifndef _MSC_VER
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wold-style-cast"
 #endif
-		ensure(deflateInit2(&m_zs, ar.expect_little_data() ? 9 : 8, Z_DEFLATED, 16 + 15, 9, Z_DEFAULT_STRATEGY) == Z_OK);
+		ensure(deflateInit2(&m_zs, ar.expect_little_data() ? little_data_level : 8, Z_DEFLATED, 16 + 15, 9, Z_DEFAULT_STRATEGY) == Z_OK);
 #ifndef _MSC_VER
 #pragma GCC diagnostic pop
 #endif

@@ -1,3 +1,88 @@
+// operator new/delete of the Xbox build: mimalloc (3rdparty/mimalloc). Until 12-31 every block went through the heap guard
+// below, with a 48-byte header, a canary and counters shared by all threads, and through the Windows heap: about a fifth
+// of the time of compiling a game's PPU code. -DUWP_HEAP_GUARD brings the guard back to look for heap corruption.
+#ifndef UWP_HEAP_GUARD
+
+#include <windows.h>
+#include <cstdio>
+#include <cstring>
+#include <cstdint>
+#include <new>
+#include <mimalloc.h>
+
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+namespace
+{
+	HANDLE s_log = INVALID_HANDLE_VALUE;
+
+	void* alloc_slow(std::size_t size, std::size_t align, void* caller)
+	{
+		for (;;)
+		{
+			if (std::new_handler handler = std::get_new_handler())
+			{
+				handler();
+			}
+			else
+			{
+				char buf[160];
+				std::snprintf(buf, sizeof(buf), "heap guard: out of memory: new of %llu bytes (align %llu) from exe+%llx\n",
+					static_cast<unsigned long long>(size), static_cast<unsigned long long>(align),
+					static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(caller) - reinterpret_cast<std::uintptr_t>(&__ImageBase)));
+				if (s_log != INVALID_HANDLE_VALUE)
+				{
+					DWORD written;
+					WriteFile(s_log, buf, static_cast<DWORD>(std::strlen(buf)), &written, nullptr);
+					FlushFileBuffers(s_log);
+				}
+				OutputDebugStringA(buf);
+				__fastfail(7); // FAST_FAIL_FATAL_APP_EXIT: out of memory, built without exceptions
+			}
+
+			if (void* p = align ? mi_malloc_aligned(size, align) : mi_malloc(size))
+				return p;
+		}
+	}
+}
+
+extern "C" void uwp_heap_guard_summary(char* buf, std::size_t size, unsigned)
+{
+	std::size_t commit = 0, peak = 0;
+	mi_process_info(nullptr, nullptr, nullptr, nullptr, nullptr, &commit, &peak, nullptr);
+	std::snprintf(buf, size, "mimalloc committed %llu MB (peak %llu)", static_cast<unsigned long long>(commit >> 20), static_cast<unsigned long long>(peak >> 20));
+}
+
+extern "C" void uwp_heap_guard_open_log(const wchar_t* path)
+{
+	s_log = CreateFile2(path, GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS, nullptr);
+}
+
+#define RA __builtin_return_address(0)
+void* operator new(std::size_t size) { void* p = mi_malloc(size); return p ? p : alloc_slow(size, 0, RA); }
+void* operator new[](std::size_t size) { void* p = mi_malloc(size); return p ? p : alloc_slow(size, 0, RA); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return mi_malloc(size); }
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return mi_malloc(size); }
+void operator delete(void* p) noexcept { mi_free(p); }
+void operator delete[](void* p) noexcept { mi_free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { mi_free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { mi_free(p); }
+void operator delete(void* p, std::size_t) noexcept { mi_free(p); }
+void operator delete[](void* p, std::size_t) noexcept { mi_free(p); }
+#define AL static_cast<std::size_t>(al)
+void* operator new(std::size_t size, std::align_val_t al) { void* p = mi_malloc_aligned(size, AL); return p ? p : alloc_slow(size, AL, RA); }
+void* operator new[](std::size_t size, std::align_val_t al) { void* p = mi_malloc_aligned(size, AL); return p ? p : alloc_slow(size, AL, RA); }
+void* operator new(std::size_t size, std::align_val_t al, const std::nothrow_t&) noexcept { return mi_malloc_aligned(size, AL); }
+void* operator new[](std::size_t size, std::align_val_t al, const std::nothrow_t&) noexcept { return mi_malloc_aligned(size, AL); }
+void operator delete(void* p, std::align_val_t) noexcept { mi_free(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { mi_free(p); }
+void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { mi_free(p); }
+void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { mi_free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { mi_free(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { mi_free(p); }
+
+#else
+
 // Heap guard for the Xbox test builds: the console has no page heap or debugger, and an
 // intermittent heap corruption shows up ~1.5 s after launch. Every operator new block gets a
 // header and a trailing canary; operator delete checks both and, if either was overwritten,
@@ -249,3 +334,5 @@ void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept 
 void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { guarded_free(p, true); }
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept { guarded_free(p, true); }
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { guarded_free(p, true); }
+
+#endif

@@ -3167,6 +3167,17 @@ namespace rsx
 
 			image_section_attributes_t attributes{};
 			texture_cache_search_options options{};
+#ifdef RPCS3_UWP
+			// Games unmap memory at a level change while draws that use it are still queued. The PS3 is ahead of us there, so
+			// this must not end the game (Killzone 2): such a draw gets the empty texture
+			if ((tex.location() == CELL_GCM_LOCATION_MAIN || tex.location() == CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER) &&
+				rsx::get_current_renderer()->iomap_table.get_addr(tex.offset()) == umax) [[unlikely]]
+			{
+				if (static atomic_t<u32> s_logged{0}; s_logged < 20 && s_logged++ < 20)
+					rsx_log.error("UWP: texture at unmapped memory (offset 0x%x, %ux%u), drawn without it", tex.offset(), tex.width(), tex.height());
+				return {};
+			}
+#endif
 			attributes.address = rsx::get_address(m_ctx, tex.offset(), tex.location());
 			attributes.gcm_format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
 			attributes.bpp = get_format_block_size_in_bytes(attributes.gcm_format);

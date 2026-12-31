@@ -1341,8 +1341,9 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 				for (auto i = 0ull; i < texture_array.size(); ++i)
 				{
 					const auto& tex = texture_array[i];
-					const auto addr = rsx::get_address(m_ctx, tex.offset(), tex.location());
-					exclusion_list.insert(addr);
+					// Slots that are not in use may point at memory the game has unmapped
+					if (const auto addr = tex.enabled() ? rsx::get_address(m_ctx, tex.offset(), tex.location(), 1) : 0)
+						exclusion_list.insert(addr);
 				}
 			};
 
@@ -1482,8 +1483,9 @@ void VKGSRender::uwp_trim_texture_cache()
 		for (auto i = 0ull; i < texture_array.size(); ++i)
 		{
 			const auto& tex = texture_array[i];
-			const auto addr = rsx::get_address(m_ctx, tex.offset(), tex.location());
-			exclusion_list.insert(addr);
+			// Slots that are not in use may point at memory the game has unmapped
+			if (const auto addr = tex.enabled() ? rsx::get_address(m_ctx, tex.offset(), tex.location(), 1) : 0)
+				exclusion_list.insert(addr);
 		}
 	};
 

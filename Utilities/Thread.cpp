@@ -2244,6 +2244,25 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 		cpu->state += cpu_flag::wait;
 	}
 
+#ifdef RPCS3_UWP
+	// A game that closes or restarts itself frees memory its other threads may still use for a moment (Twisted Metal: 2 ms
+	// before sys_process_exit). Wait shortly: when the game is on its way out, that is no error to stop on and report.
+	bool uwp_closing = false;
+	for (u32 i = 0; cpu && i < 150 && !uwp_closing; i++)
+	{
+		uwp_closing = Emu.IsStopped() || ::is_stopped(+cpu->state);
+		if (!uwp_closing)
+			std::this_thread::sleep_for(1ms);
+	}
+
+	if (uwp_closing)
+	{
+		vm_log.warning("Access violation %s location 0x%x while the game closes, ignored", is_writing ? "writing" : (is_exec ? "executing" : "reading"), addr);
+		while (!Emu.IsStopped())
+			std::this_thread::sleep_for(1ms);
+	}
+	else
+#endif
 	// Note: a thread may access violate more than once after hack_alloc recovery
 	// Do not log any further access violations in this case.
 	if (g_tls_access_violation_recovered != addr)
@@ -2274,6 +2293,9 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 		}
 	}
 
+#ifdef RPCS3_UWP
+	if (!uwp_closing)
+#endif
 	Emu.Pause(true);
 
 	while (Emu.IsPaused())

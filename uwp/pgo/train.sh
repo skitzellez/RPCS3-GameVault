@@ -6,7 +6,9 @@ B=~/rpcs3build; P=$B/pgo; M=$1; O=$P/$M; export PATH=$HOME/mamba/envs/rb/bin:$PA
 # everything in memory: objects + library + symbols are ~1 GB and the disk of the build server is nearly full
 R0=/dev/shm/pgo-$M; rm -rf $O $R0; mkdir -p $O $R0; O=$R0; cd $B/build-uwp
 ninja -t commands rpcs3_uwp > $P/cmds.txt
-if [ $M = gen ]; then F="-fprofile-generate -g0"; else F="-fprofile-use=$(realpath ${2:-$B/src/uwp/pgo/rpcs3.profdata}) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin"; fi
+# file names in the profile start at the repository folder, so it also fits builds made elsewhere
+S="-mllvm -static-func-strip-dirname-prefix=$(realpath $B/src/. | sed 's#$#/#' | tr -cd / | wc -c)"
+if [ $M = gen ]; then F="-fprofile-generate -g0 $S"; else F="$S -fprofile-use=$(realpath ${2:-$B/src/uwp/pgo/rpcs3.profdata}) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin"; fi
 grep "CMakeFiles/rpcs3_emu.dir/.*-c " $P/cmds.txt | sed -E "s#-o (rpcs3/[^ ]+\.obj)#$F -o $O/\1#; s#-MF ([^ ]+)#-MF /dev/null#" > $O/compile.txt
 grep -oE "$O/rpcs3/[^ ]+\.obj" $O/compile.txt | sort -u > $O/objs.rsp
 xargs -n1 dirname < $O/objs.rsp | sort -u | xargs mkdir -p

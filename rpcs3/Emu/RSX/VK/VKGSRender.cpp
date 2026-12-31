@@ -531,10 +531,17 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	{
 		fs::create_path(cache_path + "shaders_cache/");
 		g_uwp_pipeline_cache_path = cache_path + "shaders_cache/dzn_pipeline_cache.bin";
+		g_uwp_pipeline_cache_local.clear();
+		if (!g_uwp_rsx_flag_dir.empty() && !g_uwp_pipeline_cache_path.starts_with(g_uwp_rsx_flag_dir))
+		{
+			fs::create_path(g_uwp_rsx_flag_dir + "new_shaders/");
+			g_uwp_pipeline_cache_local = fmt::format("%snew_shaders/%016llx.bin", g_uwp_rsx_flag_dir, rpcs3::hash_array(g_uwp_pipeline_cache_path.c_str(), g_uwp_pipeline_cache_path.size()));
+		}
 	}
 	else
 	{
 		g_uwp_pipeline_cache_path.clear();
+		g_uwp_pipeline_cache_local.clear();
 	}
 
 	const std::string pso_library = g_uwp_pipeline_cache_path.empty() || !g_uwp_pso_library ? std::string() : g_uwp_pipeline_cache_path.substr(0, g_uwp_pipeline_cache_path.size() - 22) + "dzn_pso_library.bin";
@@ -846,6 +853,7 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	case vk::driver_vendor::ARM_MALI:
 	case vk::driver_vendor::PANVK:
 	case vk::driver_vendor::V3DV:
+	case vk::driver_vendor::DOZEN: // Game Vault: D3D12 does not take the same surface in two render target slots
 		// Tiled hardware. Aliasing attachments causes odd behavior here.
 		break;
 	default:

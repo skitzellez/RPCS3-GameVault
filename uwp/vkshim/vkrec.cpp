@@ -26,7 +26,7 @@ extern "C"
 	extern void* uwp_vk_ptrs[];
 
 	// 1 = record on the worker, 0 = call the driver directly. May change at any time, taken over at the next submit.
-	volatile int uwp_vkrec_want = 0; // off by default: LocalState/vk_thread_on
+	volatile int uwp_vkrec_want = 0; // set by uwp_main.cpp: on, unless LocalState/vk_thread_off
 	volatile int uwp_vkrec_stress = 0; // test: 1 = makes descriptor pools all the time while the worker plays, 2 = the same with a drain
 
 	// Test (LocalState/vkrec_sync, a number): wait for the worker after these commands. 1 = all, 2 = queries, 4 = events,

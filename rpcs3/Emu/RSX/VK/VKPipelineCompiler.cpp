@@ -3,6 +3,8 @@
 #include "VKRenderPass.h"
 #include "vkutils/device.h"
 #include "Utilities/Thread.h"
+#include "Utilities/mutex.h"
+#include "Utilities/File.h"
 #include "Emu/system_config.h"
 
 #include "util/sysinfo.hpp"
@@ -32,6 +34,11 @@ bool g_gv_nocull = false, g_gv_nodepth = false, g_gv_noclamp = false;
 // (8 minutes of compile) in a Portal 2 session with warm caches. Kept per game in this file
 // (VKGSRender.cpp sets it), loaded at start and saved in the background after new pipelines.
 std::string g_uwp_pipeline_cache_path;
+// Game Vault 12-31: with the cache on a USB drive one save took 4 s to 40 min, and it was only made every 5 to 10 minutes or at a
+// clean stop, so a player who left through the Xbox button built the same shaders again. New pipelines first go to this file on
+// the console's own drive (every minute, and when the game goes to the background); it is removed once the USB drive has them.
+// Empty when the cache itself is on the console: then the quick save writes the cache file.
+std::string g_uwp_pipeline_cache_local;
 bool g_uwp_pso_library = false;
 bool g_uwp_shader_bg_load = true; // rsx_cache.h
 u32 g_uwp_shader_bg_workers = 3;
@@ -106,6 +113,76 @@ namespace vk
 	// both would write the same .tmp file.
 	static atomic_t<bool> g_uwp_background_write{false};
 
+	static shared_mutex g_uwp_cache_use; // the quick save against the end of the cache object
+	static atomic_t<u64> g_uwp_pipelines_quick_saved = 0;
+
+	static std::vector<u8> uwp_get_pipeline_cache_data()
+	{
+		std::vector<u8> data;
+
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			usz size = 0;
+			if (vkGetPipelineCacheData(*g_render_device, g_pipeline_cache, &size, nullptr) != VK_SUCCESS || !size)
+				return {};
+
+			if (size > 512ull << 20)
+			{
+				rsx_log.error("UWP: pipeline cache is %u MB, not saving it", size >> 20);
+				return {};
+			}
+
+			// Room for pipelines that finish between the two calls
+			data.resize(size + (size >> 4));
+			size = data.size();
+
+			if (const VkResult r = vkGetPipelineCacheData(*g_render_device, g_pipeline_cache, &size, data.data()); r == VK_SUCCESS)
+			{
+				data.resize(size);
+				return data;
+			}
+		}
+
+		return {};
+	}
+
+	// Any thread, also while the console suspends the app
+	void uwp_quick_save_pipeline_cache()
+	{
+		std::lock_guard lock(g_uwp_cache_use);
+
+		const u64 count = g_uwp_pipelines_created;
+		if (!g_pipeline_cache || g_uwp_pipeline_cache_path.empty() || count == g_uwp_pipelines_quick_saved || count == g_uwp_pipelines_saved)
+			return;
+
+		const u64 start = get_system_time();
+		const std::string path = g_uwp_pipeline_cache_local.empty() ? g_uwp_pipeline_cache_path : g_uwp_pipeline_cache_local;
+		const std::string tmp = path + ".new";
+		const std::vector<u8> data = uwp_get_pipeline_cache_data();
+		if (data.empty())
+			return;
+
+		bool written = false;
+		if (fs::file out{tmp, fs::rewrite})
+		{
+			written = out.write(data.data(), data.size()) == data.size();
+		}
+
+		if (written && fs::rename(tmp, path, true))
+		{
+			g_uwp_pipelines_quick_saved = count;
+			if (g_uwp_pipeline_cache_local.empty())
+				g_uwp_pipelines_saved = count;
+			rsx_log.notice("UWP: quick save of the pipeline cache (%u KB, %u pipelines made this session) in %.0f ms", data.size() >> 10, count, (get_system_time() - start) / 1000.);
+			return;
+		}
+
+		fs::remove_file(tmp);
+		static atomic_t<u32> s_said = 0;
+		if (s_said++ < 3)
+			rsx_log.warning("UWP: quick save of the pipeline cache failed (%s)", fs::g_tls_error);
+	}
+
 	static void uwp_write_pipeline_cache(const std::vector<u8>& data, u64 count, u64 start, u64 got, const std::string& path)
 	{
 		const std::string tmp = path + ".tmp";
@@ -128,6 +205,12 @@ namespace vk
 		{
 			g_uwp_pipelines_saved = count;
 			const auto end = get_system_time();
+			{
+				// The quick copy is no longer needed, unless it is newer or belongs to the next game by now
+				std::lock_guard lock(g_uwp_cache_use);
+				if (path == g_uwp_pipeline_cache_path && !g_uwp_pipeline_cache_local.empty() && g_uwp_pipelines_quick_saved <= count)
+					fs::remove_file(g_uwp_pipeline_cache_local);
+			}
 			const auto log = end - start >= 1'000'000 ? &rsx_log.warning : &rsx_log.notice;
 			(*log)("UWP: saved the pipeline cache (%u KB, %u pipelines made this session) in %.0f ms (%.0f ms getting it, %.0f ms writing it, %.0f ms renaming it)",
 				data.size() >> 10, count, (end - start) / 1000., (got - start) / 1000., (wrote - got) / 1000., (end - wrote) / 1000.);
@@ -150,33 +233,8 @@ namespace vk
 
 		const auto start = get_system_time();
 		const u64 count = g_uwp_pipelines_created;
-		std::vector<u8> data;
 		uwp_saver_set_phase(uwp_saver_getting);
-
-		for (int attempt = 0; attempt < 3; attempt++)
-		{
-			usz size = 0;
-			if (vkGetPipelineCacheData(*g_render_device, g_pipeline_cache, &size, nullptr) != VK_SUCCESS || !size)
-				return;
-
-			if (size > 512ull << 20)
-			{
-				rsx_log.error("UWP: pipeline cache is %u MB, not saving it", size >> 20);
-				return;
-			}
-
-			// Room for pipelines that finish between the two calls
-			data.resize(size + (size >> 4));
-			size = data.size();
-
-			if (const VkResult r = vkGetPipelineCacheData(*g_render_device, g_pipeline_cache, &size, data.data()); r == VK_SUCCESS)
-			{
-				data.resize(size);
-				break;
-			}
-
-			data.clear();
-		}
+		std::vector<u8> data = uwp_get_pipeline_cache_data();
 
 		if (data.empty())
 			return;
@@ -604,9 +662,22 @@ namespace vk
 			// A cache file that can't be read (a player's PES 2009, 12-03: "Incorrect function" from the drive) used to
 			// stop the game before its first frame: it is skipped and the game starts with an empty cache.
 			// Plain C stdio here: RPCS3's fs::file stops the program on a read error, and this file has no exceptions.
-			if (!g_uwp_pipeline_cache_path.empty())
+			std::string from = g_uwp_pipeline_cache_path;
+			if (!g_uwp_pipeline_cache_local.empty())
 			{
-				if (std::FILE* cf = _wfopen(utf8_to_wchar(g_uwp_pipeline_cache_path).c_str(), L"rb"))
+				// A cache only grows: a quick copy smaller than the file on the drive is an old one
+				fs::stat_t quick{}, usual{};
+				if (fs::get_stat(g_uwp_pipeline_cache_local, quick) && !quick.is_directory)
+				{
+					if (!fs::get_stat(from, usual) || quick.size >= usual.size)
+						from = g_uwp_pipeline_cache_local;
+					else
+						fs::remove_file(g_uwp_pipeline_cache_local);
+				}
+			}
+			if (!from.empty())
+			{
+				if (std::FILE* cf = _wfopen(utf8_to_wchar(from).c_str(), L"rb"))
 				{
 					if (std::fseek(cf, 0, SEEK_END) == 0)
 					{
@@ -616,7 +687,7 @@ namespace vk
 							initial.resize(static_cast<usz>(len));
 							if (std::fread(initial.data(), 1, initial.size(), cf) != initial.size())
 							{
-								rsx_log.error("UWP: could not read the saved pipeline cache %s, starting empty", g_uwp_pipeline_cache_path);
+								rsx_log.error("UWP: could not read the saved pipeline cache %s, starting empty", from);
 								initial.clear();
 							}
 						}
@@ -635,11 +706,12 @@ namespace vk
 				vkCreatePipelineCache(*g_render_device, &drv_cache_info, nullptr, &g_pipeline_cache);
 			}
 
-			rsx_log.notice("UWP: pipeline cache: loaded %u KB from %s", initial.size() >> 10, g_uwp_pipeline_cache_path.empty() ? "(no game)" : g_uwp_pipeline_cache_path);
+			rsx_log.notice("UWP: pipeline cache: loaded %u KB from %s", initial.size() >> 10, from.empty() ? "(no game)" : from);
 
 			if (g_pipeline_cache && !g_uwp_pipeline_cache_path.empty())
 			{
 				g_uwp_pipelines_saved = g_uwp_pipelines_created.load();
+				g_uwp_pipelines_quick_saved = g_uwp_pipelines_created.load();
 				uwp_saver_set_phase(uwp_saver_waiting);
 
 				// Spartan: every save rewrites the whole file (28-39 MB for J-Stars Victory VS+), usually on the
@@ -649,7 +721,7 @@ namespace vk
 				g_uwp_cache_saver = std::make_unique<named_thread<std::function<void()>>>("VK Pipeline Cache Saver", []()
 				{
 					u64 saved = g_uwp_pipelines_created, seen = saved, last_save = get_system_time();
-					u64 last_check = get_system_time();
+					u64 last_check = get_system_time(), last_quick = last_check;
 
 					while (thread_ctrl::state() != thread_state::aborting)
 					{
@@ -668,6 +740,12 @@ namespace vk
 						const u64 now_count = g_uwp_pipelines_created;
 						const bool quiet = now_count == seen;
 						seen = now_count;
+
+						if (const u64 since = get_system_time() - last_quick; now_count != g_uwp_pipelines_quick_saved && ((quiet && since >= 60'000'000) || since >= 180'000'000))
+						{
+							uwp_quick_save_pipeline_cache();
+							last_quick = get_system_time();
+						}
 
 						const u64 since_save = get_system_time() - last_save;
 						if (now_count != saved && ((quiet && since_save >= 300'000'000) || since_save >= 600'000'000))
@@ -736,6 +814,7 @@ namespace vk
 #ifdef RPCS3_UWP
 		if (g_uwp_cache_saver)
 		{
+			uwp_quick_save_pipeline_cache();
 			const u64 stop_start = get_system_time();
 			const u32 phase = g_uwp_saver_phase;
 			rsx_log.notice("UWP: stopping the pipeline cache saver (%s for %.0f ms)", uwp_saver_phase_name(phase), (stop_start - g_uwp_saver_phase_since) / 1000.);
@@ -772,6 +851,9 @@ namespace vk
 		}
 #endif
 
+#ifdef RPCS3_UWP
+		std::lock_guard cache_lock(g_uwp_cache_use);
+#endif
 		if (g_pipeline_cache)
 		{
 			vkDestroyPipelineCache(*g_render_device, g_pipeline_cache, nullptr);

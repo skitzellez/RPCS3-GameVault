@@ -132,6 +132,7 @@ extern bool g_uwp_deferred_shader_compile; // VKProgramPipeline.cpp
 extern u32 g_uwp_pipeline_limit; // VKPresent.cpp
 extern bool g_uwp_static_pipeline_state; // VKPipelineCompiler.cpp
 extern std::string g_uwp_rsx_flag_dir; // VKPipelineCompiler.cpp
+namespace vk { void uwp_quick_save_pipeline_cache(); } // VKPipelineCompiler.cpp
 extern bool g_uwp_pso_library; // VKPipelineCompiler.cpp
 extern bool g_uwp_shader_bg_load; extern u32 g_uwp_shader_bg_workers; // VKPipelineCompiler.cpp, used in rsx_cache.h
 extern bool g_uwp_shader_bg_yield, g_uwp_shader_bg_cap, g_uwp_shader_demand_first; // VKPipelineCompiler.cpp
@@ -1408,7 +1409,7 @@ namespace
 				vk_drv_log.error("%s: %s", where, text);
 			};
 
-			sys_log.always()("RPCS3 UWP shell starting");
+			sys_log.always()("RPCS3 UWP shell starting, version %s", uwp_update::app_version());
 			sys_log.always()("%s", utils::get_system_info());
 			log_app_memory("startup");
 			{
@@ -1843,7 +1844,7 @@ namespace
 						uwp_vkrec_sync = sync;
 					}
 					vk::g_uwp_cb_ring_long = fs::is_file(g_local_dir + "cb_ring_long"); // the old ring of 512 command buffers (A/B)
-					uwp_vkrec_want = fs::is_file(g_local_dir + "vk_thread_on") && !fs::is_file(g_local_dir + "vk_thread_off");
+					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"); // on by default since 12-31 (19-21 instead of 14-16 fps in inFamous)
 					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live
 					{
 						fs::file cp{g_local_dir + "cpu_place"};
@@ -2909,6 +2910,35 @@ namespace
 	}
 
 	// Presents the emulator's frames into the XAML game panel while a game boots or runs.
+	// What Dozen wrote to mesa.log about a lost GPU device: which D3D12 call the runtime refused. Players send
+	// RPCS3.log only, so without this their logs had the failures that came after it and never the cause.
+	void log_driver_notes()
+	{
+		Sleep(300); // the RSX thread may still be writing
+		const fs::file f(g_local_dir + "mesa.log");
+		if (!f)
+			return;
+		if (f.size() > 512 * 1024)
+			f.seek(f.size() - 512 * 1024);
+		std::string text(std::min<u64>(f.size(), 512 * 1024), '\0');
+		text.resize(f.read(text.data(), text.size()));
+
+		std::vector<std::string> causes, last;
+		for (const auto& line : fmt::split(text, {"\n"}))
+		{
+			if (line.find("dzn:") == umax || line.find(" param ") != umax || line.find("root sig") != umax || line.find("feature level") != umax)
+				continue;
+			if (line.find("bad view") != umax || line.find("removed") != umax || line.find("failed") != umax || line.find("clipping") != umax || line.find("skipping") != umax)
+				causes.push_back(line.substr(0, 700));
+			else
+				last.push_back(line.substr(0, 200));
+		}
+		for (usz i = causes.size() > 25 ? causes.size() - 25 : 0; i < causes.size(); i++)
+			sys_log.error("UWP driver: %s", causes[i]);
+		for (usz i = last.size() > 40 ? last.size() - 40 : 0; i < last.size(); i++)
+			sys_log.notice("UWP driver, last: %s", last[i]);
+	}
+
 	DWORD WINAPI xaml_render_thread(void*)
 	{
 		const xaml_gfx& g = g_xaml_gfx;
@@ -2968,6 +2998,7 @@ namespace
 					sys_log.error("UWP D3D12: first failure: %s", d3d12);
 					uwp_d3d12_watch_summary(d3d12, sizeof(d3d12));
 					sys_log.error("UWP D3D12: %s", d3d12);
+					log_driver_notes();
 					const HRESULT reason = g.dev->GetDeviceRemovedReason();
 					sys_log.fatal("UWP: the GPU device was lost (%s, 0x%08x)",
 						reason == DXGI_ERROR_DEVICE_HUNG ? "device hung" : reason == DXGI_ERROR_DEVICE_RESET ? "device reset" :
@@ -3093,7 +3124,7 @@ namespace
 			CloseHandle(CreateThread(nullptr, 1024 * 1024, xaml_render_thread, nullptr, 0, nullptr));
 		};
 		h.poll_overlay = [](uwp_xaml::overlay_state& ov) { fill_overlay_state(ov); };
-		h.suspending = []() { uwp_frontend::suspend_game(); uwp_telemetry::on_suspend(); };
+		h.suspending = []() { uwp_frontend::suspend_game(); vk::uwp_quick_save_pipeline_cache(); uwp_telemetry::on_suspend(); };
 		h.resuming = []() { uwp_frontend::resume_game(); uwp_telemetry::on_resume(); };
 		// An empty LocalState/system_styles file keeps the standard (Windows 10) control styles.
 		h.winui_styles = !fs::is_file(get_local_state_dir() + "system_styles");

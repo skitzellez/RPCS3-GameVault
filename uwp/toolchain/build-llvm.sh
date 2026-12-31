@@ -18,6 +18,16 @@ if [ ! -x "$native/bin/llvm-tblgen" ] || [ ! -x "$native/bin/llvm-min-tblgen" ];
 	ninja -C "$native" llvm-tblgen llvm-min-tblgen
 fi
 
+# Tuned with a recording of LLVM at work on the console (uwp/pgo/README.md): games compile faster at their first start.
+# The names in the profile start at "llvm/lib/...": strip the folders before that (one per "/").
+profile=
+if [ -f "$tc/../pgo/llvm.profdata.xz" ]; then
+	mkdir -p "$build"
+	xz -dc "$tc/../pgo/llvm.profdata.xz" > "$build/llvm.profdata"
+	strip=$(dirname "$src" | tr -cd / | wc -c)
+	profile="-fprofile-use=$build/llvm.profdata -mllvm -static-func-strip-dirname-prefix=$((strip + 1)) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin"
+fi
+
 cmake -S "$src" -B "$build" -G Ninja \
 	-DCMAKE_TOOLCHAIN_FILE="$tc/toolchain-uwp.cmake" -DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_INSTALL_PREFIX="$prefix" \
@@ -29,4 +39,6 @@ cmake -S "$src" -B "$build" -G Ninja \
 	-DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF \
 	-DLLVM_ENABLE_LIBPFM=OFF -DLLVM_ENABLE_DIA_SDK=OFF -DLLVM_ENABLE_BINDINGS=OFF \
 	-DLLVM_USE_INTEL_JITEVENTS=OFF -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF
+# Into the finished build files, not the CMake flags: the configure tests must not see the profile
+[ -z "$profile" ] || sed -i "s@^\(  FLAGS = .*-O3 -DNDEBUG\)@\1 $profile@" "$build/build.ninja"
 ninja -C "$build" install

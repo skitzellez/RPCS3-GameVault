@@ -51,7 +51,7 @@ jobs:
 
       - name: LLVM cache key
         id: llvmkey
-        run: echo "sha=$(git -C 3rdparty/llvm/llvm rev-parse HEAD)-$(sha256sum uwp/toolchain/build-llvm.sh uwp/toolchain/toolchain-uwp.cmake uwp/toolchain/zig-cc uwp/toolchain/zig-c++ | sha256sum | cut -c1-16)" >> $GITHUB_OUTPUT
+        run: echo "sha=$(git -C 3rdparty/llvm/llvm rev-parse HEAD)-$(sha256sum uwp/toolchain/build-llvm.sh uwp/toolchain/toolchain-uwp.cmake uwp/toolchain/zig-cc uwp/toolchain/zig-c++ $(ls uwp/pgo/llvm.profdata.xz 2>/dev/null) | sha256sum | cut -c1-16)" >> $GITHUB_OUTPUT
 
       - uses: actions/cache/restore@v4
         id: llvmcache

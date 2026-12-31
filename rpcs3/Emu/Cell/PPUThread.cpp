@@ -6470,7 +6470,7 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 		ppu_log.notice("LLVM: %zu functions generated (code_size=0x%x, num_func=%d, max_addr(-)min_addr=0x%x)", _module->getFunctionList().size(), guest_code_size, num_func, max_addr - min_addr);
 	}
 
-	// Load or compile module
-	jit.add(std::move(_module), cache_path);
+	// Compile module (the instance is a temporary one, the object is loaded from the cache by the real one)
+	jit.compile_to_cache(std::move(_module), cache_path);
 #endif // LLVM_AVAILABLE
 }

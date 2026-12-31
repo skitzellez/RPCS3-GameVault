@@ -13,7 +13,8 @@ xargs -n1 dirname < $O/objs.rsp | sort -u | xargs mkdir -p
 xargs -d '\n' -P 6 -n 1 sh -c 'eval "$0" || { echo "FAILED: $0" | cut -c1-200; exit 255; }' < $O/compile.txt 2>&1 | grep -E "error|FAILED" | head
 R=""; rm -f $O/core.a; $B/src/uwp/toolchain/zig-ar qc $O/core.a @$O/objs.rsp; rm -rf $O/rpcs3
 if [ $M = gen ]; then
-	for f in InstrProfiling InstrProfilingBuffer InstrProfilingInternal InstrProfilingMerge InstrProfilingPlatformWindows InstrProfilingValue InstrProfilingVersionVar InstrProfilingWriter; do
+	# without InstrProfilingVersionVar: its version hides the one of the objects ("IR"), and then no function matches the profile
+	for f in InstrProfiling InstrProfilingBuffer InstrProfilingInternal InstrProfilingMerge InstrProfilingPlatformWindows InstrProfilingValue InstrProfilingWriter; do
 		$Z cc -target x86_64-windows-gnu -mcpu=x86_64_v3 -O2 -I$P/llvm/compiler-rt/include -c $P/llvm/compiler-rt/lib/profile/$f.c -o $O/$f.o; R="$R $O/$f.o"; done
 	$Z cc -target x86_64-windows-gnu -mcpu=x86_64_v3 -O2 -I$P/llvm/compiler-rt/include -I$P/llvm/compiler-rt/lib/profile -c $B/src/uwp/pgo/pgo_dump.c -o $O/pgo_dump.o; R="$R $O/pgo_dump.o"
 fi

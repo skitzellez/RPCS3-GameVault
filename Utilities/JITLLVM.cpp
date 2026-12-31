@@ -43,6 +43,9 @@ LOG_CHANNEL(jit_log, "JIT");
 #include "llvm/ExecutionEngine/ExecutionEngine.h"
 #include "llvm/ExecutionEngine/RTDyldMemoryManager.h"
 #include "llvm/ExecutionEngine/ObjectCache.h"
+#include "llvm/IR/LegacyPassManager.h"
+#include "llvm/MC/MCContext.h"
+#include "llvm/Target/TargetMachine.h"
 #include "llvm/ExecutionEngine/JITEventListener.h"
 #include "llvm/Object/ObjectFile.h"
 #include "llvm/Object/SymbolSize.h"
@@ -885,6 +888,28 @@ void jit_compiler::add(std::unique_ptr<llvm::Module> _module, const std::string&
 		// Delete IR to lower memory consumption
 		func.deleteBody();
 	}
+}
+
+void jit_compiler::compile_to_cache(std::unique_ptr<llvm::Module> _module, const std::string& path)
+{
+	// The first half of MCJIT::generateCodeForModule. The second half loads the object, which needs more than 1 GB of memory
+	// for a moment when the module has a symbol resolver of 400,000+ functions, and is wasted on an instance about to end.
+	llvm::SmallVector<char, 0> buffer;
+	{
+		llvm::legacy::PassManager pm;
+		llvm::raw_svector_ostream stream(buffer);
+		llvm::MCContext* context = nullptr;
+
+		if (m_engine->getTargetMachine()->addPassesToEmitMC(pm, context, stream))
+		{
+			fmt::throw_exception("LLVM: Target does not support MC emission");
+		}
+
+		pm.run(*_module);
+	}
+
+	ObjectCache cache{path, this};
+	cache.notifyObjectCompiled(_module.get(), llvm::MemoryBufferRef(llvm::StringRef(buffer.data(), buffer.size()), _module->getName()));
 }
 
 bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, const std::string& path, std::string& error)

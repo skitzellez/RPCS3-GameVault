@@ -567,6 +567,9 @@ public:
 	// Add module (path to obj cache dir)
 	void add(std::unique_ptr<llvm::Module> _module, const std::string& path);
 
+	// Compile module and store it in the object cache only (it is not loaded, so its functions cannot be used from this instance)
+	void compile_to_cache(std::unique_ptr<llvm::Module> _module, const std::string& path);
+
 	// Returns false after LLVM fatal recovery. The compiler must be discarded.
 	bool try_add(std::unique_ptr<llvm::Module> _module, const std::string& path, std::string& error);
 

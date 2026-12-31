@@ -128,7 +128,7 @@ namespace rsx
 	{
 		atomic_t<u64> n{0}, bytes{0}, regions{0}, lines{0}, us{0};
 	};
-	static uwp_upload_kind g_uwp_uploads[4];
+	static uwp_upload_kind g_uwp_uploads[5];
 
 	void uwp_note_texture_upload(u32 kind, u64 bytes, u32 regions, u32 lines, u64 us, u32, u32, u32)
 	{
@@ -138,10 +138,10 @@ namespace rsx
 
 	static std::string uwp_upload_text(f64 frames)
 	{
-		static constexpr const char* names[4]{ "by the CPU", "GPU byte swap", "GPU deswizzle", "depth" };
+		static constexpr const char* names[5]{ "by the CPU", "GPU byte swap", "GPU deswizzle", "depth", "unchanged, kept" };
 		std::string out;
 
-		for (u32 i = 0; i < 4; i++)
+		for (u32 i = 0; i < 5; i++)
 		{
 			auto& k = g_uwp_uploads[i];
 			const u64 n = k.n.exchange(0), b = k.bytes.exchange(0), r = k.regions.exchange(0), l = k.lines.exchange(0), us = k.us.exchange(0);

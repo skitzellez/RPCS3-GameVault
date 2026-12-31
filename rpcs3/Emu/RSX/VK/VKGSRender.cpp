@@ -3413,6 +3413,14 @@ void VKGSRender::on_begin_conditional_rendering(const std::vector<rsx::reports::
 {
 	ensure(!sources.empty());
 
+#ifdef RPCS3_UWP
+	// Nobody reads the predicate buffer: no conditional rendering in Dozen, and the shaders do not test it either
+	if (!m_device->get_conditional_render_support() && !vk::emulate_conditional_rendering())
+	{
+		return;
+	}
+#endif
+
 	// Flag check whether to calculate all entries or only one
 	bool partial_eval;
 

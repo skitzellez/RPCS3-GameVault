@@ -46,8 +46,20 @@ namespace vk
 	public:
 		using baseclass::cached_texture_section;
 
+#ifdef RPCS3_UWP
+		// Fingerprint of the data last uploaded into this image (texture_cache::upload_image_from_cpu), 0 = not known
+		u64 uwp_data_hash = 0;
+		u32 uwp_uploads = 0;      // since the image was made
+		u32 uwp_hash_changes = 0; // times in a row that the data was really different
+		u32 uwp_hash_pause = 0;   // uploads without a fingerprint left
+#endif
+
 		void create(u16 w, u16 h, u16 depth, u16 mipmaps, vk::image* image, u32 rsx_pitch, bool managed, u32 gcm_format, bool pack_swap_bytes = false)
 		{
+#ifdef RPCS3_UWP
+			uwp_data_hash = 0;
+			uwp_uploads = 0;
+#endif
 			auto new_texture = static_cast<vk::viewable_image*>(image);
 			ensure(!exists() || !is_managed() || vram_texture == new_texture);
 

@@ -10,9 +10,76 @@
 
 #include "util/asm.hpp"
 
+#ifdef RPCS3_UWP
+#define XXH_INLINE_ALL
+#include "../../../../3rdparty/zstd/zstd/lib/common/xxhash.h"
+
+// LocalState/tex_keep_off switches it off (test runs)
+atomic_t<bool> g_uwp_tex_keep{true};
+
+namespace rsx
+{
+	void uwp_note_texture_upload(u32 kind, u64 bytes, u32 regions, u32 lines, u64 us, u32, u32, u32);
+}
+#endif
+
 namespace vk
 {
 #ifdef RPCS3_UWP
+	// Texture memory that shares a page with data the game writes is reported as changed every frame although the texture
+	// itself is the same. A fingerprint of the data tells, and the upload is skipped. Called after the memory was protected
+	// again: a write that comes later faults and is seen. Returns true if the image already holds this data.
+	static bool uwp_texture_unchanged(cached_texture_section& section, const std::vector<rsx::subresource_layout>& layout, bool swizzled)
+	{
+		if (!section.uwp_uploads++ || !g_uwp_tex_keep)
+		{
+			// Most textures are uploaded once: no fingerprint for them
+			section.uwp_data_hash = 0;
+			return false;
+		}
+
+		if (section.uwp_hash_pause)
+		{
+			// Really new data each time (videos, streamed textures)
+			section.uwp_hash_pause--;
+			section.uwp_data_hash = 0;
+			return false;
+		}
+
+		const u64 started = get_system_time();
+		u64 hash = swizzled ? 1 : 2, bytes = 0;
+
+		for (const auto& sub : layout)
+		{
+			const auto [ptr, size] = sub.data.raw();
+			if (!ptr || !size)
+			{
+				section.uwp_data_hash = 0;
+				return false;
+			}
+
+			hash = XXH64(ptr, size, hash + sub.pitch_in_block + (u64{sub.border} << 32) + (u64{sub.level} << 40) + (u64{sub.layer} << 48));
+			bytes += size;
+		}
+
+		hash |= 1; // never 0
+
+		if (section.uwp_data_hash == hash)
+		{
+			section.uwp_hash_changes = 0;
+			rsx::uwp_note_texture_upload(4, bytes, ::size32(layout), 0, get_system_time() - started, 0, 0, 0);
+			return true;
+		}
+
+		if (section.uwp_data_hash && ++section.uwp_hash_changes >= 3)
+		{
+			section.uwp_hash_pause = std::min<u32>(8u << std::min<u32>(section.uwp_hash_changes - 3, 5), 240);
+		}
+
+		section.uwp_data_hash = hash;
+		return false;
+	}
+
 	static void uwp_note_copy(bool to_image, const vk::image* image, const VkBufferImageCopy& region, u32 where)
 	{
 		const VkImageAspectFlags aspect = region.imageSubresource.aspectMask;
@@ -1206,6 +1273,13 @@ namespace vk
 		}
 
 		region.set_view_flags(swizzle_flags);
+#ifdef RPCS3_UWP
+		// Any other use of the image makes its contents unknown
+		if (context != rsx::texture_upload_context::shader_read || region.get_context() != context || (flags & texture_create_flags::initialize_image_contents))
+		{
+			region.uwp_data_hash = 0;
+		}
+#endif
 		region.set_context(context);
 		region.set_swizzled(swizzled);
 		region.set_dirty(false);
@@ -1295,6 +1369,22 @@ namespace vk
 			rsx::component_order::default_, create_flags);
 
 		auto image = section->get_raw_texture();
+
+#ifdef RPCS3_UWP
+		if (context == rsx::texture_upload_context::shader_read)
+		{
+			if (uwp_texture_unchanged(*section, subresource_layout, swizzled))
+			{
+				section->last_write_tag = rsx::get_shared_tag();
+				return section;
+			}
+		}
+		else
+		{
+			section->uwp_data_hash = 0;
+		}
+#endif
+
 		image->set_debug_name(fmt::format("Raw Texture @0x%x", rsx_range.start));
 
 		vk::enter_uninterruptible();

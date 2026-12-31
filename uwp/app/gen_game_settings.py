@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # gen_game_settings.py <db.json> <out.inc>: the picture settings of RPCS3's public list of recommended settings per game
 # (https://api.rpcs3.net/config/?api=v1, what its Qt app downloads) as a table for uwp_main.cpp.
-# Only settings that games need to be drawn right. Left out on purpose: speed settings (Multithreaded RSX, Mega blocks...),
-# and Relaxed ZCULL Sync, which breaks pipelines on the Xbox's driver.
+# Settings that games need to be drawn right, and the two about visibility queries (waiting for their results costs up to half
+# of a frame on the Xbox). Left out on purpose: other speed settings (Multithreaded RSX, Mega blocks...).
 import json, re, sys, time
-KEYS = ["Write Color Buffers", "Read Color Buffers", "Write Depth Buffer", "Read Depth Buffer", "Handle RSX Memory Tiling"]
+KEYS = ["Write Color Buffers", "Read Color Buffers", "Write Depth Buffer", "Read Depth Buffer", "Handle RSX Memory Tiling", "Relaxed ZCULL Sync", "Accurate ZCULL stats"] # the last one is listed when it is off
 db = json.load(open(sys.argv[1], encoding="utf-8"))
 rows = []
 for serial, game in sorted(db["games"].items()):
@@ -14,7 +14,7 @@ for serial, game in sorted(db["games"].items()):
     for line in game["config"].splitlines():
         if line and not line.startswith(" "):
             section = line.strip()
-        elif section == "Video:" and (m := re.fullmatch(r"  ([^:]+): true", line)) and m[1] in KEYS:
+        elif section == "Video:" and (m := re.fullmatch(r"  ([^:]+): (true|false)", line)) and m[1] in KEYS and (m[2] == "true") == (m[1] != KEYS[-1]):
             flags |= 1 << KEYS.index(m[1])
     if flags:
         rows.append((serial, flags))

@@ -92,7 +92,13 @@ namespace vk
 		g_drv_sanitize_fp_values = false;
 		g_drv_disable_fence_reset = false;
 		g_drv_strict_query_scopes = !!g_cfg.video.strict_rendering_mode;
+#ifdef RPCS3_UWP
+		// Game Vault: the predicate buffer in the vertex shaders broke pipelines on Dozen. Without it relaxed ZCULL sync
+		// draws what a query would have hidden, which is always right, only more work for the GPU.
+		g_drv_emulate_cond_render = false;
+#else
 		g_drv_emulate_cond_render = (g_cfg.video.relaxed_zcull_sync && !g_render_device->get_conditional_render_support());
+#endif
 		g_num_processed_frames = 0;
 		g_num_total_frames = 0;
 		g_heap_compatible_buffer_types = 0;

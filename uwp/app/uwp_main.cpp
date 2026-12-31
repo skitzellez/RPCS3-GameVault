@@ -165,6 +165,7 @@ extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
 void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); extern bool g_uwp_dma_rsx_lock_all; // SPUThread.cpp
 extern "C" int uwp_vkrec_submits(int* state, uint64_t* age_us, uint64_t* took_us, int count);
+extern atomic_t<bool> g_uwp_tex_keep; // VKTextureCache.cpp
 extern "C" volatile int uwp_vkrec_want, uwp_vkrec_stress, uwp_vkrec_sync; // uwp/vkshim/vkrec.cpp
 void uwp_cpu_place_tick(u32 mode); void uwp_host_prof_tick(bool on); void uwp_host_prof_report(); // uwp_chain.cpp
 extern std::string g_uwp_chain_dir; // uwp_chain.cpp
@@ -1242,11 +1243,11 @@ namespace
 			if (it == std::end(s_listed) || lookup != it->serial || fs::is_file(g_local_dir + "no_game_list"))
 				return {};
 
-			static constexpr const char* s_names[] = {"Write Color Buffers", "Read Color Buffers", "Write Depth Buffer", "Read Depth Buffer", "Handle RSX Memory Tiling"};
+			static constexpr const char* s_names[] = {"Write Color Buffers", "Read Color Buffers", "Write Depth Buffer", "Read Depth Buffer", "Handle RSX Memory Tiling", "Relaxed ZCULL Sync", "Accurate ZCULL stats"}; // the last one: off
 			std::string yaml = "Video:\n";
 			for (usz i = 0; i < std::size(s_names); i++)
 				if (it->flags & (1 << i))
-					fmt::append(yaml, "  %s: true\n", s_names[i]);
+					fmt::append(yaml, "  %s: %s\n", s_names[i], i == std::size(s_names) - 1 ? "false" : "true");
 			sys_log.always()("UWP: %s: picture settings from RPCS3's game list:\n%s", title_id, yaml);
 			return yaml;
 		};
@@ -1664,7 +1665,7 @@ namespace
 			if (!fs::is_file(g_local_dir + "pref_spu_auto"))
 				g_cfg.core.preferred_spu_threads.set(2);
 			// The shader interpreter costs ~1.5 GB of the 5 GB and ~20 s of XMB load on the Xbox,
-			// with no fps gain; Relaxed ZCULL Sync breaks RSX pipelines on Dozen.
+			// with no fps gain; Relaxed ZCULL Sync only for the games listed with it (uwp_game_settings.inc).
 			g_cfg.video.shadermode.set(shader_mode::async_recompiler);
 			g_cfg.video.relaxed_zcull_sync.set(false);
 			// Dozen reports 4 GB of video memory, but on the Xbox it comes out of the app's 5 GB, so
@@ -1845,6 +1846,14 @@ namespace
 						uwp_vkrec_sync = sync;
 					}
 					vk::g_uwp_cb_ring_long = fs::is_file(g_local_dir + "cb_ring_long"); // the old ring of 512 command buffers (A/B)
+					// Live A/B of the visibility query settings: LocalState/zcull holds "r" (relaxed) and/or "s" (stats not accurate), or "-"
+					if (fs::file zc{g_local_dir + "zcull"})
+					{
+						const std::string v = zc.to_string();
+						g_cfg.video.relaxed_zcull_sync.set(v.find('r') != umax);
+						g_cfg.video.precise_zpass_count.set(v.find('s') == umax);
+					}
+					g_uwp_tex_keep = !fs::is_file(g_local_dir + "tex_keep_off");
 					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"); // on by default since 12-31 (19-21 instead of 14-16 fps in inFamous)
 					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live
 					{

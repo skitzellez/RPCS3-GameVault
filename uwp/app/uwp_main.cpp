@@ -2467,6 +2467,20 @@ namespace
 			for (u32 a = from; a < from + 480 && vm::check_addr(a, vm::page_readable, 4); a += 4)
 				fmt::append(out, " %08x", u32{vm::_ref<be_t<u32>>(a)});
 			flush(0);
+
+			// What its registers point at (32 bytes each): the value it waits for is most likely one of them
+			out += "\n  memory at registers:";
+			for (u32 i = 3, n = 0; i < 32 && n < 16; i++)
+			{
+				const u32 at = static_cast<u32>(ppu.gpr[i]) & -4;
+				if (i == 13 || at < 0x10000 || ppu.gpr[i] > u32{umax} || !vm::check_addr(at, vm::page_readable, 32))
+					continue;
+				n++;
+				fmt::append(out, " r%u:", i);
+				for (u32 a = at; a < at + 32; a += 4)
+					fmt::append(out, "%s%08x", a == at ? "" : ".", u32{vm::_ref<be_t<u32>>(a)});
+			}
+			flush(0);
 		});
 		if (reports == 2)
 		{

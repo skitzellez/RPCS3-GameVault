@@ -1117,6 +1117,23 @@ std::string VKGSRender::configured_logical_id() const
 	return configured_id;
 }
 
+#ifdef RPCS3_UWP
+bool g_uwp_mirror_writes = true; // LocalState/mirror_writes_off
+atomic_t<u64> g_uwp_mirror_write_count = 0;
+
+bool VKGSRender::uwp_write_misses_cache(rsx::context* ctx, u32 address, u32 length)
+{
+	const auto resources = g_uwp_mirror_writes ? res(ctx) : nullptr;
+	if (!resources || !resources->texture_cache.uwp_write_misses_sections(utils::address_range32::start_length(address, length)))
+	{
+		return false;
+	}
+
+	g_uwp_mirror_write_count++;
+	return true;
+}
+#endif
+
 bool VKGSRender::on_access_violation(rsx::context* ctx, u32 address, bool is_writing)
 {
 	const auto resources = res(ctx);

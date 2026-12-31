@@ -83,7 +83,14 @@ namespace rsx
 					return;
 				}
 
+#ifdef RPCS3_UWP
+				// Shader constants often share a page with a texture: the write faulted, and the texture was sent to the GPU
+				// again, every frame (Earth Defense Force 2025, 12 textures a frame)
+				const bool use_mirror = RSX(ctx)->renderer()->uwp_write_misses_cache(ctx, dst_address, data_length);
+				const auto dst = use_mirror ? reinterpret_cast<u8*>(vm::get_super_ptr(dst_address)) : vm::_ptr<u8>(dst_address);
+#else
 				const auto dst = vm::_ptr<u8>(dst_address);
+#endif
 				const auto src = reinterpret_cast<const u8*>(fifo_span.data());
 
 				rsx::reservation_lock<true> rsx_lock(dst_address, data_length);

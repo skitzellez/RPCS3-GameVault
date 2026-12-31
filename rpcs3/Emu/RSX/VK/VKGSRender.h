@@ -349,6 +349,9 @@ protected:
 	void notify_tile_unbound(u32 tile) override;
 
 	bool on_access_violation(rsx::context* ctx, u32 address, bool is_writing) override;
+#ifdef RPCS3_UWP
+	bool uwp_write_misses_cache(rsx::context* ctx, u32 address, u32 length) override;
+#endif
 	void on_invalidate_memory_range(rsx::context* ctx, const utils::address_range32 &range, rsx::invalidation_cause cause) override;
 	void on_unmap_memory_range(const utils::address_range32& range) override;
 	void on_semaphore_acquire_wait() override;

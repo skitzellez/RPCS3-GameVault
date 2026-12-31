@@ -788,6 +788,26 @@ namespace rsx
 			return true;
 		}
 
+#ifdef RPCS3_UWP
+		// For a small write by the RSX itself: true if the page is protected, but nothing cached covers these bytes. The
+		// write can go through the unprotected mirror then, without a fault and without invalidating the neighbours.
+		// Only the RSX thread makes new sections, so the answer holds until it writes.
+		bool uwp_write_misses_sections(const address_range32& range)
+		{
+			if (!region_intersects_cache(range, true))
+				return false; // not protected, a plain write is fine
+
+			reader_lock lock(m_cache_mutex);
+			for (auto It = m_storage.range_begin(range, locked_range, true); It != m_storage.range_end(); ++It)
+			{
+				if (It->overlaps(range, full_range))
+					return false;
+			}
+
+			return true;
+		}
+#endif
+
 		/**
 		 * Section invalidation
 		 */

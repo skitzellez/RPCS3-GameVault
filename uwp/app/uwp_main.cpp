@@ -167,6 +167,7 @@ void uwp_handoff_report(f64 secs); // lv2.cpp
 void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); extern bool g_uwp_dma_rsx_lock_all; // SPUThread.cpp
 extern "C" int uwp_vkrec_submits(int* state, uint64_t* age_us, uint64_t* took_us, int count);
 extern atomic_t<bool> g_uwp_tex_keep; // VKTextureCache.cpp
+extern bool g_uwp_mirror_writes; // VKGSRender.cpp
 extern "C" volatile int uwp_vkrec_want, uwp_vkrec_stress, uwp_vkrec_sync; // uwp/vkshim/vkrec.cpp
 void uwp_cpu_place_tick(u32 mode); void uwp_host_prof_tick(bool on); void uwp_host_prof_report(); // uwp_chain.cpp
 extern std::string g_uwp_chain_dir; // uwp_chain.cpp
@@ -1855,6 +1856,7 @@ namespace
 						g_cfg.video.precise_zpass_count.set(v.find('s') == umax);
 					}
 					rsx::g_uwp_fifo_plain = !fs::is_file(g_local_dir + "fifo_plain_off");
+					g_uwp_mirror_writes = !fs::is_file(g_local_dir + "mirror_writes_off");
 					g_uwp_tex_keep = !fs::is_file(g_local_dir + "tex_keep_off");
 					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"); // on by default since 12-31 (19-21 instead of 14-16 fps in inFamous)
 					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live

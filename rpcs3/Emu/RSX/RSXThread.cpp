@@ -103,6 +103,7 @@ extern "C"
 #endif
 
 #ifdef RPCS3_UWP
+extern atomic_t<u64> g_uwp_mirror_write_count; // VKGSRender.cpp
 extern "C" void uwp_d3d12_slow_calls(char* buf, std::size_t size); // uwp/app/uwp_d3d12_watch.cpp
 #endif
 
@@ -148,6 +149,9 @@ namespace rsx
 			if (n)
 				fmt::append(out, "%s%s: %.1f (%.0f KB, %.1f mips, %.0f single lines) %.2f ms, %.0f us each", out.empty() ? "" : " | ", names[i], n / frames, b / frames / 1024., r / frames, l / frames, us / frames / 1000., 1. * us / n);
 		}
+
+		if (const u64 n = g_uwp_mirror_write_count.exchange(0))
+			fmt::append(out, " | own writes next to a texture: %.1f", n / frames);
 
 		return out;
 	}

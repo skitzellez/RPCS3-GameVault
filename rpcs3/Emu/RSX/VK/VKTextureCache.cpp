@@ -11,8 +11,11 @@
 #include "util/asm.hpp"
 
 #ifdef RPCS3_UWP
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
 #define XXH_INLINE_ALL
 #include "../../../../3rdparty/zstd/zstd/lib/common/xxhash.h"
+#pragma clang diagnostic pop
 
 // LocalState/tex_keep_off switches it off (test runs)
 atomic_t<bool> g_uwp_tex_keep{true};

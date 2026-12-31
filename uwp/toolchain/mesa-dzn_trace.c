@@ -423,3 +423,255 @@ dzn_lost_check(struct ID3D12Device *dev, const char *what, struct ID3D12Resource
    }
    return true;
 }
+
+/* ---- View checks -------------------------------------------------------------------------
+ * There is no debug layer on the Xbox, and an invalid view ends the game (device removed, 0x887a0001). What is
+ * certainly wrong (outside the resource, or a use the resource was not made for) becomes a null view, which draws
+ * black at worst; formats that do not belong together are only written down. */
+#include <string.h>
+#include "util/simple_mtx.h"
+
+static unsigned
+view_family(DXGI_FORMAT f)
+{
+   static const struct { uint8_t first, last; } fam[] = {
+      {1, 4}, {5, 8}, {9, 14}, {15, 18}, {19, 22}, {23, 25}, {26, 26}, {27, 32}, {33, 38}, {39, 43}, {44, 47}, {48, 52},
+      {53, 59}, {60, 65}, {70, 72}, {73, 75}, {76, 78}, {79, 81}, {82, 84}, {94, 96}, {97, 99},
+   };
+   if (f == DXGI_FORMAT_B8G8R8A8_UNORM || f == DXGI_FORMAT_B8G8R8A8_TYPELESS || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) return 200;
+   if (f == DXGI_FORMAT_B8G8R8X8_UNORM || f == DXGI_FORMAT_B8G8R8X8_TYPELESS || f == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB) return 201;
+   for (unsigned i = 0; i < sizeof(fam) / sizeof(fam[0]); i++)
+      if ((unsigned)f >= fam[i].first && (unsigned)f <= fam[i].last)
+         return 100 + i;
+   return 1000 + (unsigned)f;
+}
+
+static bool
+view_typeless(DXGI_FORMAT f)
+{
+   switch ((int)f) {
+   case 1: case 5: case 9: case 15: case 19: case 23: case 27: case 33: case 39: case 44: case 48: case 53: case 60:
+   case 70: case 73: case 76: case 79: case 82: case 90: case 92: case 94: case 97: return true;
+   default: return false;
+   }
+}
+
+static int view_block = -1;
+
+/* True: make it a null view. why == NULL: fine. */
+static bool
+view_report(const char *kind, const char *why, bool certain, const D3D12_RESOURCE_DESC *r, const void *desc, unsigned size)
+{
+   if (!why)
+      return false;
+   if (view_block < 0)
+      view_block = getenv("DZN_VIEW_PASS") ? 0 : 1;
+
+   /* One line per kind, reason and format, and how often it came */
+   static struct { const char *kind, *why; unsigned fmt, count; } seen[64];
+   static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
+   const unsigned fmt = r ? (unsigned)r->Format | ((const uint32_t *)desc)[0] << 16 : 0;
+   bool show = false;
+   unsigned n = 0;
+   simple_mtx_lock(&lock);
+   for (unsigned i = 0; i < 64; i++) {
+      if (!seen[i].kind)
+         seen[i].kind = kind, seen[i].why = why, seen[i].fmt = fmt;
+      if (seen[i].kind == kind && seen[i].why == why && seen[i].fmt == fmt) {
+         n = ++seen[i].count;
+         show = (n & (n - 1)) == 0;
+         break;
+      }
+   }
+   simple_mtx_unlock(&lock);
+
+   if (show) {
+      char hex[256] = "";
+      for (unsigned i = 0, k = 0; i + 4 <= size && k < sizeof(hex) - 12; i += 4)
+         k += snprintf(hex + k, sizeof(hex) - k, " %x", *(const uint32_t *)((const char *)desc + i));
+      mesa_loge("dzn: bad view: %s: %s (x%u, %s): desc%s | resource dim %d %llux%u x%u mips %u fmt %d samples %u flags 0x%x",
+                kind, why, n, certain && view_block ? "made a null view" : "passed on", hex,
+                r ? (int)r->Dimension : -1, r ? (unsigned long long)r->Width : 0, r ? (unsigned)r->Height : 0,
+                r ? (unsigned)r->DepthOrArraySize : 0, r ? (unsigned)r->MipLevels : 0, r ? (int)r->Format : 0,
+                r ? (unsigned)r->SampleDesc.Count : 0, r ? (unsigned)r->Flags : 0);
+   }
+   return certain && view_block;
+}
+
+static const char *
+view_buffer_why(const D3D12_RESOURCE_DESC *r, uint64_t first, uint64_t num, uint64_t stride, bool raw)
+{
+   if (r->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+      return "buffer view of a texture";
+   if (!num)
+      return "no elements";
+   if ((first + num) * stride > r->Width)
+      return "past the end of the buffer";
+   if (raw && (first & 3))
+      return "raw view not on 16 bytes";
+   return NULL;
+}
+
+static unsigned
+view_texel_size(DXGI_FORMAT f, unsigned stride)
+{
+   if (stride)
+      return stride;
+   const unsigned i = (unsigned)f;
+   return i <= 4 ? 16 : i <= 8 ? 12 : i <= 22 ? 8 : i <= 47 ? 4 : i <= 59 ? 2 : i <= 66 ? 1 : i == 67 || i == 68 || i == 69 ? 4 :
+          i == 85 || i == 86 || i == 115 || i == 191 ? 2 : i >= 87 && i <= 93 ? 4 : 1;
+}
+
+static const char *
+view_range_why(const D3D12_RESOURCE_DESC *r, unsigned mip, unsigned mips, unsigned layer, unsigned layers)
+{
+   if (r->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+      return "texture view of a buffer";
+   if (!mips || !layers)
+      return "no mips or layers";
+   if (mip >= r->MipLevels || (mips != ~0u && mip + mips > r->MipLevels))
+      return "past the last mip";
+   if (r->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D && layers != ~0u && layer + layers > r->DepthOrArraySize)
+      return "past the last layer";
+   return NULL;
+}
+
+static const char *
+view_format_why(const D3D12_RESOURCE_DESC *r, DXGI_FORMAT f)
+{
+   if (f == DXGI_FORMAT_UNKNOWN)
+      return view_typeless(r->Format) ? "no format for a typeless resource" : NULL;
+   if (view_typeless(f))
+      return "typeless format";
+   if (view_family(f) != view_family(r->Format))
+      return "format of another family";
+   if (!view_typeless(r->Format) && f != r->Format)
+      return "other format than the typed resource";
+   return NULL;
+}
+
+void
+dzn_checked_srv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_SHADER_RESOURCE_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h)
+{
+   if (res && desc) {
+      const D3D12_RESOURCE_DESC r = dzn_ID3D12Resource_GetDesc(res);
+      const char *why = NULL, *fmt = NULL;
+      const bool ms = r.SampleDesc.Count > 1;
+      switch (desc->ViewDimension) {
+      case D3D12_SRV_DIMENSION_BUFFER:
+         why = view_buffer_why(&r, desc->Buffer.FirstElement, desc->Buffer.NumElements,
+                               view_texel_size(desc->Format, desc->Buffer.StructureByteStride), desc->Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW);
+         break;
+      case D3D12_SRV_DIMENSION_TEXTURE1D: why = view_range_why(&r, desc->Texture1D.MostDetailedMip, desc->Texture1D.MipLevels, 0, 1); break;
+      case D3D12_SRV_DIMENSION_TEXTURE1DARRAY: why = view_range_why(&r, desc->Texture1DArray.MostDetailedMip, desc->Texture1DArray.MipLevels, desc->Texture1DArray.FirstArraySlice, desc->Texture1DArray.ArraySize); break;
+      case D3D12_SRV_DIMENSION_TEXTURE2D: why = view_range_why(&r, desc->Texture2D.MostDetailedMip, desc->Texture2D.MipLevels, 0, 1); break;
+      case D3D12_SRV_DIMENSION_TEXTURE2DARRAY: why = view_range_why(&r, desc->Texture2DArray.MostDetailedMip, desc->Texture2DArray.MipLevels, desc->Texture2DArray.FirstArraySlice, desc->Texture2DArray.ArraySize); break;
+      case D3D12_SRV_DIMENSION_TEXTURE2DMS: why = view_range_why(&r, 0, 1, 0, 1); break;
+      case D3D12_SRV_DIMENSION_TEXTURE3D: why = view_range_why(&r, desc->Texture3D.MostDetailedMip, desc->Texture3D.MipLevels, 0, 1); break;
+      case D3D12_SRV_DIMENSION_TEXTURECUBE: why = view_range_why(&r, desc->TextureCube.MostDetailedMip, desc->TextureCube.MipLevels, 0, 6); break;
+      case D3D12_SRV_DIMENSION_TEXTURECUBEARRAY: why = view_range_why(&r, desc->TextureCubeArray.MostDetailedMip, desc->TextureCubeArray.MipLevels, desc->TextureCubeArray.First2DArrayFace, desc->TextureCubeArray.NumCubes * 6); break;
+      default: break;
+      }
+      if (!why && desc->ViewDimension != D3D12_SRV_DIMENSION_BUFFER) {
+         const bool want_ms = desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2DMS || desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY;
+         const D3D12_RESOURCE_DIMENSION dim =
+            desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE3D ? D3D12_RESOURCE_DIMENSION_TEXTURE3D :
+            desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE1D || desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE1DARRAY ? D3D12_RESOURCE_DIMENSION_TEXTURE1D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+         if (want_ms != ms)
+            why = "sample count and view kind differ";
+         else if (r.Dimension != dim)
+            why = "view of another dimension";
+         else if (r.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
+            why = "resource not made for reading";
+         else
+            fmt = view_format_why(&r, desc->Format);
+      }
+      if (view_report("SRV", why, true, &r, desc, sizeof(*desc)))
+         res = NULL;
+      else
+         view_report("SRV", fmt, false, &r, desc, sizeof(*desc));
+   }
+   dev->lpVtbl->CreateShaderResourceView(dev, res, desc, h);
+}
+
+void
+dzn_checked_uav(ID3D12Device *dev, ID3D12Resource *res, ID3D12Resource *counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h)
+{
+   if (res && desc) {
+      const D3D12_RESOURCE_DESC r = dzn_ID3D12Resource_GetDesc(res);
+      const char *why = NULL, *fmt = NULL;
+      switch (desc->ViewDimension) {
+      case D3D12_UAV_DIMENSION_BUFFER:
+         why = view_buffer_why(&r, desc->Buffer.FirstElement, desc->Buffer.NumElements,
+                               view_texel_size(desc->Format, desc->Buffer.StructureByteStride), desc->Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW);
+         break;
+      case D3D12_UAV_DIMENSION_TEXTURE2D: why = view_range_why(&r, desc->Texture2D.MipSlice, 1, 0, 1); break;
+      case D3D12_UAV_DIMENSION_TEXTURE2DARRAY: why = view_range_why(&r, desc->Texture2DArray.MipSlice, 1, desc->Texture2DArray.FirstArraySlice, desc->Texture2DArray.ArraySize); break;
+      case D3D12_UAV_DIMENSION_TEXTURE3D: why = view_range_why(&r, desc->Texture3D.MipSlice, 1, 0, 1); break;
+      default: break;
+      }
+      if (!why && !(r.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+         why = "resource not made for writing";
+      if (!why && desc->ViewDimension != D3D12_UAV_DIMENSION_BUFFER)
+         fmt = view_format_why(&r, desc->Format);
+      if (view_report("UAV", why, true, &r, desc, sizeof(*desc)))
+         res = NULL, counter = NULL;
+      else
+         view_report("UAV", fmt, false, &r, desc, sizeof(*desc));
+   }
+   dev->lpVtbl->CreateUnorderedAccessView(dev, res, counter, desc, h);
+}
+
+void
+dzn_checked_cbv(ID3D12Device *dev, const D3D12_CONSTANT_BUFFER_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h)
+{
+   D3D12_CONSTANT_BUFFER_VIEW_DESC d = *desc;
+   const char *why = (d.BufferLocation & 255) ? "address not on 256 bytes" : (d.SizeInBytes & 255) ? "size not a multiple of 256" :
+                     d.SizeInBytes > 65536 ? "larger than 64 KB" : d.BufferLocation && !d.SizeInBytes ? "no size" : NULL;
+   if (view_report("CBV", why, true, NULL, desc, sizeof(*desc)))
+      d.BufferLocation = 0, d.SizeInBytes = 0;
+   dev->lpVtbl->CreateConstantBufferView(dev, &d, h);
+}
+
+void
+dzn_checked_rtv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_RENDER_TARGET_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h)
+{
+   if (res && desc) {
+      const D3D12_RESOURCE_DESC r = dzn_ID3D12Resource_GetDesc(res);
+      const char *why = NULL;
+      switch (desc->ViewDimension) {
+      case D3D12_RTV_DIMENSION_TEXTURE2D: why = view_range_why(&r, desc->Texture2D.MipSlice, 1, 0, 1); break;
+      case D3D12_RTV_DIMENSION_TEXTURE2DARRAY: why = view_range_why(&r, desc->Texture2DArray.MipSlice, 1, desc->Texture2DArray.FirstArraySlice, desc->Texture2DArray.ArraySize); break;
+      case D3D12_RTV_DIMENSION_TEXTURE3D: why = view_range_why(&r, desc->Texture3D.MipSlice, 1, 0, 1); break;
+      default: break;
+      }
+      if (!why && !(r.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET))
+         why = "resource not made as a render target";
+      if (view_report("RTV", why, true, &r, desc, sizeof(*desc)))
+         res = NULL;
+      else
+         view_report("RTV", view_format_why(&r, desc->Format), false, &r, desc, sizeof(*desc));
+   }
+   dev->lpVtbl->CreateRenderTargetView(dev, res, desc, h);
+}
+
+void
+dzn_checked_dsv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_DEPTH_STENCIL_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h)
+{
+   if (res && desc) {
+      const D3D12_RESOURCE_DESC r = dzn_ID3D12Resource_GetDesc(res);
+      const char *why = NULL;
+      switch (desc->ViewDimension) {
+      case D3D12_DSV_DIMENSION_TEXTURE2D: why = view_range_why(&r, desc->Texture2D.MipSlice, 1, 0, 1); break;
+      case D3D12_DSV_DIMENSION_TEXTURE2DARRAY: why = view_range_why(&r, desc->Texture2DArray.MipSlice, 1, desc->Texture2DArray.FirstArraySlice, desc->Texture2DArray.ArraySize); break;
+      default: break;
+      }
+      if (!why && !(r.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
+         why = "resource not made for depth";
+      if (view_report("DSV", why, true, &r, desc, sizeof(*desc)))
+         res = NULL;
+      else
+         view_report("DSV", view_format_why(&r, desc->Format), false, &r, desc, sizeof(*desc));
+   }
+   dev->lpVtbl->CreateDepthStencilView(dev, res, desc, h);
+}

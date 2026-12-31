@@ -1480,4 +1480,21 @@ void dzn_probe_detail_RSSetScissorRects(UINT n, const D3D12_RECT *r);
 #define ID3D12GraphicsCommandList10_SetProgram(This,pDesc) (dzn_trace_note((This), "SetProgram"), (This)->lpVtbl->SetProgram(This,pDesc))
 #undef ID3D12GraphicsCommandList10_DispatchGraph
 #define ID3D12GraphicsCommandList10_DispatchGraph(This,pDesc) (dzn_trace_note((This), "DispatchGraph"), (This)->lpVtbl->DispatchGraph(This,pDesc))
+
+/* Views and samplers go through a check first (dzn_trace.c): the runtime removes the device on an invalid one. */
+void dzn_checked_srv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_SHADER_RESOURCE_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h);
+void dzn_checked_uav(ID3D12Device *dev, ID3D12Resource *res, ID3D12Resource *counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h);
+void dzn_checked_cbv(ID3D12Device *dev, const D3D12_CONSTANT_BUFFER_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h);
+void dzn_checked_rtv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_RENDER_TARGET_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h);
+void dzn_checked_dsv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_DEPTH_STENCIL_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h);
+#undef ID3D12Device1_CreateShaderResourceView
+#define ID3D12Device1_CreateShaderResourceView(This,pResource,pDesc,DestDescriptor) dzn_checked_srv((ID3D12Device *)(This), pResource, pDesc, DestDescriptor)
+#undef ID3D12Device1_CreateUnorderedAccessView
+#define ID3D12Device1_CreateUnorderedAccessView(This,pResource,pCounterResource,pDesc,DestDescriptor) dzn_checked_uav((ID3D12Device *)(This), pResource, pCounterResource, pDesc, DestDescriptor)
+#undef ID3D12Device1_CreateConstantBufferView
+#define ID3D12Device1_CreateConstantBufferView(This,pDesc,DestDescriptor) dzn_checked_cbv((ID3D12Device *)(This), pDesc, DestDescriptor)
+#undef ID3D12Device1_CreateRenderTargetView
+#define ID3D12Device1_CreateRenderTargetView(This,pResource,pDesc,DestDescriptor) dzn_checked_rtv((ID3D12Device *)(This), pResource, pDesc, DestDescriptor)
+#undef ID3D12Device1_CreateDepthStencilView
+#define ID3D12Device1_CreateDepthStencilView(This,pResource,pDesc,DestDescriptor) dzn_checked_dsv((ID3D12Device *)(This), pResource, pDesc, DestDescriptor)
 #endif

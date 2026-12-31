@@ -96,10 +96,61 @@ namespace utils
 	{
 		constexpr DWORD exec_mask = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
+		// Commits reserved memory for generated code. Threads that build code at the same time may ask for the same block
+		// (add_jit_memory). Pages can only be made executable after a commit as read/write, and that commit also resets
+		// pages that are in use: code another thread was running there lost its right to run for a moment (0xC0000005,
+		// execute, and the app was gone without a log line). So one at a time, and only pages not committed yet.
+		inline PVOID commit_exec(PVOID addr, SIZE_T size, DWORD prot)
+		{
+			static SRWLOCK s_lock = SRWLOCK_INIT;
+			::AcquireSRWLockExclusive(&s_lock);
+
+			bool ok = true;
+			DWORD err = 0;
+			const u64 end = (reinterpret_cast<u64>(addr) + size + 0xfff) & ~u64{0xfff};
+
+			for (u64 at = reinterpret_cast<u64>(addr) & ~u64{0xfff}; ok && at < end;)
+			{
+				MEMORY_BASIC_INFORMATION info{};
+				ok = ::VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof(info)) == sizeof(info) && info.State != MEM_FREE;
+
+				if (ok)
+				{
+					const u64 next = std::min<u64>(end, reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize);
+					void* const ptr = reinterpret_cast<void*>(at);
+					ULONG old;
+
+					if (info.State != MEM_COMMIT)
+						ok = ::VirtualAllocFromApp(ptr, next - at, MEM_COMMIT, PAGE_READWRITE) && ::VirtualProtectFromApp(ptr, next - at, prot, &old);
+					else if (info.Protect != prot)
+						ok = ::VirtualProtectFromApp(ptr, next - at, prot, &old);
+
+					at = next;
+				}
+
+				if (!ok)
+					err = ::GetLastError();
+			}
+
+			::ReleaseSRWLockExclusive(&s_lock);
+
+			if (!ok)
+			{
+				uwp_mem_log.error("Committing JIT memory at %p (0x%x, 0x%x) failed (%u)", addr, size, prot, err);
+				::SetLastError(err);
+				return nullptr;
+			}
+
+			return addr;
+		}
+
 		inline PVOID virtual_alloc(PVOID addr, SIZE_T size, DWORD type, DWORD prot)
 		{
 			if (!(prot & exec_mask))
 				return ::VirtualAllocFromApp(addr, size, type, prot);
+
+			if (addr && type == MEM_COMMIT)
+				return commit_exec(addr, size, prot);
 
 			PVOID ret = ::VirtualAllocFromApp(addr, size, type, PAGE_READWRITE);
 			ULONG old;

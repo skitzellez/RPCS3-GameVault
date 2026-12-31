@@ -71,9 +71,23 @@ namespace
 	std::atomic<u32> g_owner_csr{0x1f80};
 
 	// The last submits, for freeze reports: is the graphics chip done with them?
-	struct submit_note { VkFence fence; u64 start, end; };
+	struct submit_note { VkFence fence; u64 start, end; bool over; };
 	submit_note g_submits[8]{};
 	std::atomic<u32> g_submit_n{0};
+	SRWLOCK g_submit_lock = SRWLOCK_INIT; // a fence in g_submits exists as long as this is held
+
+	// Before a fence is destroyed or used again: the freeze report must not ask the driver about it any more (the app
+	// crashed in vkGetFenceStatus, 12-31)
+	void forget_fences(u32 count, const VkFence* fences)
+	{
+		AcquireSRWLockExclusive(&g_submit_lock);
+		for (auto& s : g_submits)
+			for (u32 i = 0; i < count; i++)
+				if (s.fence == fences[i])
+					s.fence = VK_NULL_HANDLE, s.over = true; // only done fences are destroyed or reset
+		ReleaseSRWLockExclusive(&g_submit_lock);
+	}
+
 	VkDevice g_device = VK_NULL_HANDLE;
 	std::atomic<DWORD> g_owner{0};   // thread id
 	std::atomic<bool> g_active{false};
@@ -368,7 +382,7 @@ namespace
 	X(vkQueueSubmit) X(vkAllocateCommandBuffers) X(vkFreeCommandBuffers) X(vkResetCommandPool) X(vkDestroyCommandPool) \
 	X(vkDeviceWaitIdle) X(vkQueueWaitIdle) X(vkDestroyDevice) X(vkResetDescriptorPool) X(vkFreeDescriptorSets) X(vkDestroyDescriptorPool) \
 	X(vkDestroyImageView) X(vkDestroyBufferView) X(vkDestroyImage) X(vkDestroyBuffer) X(vkDestroyFramebuffer) X(vkDestroyPipeline) \
-	X(vkDestroySampler) X(vkDestroyRenderPass) X(vkDestroyEvent) X(vkDestroyQueryPool) X(vkGetDeviceProcAddr) \
+	X(vkDestroySampler) X(vkDestroyRenderPass) X(vkDestroyEvent) X(vkDestroyQueryPool) X(vkGetDeviceProcAddr) X(vkDestroyFence) X(vkResetFences) \
 	X(vkCreateDescriptorPool) X(vkDestroyDescriptorSetLayout) X(vkDestroyPipelineLayout) X(vkFreeMemory) \
 	X(vkCreateImage) X(vkCreateBuffer) X(vkBindImageMemory) X(vkBindBufferMemory) X(vkAllocateMemory) \
 	X(vkCreateImageView) X(vkCreateBufferView) X(vkCreateSampler)
@@ -798,7 +812,9 @@ namespace
 				g_active = want;
 		}
 		const u32 n = g_submit_n.fetch_add(1);
-		g_submits[n % 8] = {fence, now_us(), 0};
+		AcquireSRWLockExclusive(&g_submit_lock);
+		g_submits[n % 8] = {fence, now_us(), 0, false};
+		ReleaseSRWLockExclusive(&g_submit_lock);
 		VkResult result = VK_SUCCESS;
 		if ((uwp_vkrec_sync & 512) && is_owner() && g_active.load(std::memory_order_relaxed)) [[unlikely]]
 		{
@@ -813,6 +829,18 @@ namespace
 			result = r_vkQueueSubmit(queue, count, infos, fence);
 		g_submits[n % 8].end = now_us();
 		return result;
+	}
+
+	VKAPI_ATTR void VKAPI_CALL q_vkDestroyFence(VkDevice dev, VkFence fence, const VkAllocationCallbacks* alloc)
+	{
+		forget_fences(1, &fence);
+		r_vkDestroyFence(dev, fence, alloc);
+	}
+
+	VKAPI_ATTR VkResult VKAPI_CALL q_vkResetFences(VkDevice dev, u32 count, const VkFence* fences)
+	{
+		forget_fences(count, fences);
+		return r_vkResetFences(dev, count, fences);
 	}
 
 	// ---- Calls that need the worker to be done first ----
@@ -874,7 +902,7 @@ namespace
 		Q(vkCmdClearAttachments) Q(vkCmdPipelineBarrier) Q(vkCmdBeginRenderPass) Q(vkCmdPipelineBarrier2KHR) Q(vkCmdSetEvent2KHR)
 		Q(vkCmdWaitEvents) Q(vkCmdWaitEvents2KHR) Q(vkCmdDrawMultiEXT) Q(vkCmdDrawMultiIndexedEXT)
 		Q(vkCmdBeginConditionalRenderingEXT) Q(vkCmdInsertDebugUtilsLabelEXT)
-		Q(vkUpdateDescriptorSets) Q(vkBeginCommandBuffer) Q(vkEndCommandBuffer) Q(vkResetCommandBuffer) Q(vkQueueSubmit) Q(vkGetDeviceProcAddr)
+		Q(vkUpdateDescriptorSets) Q(vkBeginCommandBuffer) Q(vkEndCommandBuffer) Q(vkResetCommandBuffer) Q(vkQueueSubmit) Q(vkGetDeviceProcAddr) Q(vkDestroyFence) Q(vkResetFences)
 		D(vkAllocateCommandBuffers) D(vkFreeCommandBuffers) D(vkResetCommandPool) D(vkDestroyCommandPool) D(vkDeviceWaitIdle)
 		D(vkQueueWaitIdle) D(vkDestroyDevice) D(vkResetDescriptorPool) D(vkFreeDescriptorSets) D(vkDestroyDescriptorPool)
 		D(vkDestroyImageView) D(vkDestroyBufferView) D(vkDestroyImage) D(vkDestroyBuffer) D(vkDestroyFramebuffer) D(vkDestroyPipeline)
@@ -978,16 +1006,18 @@ extern "C"
 					return reinterpret_cast<PFN_vkGetFenceStatus>(uwp_vk_ptrs[i]);
 			return nullptr;
 		}();
+		AcquireSRWLockExclusive(&g_submit_lock);
 		const u32 n = g_submit_n.load();
 		const u64 now = now_us();
 		int i = 0;
 		for (; i < count && i < 8 && static_cast<u32>(i) < n; i++)
 		{
 			const submit_note s = g_submits[(n - 1 - i) % 8];
-			state[i] = s.fence && g_device && fence_status ? fence_status(g_device, s.fence) : -1;
+			state[i] = s.over ? 0 : s.fence && g_device && fence_status ? fence_status(g_device, s.fence) : -1;
 			age_us[i] = now - s.start;
 			took_us[i] = s.end ? s.end - s.start : 0;
 		}
+		ReleaseSRWLockExclusive(&g_submit_lock);
 		return i;
 	}
 

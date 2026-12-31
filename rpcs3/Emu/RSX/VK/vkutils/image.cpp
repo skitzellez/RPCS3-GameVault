@@ -490,6 +490,9 @@ namespace vk
 		result->value = this->value;
 		result->memory = std::move(this->memory);
 		result->views = std::move(this->views);
+#ifdef RPCS3_UWP
+		this->uwp_last_view = nullptr;
+#endif
 		this->value = VK_NULL_HANDLE;
 		return result;
 	}
@@ -509,10 +512,20 @@ namespace vk
 		}
 
 		const u64 storage_key = remap_encoding | (static_cast<u64>(mask) << 32);
+#ifdef RPCS3_UWP
+		if (uwp_last_view && uwp_last_view_key == storage_key)
+		{
+			return uwp_last_view;
+		}
+#endif
 		auto found = views.find(storage_key);
 		if (found != views.end())
 		{
 			ensure(found->second->info.subresourceRange.aspectMask & mask);
+#ifdef RPCS3_UWP
+			uwp_last_view_key = storage_key;
+			uwp_last_view = found->second.get();
+#endif
 			return found->second.get();
 		}
 
@@ -552,6 +565,9 @@ namespace vk
 		{
 			native_component_map = new_layout;
 
+#ifdef RPCS3_UWP
+			uwp_last_view = nullptr;
+#endif
 			// Safely discard existing views
 			auto gc = vk::get_resource_manager();
 			for (auto& p : views)

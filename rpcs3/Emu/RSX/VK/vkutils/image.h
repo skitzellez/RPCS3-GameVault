@@ -145,6 +145,10 @@ namespace vk
 	{
 	protected:
 		std::unordered_map<u64, std::unique_ptr<vk::image_view>> views;
+#ifdef RPCS3_UWP
+		u64 uwp_last_view_key = 0;             // the view handed out last: nearly always the one asked for next
+		vk::image_view* uwp_last_view = nullptr;
+#endif
 		viewable_image* clone();
 
 	public:

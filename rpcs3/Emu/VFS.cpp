@@ -1042,6 +1042,7 @@ bool vfs::host::rename(const std::string& from, const std::string& to, const lv2
 {
 	// Lock mount point, close file descriptors, retry
 	const auto from0 = std::string_view(from).substr(0, from.find_last_not_of(fs::delim) + 1);
+	const auto to0 = std::string_view(to).substr(0, to.find_last_not_of(fs::delim) + 1);
 
 	std::vector<std::pair<shared_ptr<lv2_file>, std::string>> escaped_real;
 
@@ -1132,11 +1133,13 @@ bool vfs::host::rename(const std::string& from, const std::string& to, const lv2
 			// Update internal path
 			if (res)
 			{
-				file.real_path = to + (real_path != escaped_from ? '/' + file.real_path.substr(from0.size()) : ""s);
+				const auto rest = std::string_view(file.real_path).substr(from0.size());
+				file.real_path = fmt::format("%s%s", to0, real_path != escaped_from ? std::string(rest.starts_with('/') || rest.starts_with('\\') ? "" : "/").append(rest) : ""s);
 			}
 
 			// Reopen with ignored TRUNC, APPEND, CREATE and EXCL flags
-			auto res0 = lv2_file::open_raw(file.real_path, file.flags & CELL_FS_O_ACCMODE, true, file.type, file.mp);
+			// The mount point is locked already (above or by the caller): locking it again never ends
+			auto res0 = lv2_file::open_raw(file.real_path, file.flags & CELL_FS_O_ACCMODE, true, file.type, file.mp, false, false);
 			file.file = std::move(res0.file);
 			ensure(file.file.operator bool());
 			file.file.seek(file.restore_data.seek_pos);

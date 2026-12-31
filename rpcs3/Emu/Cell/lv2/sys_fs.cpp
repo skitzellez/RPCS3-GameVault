@@ -1193,7 +1193,7 @@ error_code sys_fs_test(ppu_thread&, u32 arg1, u32 arg2, vm::ptr<u32> arg3, u32 a
 	return CELL_OK;
 }
 
-lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s32 flags, bool has_write_access, lv2_file_type type, const lv2_fs_mount_info& mp, bool ends_with_dot)
+lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s32 flags, bool has_write_access, lv2_file_type type, const lv2_fs_mount_info& mp, bool ends_with_dot, bool lock)
 {
 	// TODO: other checks for path
 
@@ -1277,7 +1277,12 @@ lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s3
 #ifdef RPCS3_UWP
 	const auto uwp_t0 = get_system_time();
 #endif
-	std::lock_guard lock(mp->mutex);
+	std::unique_lock mp_lock(mp->mutex, std::defer_lock);
+
+	if (lock)
+	{
+		mp_lock.lock();
+	}
 
 #ifdef RPCS3_UWP
 	const auto uwp_t1 = get_system_time();

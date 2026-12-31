@@ -5295,7 +5295,8 @@ bool spu_thread::process_mfc_cmd()
 			ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
 
 #ifdef RPCS3_UWP
-			if (g_uwp_spu_own_line)
+			// Not for the SPURS kernel's own lines: it is made for others changing them at any time
+			if (g_uwp_spu_own_line && (ch_mfc_cmd.eal & -128) - spurs_addr >= 0x200)
 			{
 				uwp_own_line = ch_mfc_cmd.eal & -128;
 				uwp_own_rtime = rtime + 128;

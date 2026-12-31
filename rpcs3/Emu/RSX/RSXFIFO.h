@@ -11,6 +11,7 @@ namespace rsx
 {
 	class thread;
 	struct rsx_iomap_table;
+	struct context;
 
 	namespace FIFO
 	{
@@ -120,6 +121,7 @@ namespace rsx
 
 			u32 get_primitive() const { return deferred_primitive; }
 			bool is_enabled() const { return enabled; }
+			bool passes_registers() const { return !enabled || !draw_count; } // plain register writes go through test() unchanged
 
 			void force_disable();
 			void evaluate_performance(u32 total_draw_count);
@@ -196,6 +198,14 @@ namespace rsx
 			void sync_get() const;
 #ifdef RPCS3_UWP
 			void uwp_get_at_put(u32 addr) const;
+
+			enum class uwp_plain : u32
+			{
+				method, // stopped at a method call, now in the register_pair (as read() and read_unsafe() return it)
+				done,   // the packet is finished
+				slow,   // go on with read() / read_unsafe()
+			};
+			uwp_plain uwp_run_plain(register_pair& command, context* ctx, bool inside_packet, u32& packets);
 #endif
 			std::span<const u32> get_current_arg_ptr(u32 length_in_words) const;
 			u32 get_remaining_args_count() const { return m_remaining_commands; }

@@ -21,6 +21,7 @@ extern bool cmp_rdata(const spu_rdata_t& _lhs, const spu_rdata_t& _rhs);
 namespace rsx
 {
 	bool g_uwp_fifo_get_ahead = false; // LocalState/fifo_get_ahead
+	bool g_uwp_fifo_plain = true;      // LocalState/fifo_plain_off
 
 	namespace FIFO
 	{
@@ -569,6 +570,121 @@ namespace rsx
 			return false;
 		}
 
+#ifdef RPCS3_UWP
+		// Most commands only store a value in a register. read() and read_unsafe() take ~50 ns for each word (PUT, cache
+		// bounds, FIFO mode); with 100,000-200,000 commands per frame that was a quarter of the RSX thread (Earth Defense
+		// Force 2025). Here the packets that are completely in the line cache and in front of PUT are run in one loop, up to
+		// the first command with a method. The reader's state is then what read() / read_unsafe() would have left.
+		FIFO_control::uwp_plain FIFO_control::uwp_run_plain(register_pair& command, context* ctx, bool inside_packet, u32& packets)
+		{
+			const u32 cache_addr = m_cache_addr, cache_size = m_cache_size;
+			const u32 put = read_put<false>();
+			auto& registers = ctx->register_state->registers;
+
+			u32 pos = m_fifo_pos, left = m_remaining_commands, reg = m_command_reg, inc = m_command_inc;
+			u32 draw_pending = 0, graphics_state = 0, count = 0;
+			uwp_plain result = uwp_plain::slow;
+
+			// Runs the arguments left of a packet, all of them cached. True = stopped at a method
+			const auto run_args = [&]() -> bool
+			{
+				while (left)
+				{
+					pos += 4;
+					reg += inc;
+					left--;
+
+					const u32 index = (reg & 0xffff) >> 2;
+					const u32 value = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], pos - cache_addr);
+
+					if (methods[index])
+					{
+						command.set(reg & 0xfffc, value);
+						return true;
+					}
+
+					if (std::exchange(registers[index], value) != value)
+					{
+						draw_pending |= draw_state_signals[index];
+						graphics_state |= state_signals[index];
+					}
+
+					count++;
+				}
+
+				return false;
+			};
+
+			if (inside_packet)
+			{
+				const u32 first = pos + 4, bytes = left * 4;
+
+				if (!left)
+				{
+					// As read_unsafe(): a method may have moved GET, the position already is the next header then
+					if (pos != m_next_cmd_entry)
+						m_fifo_pos = pos + 4;
+					return uwp_plain::done;
+				}
+
+				if (first - cache_addr >= cache_size || bytes > cache_size - (first - cache_addr) || put - first < bytes)
+					return uwp_plain::slow;
+
+				if (run_args())
+				{
+					result = uwp_plain::method;
+				}
+				else
+				{
+					pos += 4;
+					result = uwp_plain::done;
+				}
+			}
+			else
+			{
+				if (left || m_memwatch_addr || pos != m_next_cmd_entry)
+					return uwp_plain::slow;
+
+				while (pos - cache_addr < cache_size)
+				{
+					const u32 cmd = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], pos - cache_addr);
+					const u32 args = (cmd >> 18) & 0x7ff, bytes = args * 4 + 4;
+
+					if ((cmd & RSX_METHOD_NON_METHOD_CMD_MASK) || !args || bytes > cache_size - (pos - cache_addr) || put - pos < bytes)
+						break;
+
+					m_uwp_hist[m_uwp_hist_n++ % 32] = {pos, cmd, 0};
+					m_uwp_packet_start = pos;
+					m_next_cmd_entry = pos + bytes;
+					m_cmd = cmd;
+					packets++;
+
+					inc = ((cmd & RSX_METHOD_NON_INCREMENT_CMD_MASK) == RSX_METHOD_NON_INCREMENT_CMD) ? 0 : 4;
+					reg = (cmd & 0xfffc) - inc;
+					left = args;
+
+					if (run_args())
+					{
+						result = uwp_plain::method;
+						break;
+					}
+
+					pos += 4;
+				}
+			}
+
+			m_fifo_pos = pos;
+			m_remaining_commands = left;
+			m_command_reg = reg;
+			m_command_inc = inc;
+
+			g_uwp_fifo.commands += count;
+			ctx->draw_state.pending |= draw_pending;
+			ctx->graphics_state |= graphics_state;
+			return result;
+		}
+#endif
+
 		// Optimization for methods which can be batched together
 		// Beware, can be easily misused
 		bool FIFO_control::skip_methods(u32 count)
@@ -993,10 +1109,32 @@ namespace rsx
 	void thread::run_FIFO()
 	{
 		FIFO::register_pair command;
+#ifdef RPCS3_UWP
+		const auto plain_ok = [this]()
+		{
+			return g_uwp_fifo_plain && g_cfg.core.rsx_fifo_accuracy && !capture_current_frame && m_flattener.passes_registers();
+		};
+
+		bool plain = false;
+		if (performance_counters.state == FIFO::state::running && plain_ok())
+		{
+			u32 packets = 0;
+			plain = fifo_ctrl->uwp_run_plain(command, m_ctx, false, packets) == FIFO::FIFO_control::uwp_plain::method;
+
+			// on_task updates the sub-units every 64 packets
+			if (packets > 1)
+				m_cycles_counter = (m_cycles_counter & 63) + packets - 1 >= 64 ? 0 : m_cycles_counter + packets - 1;
+		}
+
+		if (!plain)
+			fifo_ctrl->read(command);
+#else
+		constexpr bool plain = false;
 		fifo_ctrl->read(command);
+#endif
 		const auto cmd = command.reg;
 
-		if (cmd & (0xffff0000 | RSX_METHOD_NON_METHOD_CMD_MASK)) [[unlikely]]
+		if (!plain && cmd & (0xffff0000 | RSX_METHOD_NON_METHOD_CMD_MASK)) [[unlikely]]
 		{
 			// Check for special FIFO commands
 			switch (cmd)
@@ -1154,6 +1292,23 @@ namespace rsx
 			performance_counters.idle_time += (get_system_time() - performance_counters.FIFO_idle_timestamp);
 		}
 
+		const auto next_command = [&]() -> bool
+		{
+#ifdef RPCS3_UWP
+			if (plain_ok())
+			{
+				u32 packets = 0;
+				switch (fifo_ctrl->uwp_run_plain(command, m_ctx, true, packets))
+				{
+				case FIFO::FIFO_control::uwp_plain::method: return true;
+				case FIFO::FIFO_control::uwp_plain::done: return false;
+				default: break;
+				}
+			}
+#endif
+			return fifo_ctrl->read_unsafe(command);
+		};
+
 		do
 		{
 			if (capture_current_frame) [[unlikely]]
@@ -1289,7 +1444,7 @@ namespace rsx
 				m_ctx->graphics_state |= state_signals[reg];
 			}
 		}
-		while (fifo_ctrl->read_unsafe(command));
+		while (next_command());
 
 #ifdef RPCS3_UWP
 		// With the atomic FIFO, fetch_u32 sets GET at every refill (1 KB at most), jump and empty FIFO, and a semaphore wait

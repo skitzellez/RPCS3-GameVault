@@ -161,6 +161,7 @@ extern u32 g_uwp_spin_yield; // vm.cpp
 extern bool g_uwp_gpu_prof; // VKRenderPass.cpp
 namespace vk { extern bool g_uwp_flush_spin, g_uwp_tight_copies, g_uwp_tex_pad; extern u32 g_uwp_tex_gpu_deswizzle_min; } // VKGSRender.cpp
 namespace rsx { extern bool g_uwp_idle_reports, g_uwp_fifo_get_ahead; } // RSXFIFO.cpp
+namespace rsx { extern bool g_uwp_fifo_plain; }
 extern atomic_t<u64> g_uwp_spin_yields, g_uwp_spin_sleeps;
 void uwp_handoff_report(f64 secs); // lv2.cpp
 void uwp_chain_tick(); void uwp_log_cpu_topology(); void uwp_tm_dump_tick(); extern bool g_uwp_dma_rsx_lock_all; // SPUThread.cpp
@@ -1853,6 +1854,7 @@ namespace
 						g_cfg.video.relaxed_zcull_sync.set(v.find('r') != umax);
 						g_cfg.video.precise_zpass_count.set(v.find('s') == umax);
 					}
+					rsx::g_uwp_fifo_plain = !fs::is_file(g_local_dir + "fifo_plain_off");
 					g_uwp_tex_keep = !fs::is_file(g_local_dir + "tex_keep_off");
 					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"); // on by default since 12-31 (19-21 instead of 14-16 fps in inFamous)
 					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live

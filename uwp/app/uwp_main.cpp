@@ -2476,6 +2476,26 @@ namespace
 				return;
 			spu_loops_shown++;
 			flush(0);
+			{
+				// Its way round: where it is and its last memory command, looked at for 30 ms
+				std::map<std::string, u32> seen;
+				for (u32 i = 0; i < 3000; i++)
+				{
+					seen[fmt::format("%x:%x@%x", spu.pc, +spu.ch_mfc_cmd.cmd, spu.ch_mfc_cmd.eal)]++;
+					for (u64 t = get_system_time(); get_system_time() - t < 10;)
+						_mm_pause();
+				}
+				std::vector<std::pair<u32, std::string>> top;
+				for (auto& [k, v] : seen)
+					top.emplace_back(v, k);
+				std::sort(top.rbegin(), top.rend());
+				fmt::append(out, "\n  way round of %s (pc:command@address):", spu.get_name());
+				for (usz i = 0; i < top.size() && i < 70; i++)
+					fmt::append(out, " %s x%u", top[i].second, top[i].first);
+				flush(0);
+				if (fs::is_file(g_local_dir + "spu_dump"))
+					fs::write_file(g_local_dir + fmt::format("spu_ls_%x.bin", spu.id), fs::rewrite, std::span<const u8>(spu.ls, SPU_LS_SIZE));
+			}
 			const u32 raddr = spu.raddr, last = spu.last_getllar, eal = spu.ch_mfc_cmd.eal & 0xffffff80;
 			fmt::append(out, "\n  loop of %s: reservation 0x%x, last GETLLAR at pc 0x%x, last MFC command 0x%x lsa 0x%x ea 0x%x\n  registers:", spu.get_name(), raddr, last, +spu.ch_mfc_cmd.cmd, spu.ch_mfc_cmd.lsa, spu.ch_mfc_cmd.eal);
 			for (u32 i = 0; i < 80; i++)

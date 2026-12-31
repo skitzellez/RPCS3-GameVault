@@ -210,6 +210,7 @@ bool uwp_hires_sleep(u64 us)
 }
 
 extern u32 g_uwp_spu_llvm_workers; // SPUCommonRecompiler.cpp
+extern std::string uwp_describe_jump_puts(u32 count); // SPUThread.cpp
 extern u32 g_uwp_spu_boot_seconds; // SPUCommonRecompiler.cpp
 extern std::string g_uwp_config_override_path; // System.cpp
 namespace pad { extern void (*g_uwp_open_pause_menu)(); } // pad_thread.cpp
@@ -2465,10 +2466,21 @@ namespace
 				fmt::append(out, " %08x", u32{vm::_ref<be_t<u32>>(a)});
 			flush(0);
 		});
+		if (reports == 2)
+		{
+			fmt::append(out, "\n  %s", uwp_describe_jump_puts(60));
+			flush(0);
+		}
 		u32 spu_loops_shown = 0;
 		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
 		{
 			fmt::append(out, "\n  %s: pc=0x%x state=%s", spu.get_name(), spu.pc, +spu.state);
+			if (const u32 n = std::min<u32>(spu.mfc_size, 16))
+			{
+				fmt::append(out, " memory commands waiting (barrier 0x%x, fence 0x%x):", +spu.mfc_barrier, +spu.mfc_fence);
+				for (u32 i = 0; i < n; i++)
+					fmt::append(out, " [%x tag %u ls %x ea %x size %x]", +spu.mfc_queue[i].cmd, +spu.mfc_queue[i].tag, spu.mfc_queue[i].lsa, spu.mfc_queue[i].eal, spu.mfc_queue[i].size);
+			}
 			flush(1500);
 
 			// An SPU that runs and runs (2nd report): its reservation, registers, code and the memory line it waits on
@@ -2494,7 +2506,7 @@ namespace
 					fmt::append(out, " %s x%u", top[i].second, top[i].first);
 				flush(0);
 				if (fs::is_file(g_local_dir + "spu_dump"))
-					fs::write_file(g_local_dir + fmt::format("spu_ls_%x.bin", spu.id), fs::rewrite, std::span<const u8>(spu.ls, SPU_LS_SIZE));
+					fs::file(g_local_dir + fmt::format("spu_ls_%x.bin", spu.id), fs::rewrite).write(spu.ls, SPU_LS_SIZE);
 			}
 			const u32 raddr = spu.raddr, last = spu.last_getllar, eal = spu.ch_mfc_cmd.eal & 0xffffff80;
 			fmt::append(out, "\n  loop of %s: reservation 0x%x, last GETLLAR at pc 0x%x, last MFC command 0x%x lsa 0x%x ea 0x%x\n  registers:", spu.get_name(), raddr, last, +spu.ch_mfc_cmd.cmd, spu.ch_mfc_cmd.lsa, spu.ch_mfc_cmd.eal);

@@ -2450,6 +2450,48 @@ void spu_thread::push_in_mbox(u32 value)
 	thread_ctrl::wait_for_accurate(g_cfg.core.spu_mmio_delay_enabled ? +g_cfg.core.spu_mmio_delay : 3);
 }
 
+#ifdef RPCS3_UWP
+// The last small SPU writes over a jump command, for the freeze report (games let the RSX wait on a jump to
+// itself that an SPU job takes away: is a freeze there a write that never came, or one that was undone?)
+struct uwp_jump_put
+{
+	u64 time;
+	u32 ea, old_word, new_word, pc, spu, size;
+};
+
+static uwp_jump_put s_uwp_jump_puts[256]{};
+static atomic_t<u32> s_uwp_jump_put_pos{0};
+
+static void uwp_note_jump_put(const spu_thread* spu, u32 ea, const u8* src, u32 size)
+{
+	if (size < 4 || size > 16 || ea % 4 || ea >= RAW_SPU_BASE_ADDR)
+		return;
+
+	const u32 old_word = *vm::_ptr<const be_t<u32>>(ea);
+
+	if ((old_word >> 29) != 1 && (old_word & 3) != 1)
+		return;
+
+	const u32 new_word = read_from_ptr<be_t<u32>>(src);
+	s_uwp_jump_puts[s_uwp_jump_put_pos++ % std::size(s_uwp_jump_puts)] = {get_system_time(), ea, old_word, new_word, spu ? spu->pc : 0, spu ? spu->lv2_id : 0, size};
+}
+
+std::string uwp_describe_jump_puts(u32 count)
+{
+	const u32 pos = s_uwp_jump_put_pos;
+	const u64 now = get_system_time();
+	std::string out = fmt::format("%u SPU writes over jump commands, newest first:", pos);
+
+	for (u32 i = 1; i <= std::min<u32>({count, pos, u32{std::size(s_uwp_jump_puts)}}); i++)
+	{
+		const auto& e = s_uwp_jump_puts[(pos - i) % std::size(s_uwp_jump_puts)];
+		fmt::append(out, "%s[%x: %08x>%08x size %u, spu %x pc %x, %.1f ms ago]", i % 4 == 1 ? "\n   " : " ", e.ea, e.old_word, e.new_word, e.size, e.spu, e.pc, (now - e.time) / 1000.);
+	}
+
+	return out;
+}
+#endif
+
 void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8* ls)
 {
 	perf_meter<"DMA"_u32> perf_;
@@ -2475,6 +2517,11 @@ void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8*
 
 		return {dst, src};
 	}();
+
+#ifdef RPCS3_UWP
+	if (!is_get && args.cmd != MFC_SDCRZ_CMD)
+		uwp_note_jump_put(_this, eal, src, args.size);
+#endif
 
 	// SPU Thread Group MMIO (LS and SNR) and RawSPU MMIO
 	if (_this && eal >= RAW_SPU_BASE_ADDR)
@@ -3716,6 +3763,10 @@ bool spu_thread::do_list_transfer(spu_mfc_cmd& args)
 
 			u8* dst = vm::_ptr<u8>(addr);
 			const u8* src = this->ls + arg_lsa + (addr & 0xf);
+
+#ifdef RPCS3_UWP
+			uwp_note_jump_put(this, addr, src, size);
+#endif
 
 			switch (u32 _size = size)
 			{

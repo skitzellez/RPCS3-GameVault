@@ -27,6 +27,7 @@
 #include "Emu/Cell/PPUAnalyser.h"
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/Cell/SPUThread.h"
+#include "Emu/Memory/vm_reservation.h"
 #include "Emu/Cell/lv2/sys_sync.h"
 #include "Emu/emu_callbacks.h"
 #include "Emu/IdManager.h"
@@ -2464,10 +2465,36 @@ namespace
 				fmt::append(out, " %08x", u32{vm::_ref<be_t<u32>>(a)});
 			flush(0);
 		});
+		u32 spu_loops_shown = 0;
 		idm::select<named_thread<spu_thread>>([&](u32, spu_thread& spu)
 		{
 			fmt::append(out, "\n  %s: pc=0x%x state=%s", spu.get_name(), spu.pc, +spu.state);
 			flush(1500);
+
+			// An SPU that runs and runs (2nd report): its reservation, registers, code and the memory line it waits on
+			if (reports != 2 || spu_loops_shown >= 2 || spu.state & cpu_flag::wait || spu.is_stopped())
+				return;
+			spu_loops_shown++;
+			flush(0);
+			const u32 raddr = spu.raddr, last = spu.last_getllar, eal = spu.ch_mfc_cmd.eal & 0xffffff80;
+			fmt::append(out, "\n  loop of %s: reservation 0x%x, last GETLLAR at pc 0x%x, last MFC command 0x%x lsa 0x%x ea 0x%x\n  registers:", spu.get_name(), raddr, last, +spu.ch_mfc_cmd.cmd, spu.ch_mfc_cmd.lsa, spu.ch_mfc_cmd.eal);
+			for (u32 i = 0; i < 80; i++)
+				fmt::append(out, " %u=%08x.%08x.%08x.%08x", i, spu.gpr[i]._u32[3], spu.gpr[i]._u32[2], spu.gpr[i]._u32[1], spu.gpr[i]._u32[0]);
+			flush(0);
+			const u32 from = std::max<u32>(spu.pc & ~3u, 0x200) - 0x200;
+			fmt::append(out, "\n  code from 0x%x:", from);
+			for (u32 a = from; a < from + 0x400 && a < SPU_LS_SIZE; a += 4)
+				fmt::append(out, " %08x", u32{spu._ref<be_t<u32>>(a)});
+			flush(0);
+			for (u32 line : {raddr, eal})
+			{
+				if (!line || !vm::check_addr(line, vm::page_readable, 128))
+					continue;
+				fmt::append(out, "\n  memory 0x%x (reservation time 0x%x):", line, +vm::reservation_acquire(line));
+				for (u32 a = line; a < line + 128; a += 4)
+					fmt::append(out, " %08x", u32{vm::_ref<be_t<u32>>(a)});
+			}
+			flush(0);
 		});
 		flush(0);
 	}

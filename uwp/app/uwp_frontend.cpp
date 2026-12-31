@@ -1909,6 +1909,61 @@ namespace uwp_frontend
 			g_ui->dirty = true;
 		}
 
+		// ---- DNS server (Settings) ----
+		// The games' own lookups go to this address (np_handler reads it at a game's boot), e.g. for a fan-run server.
+		bool valid_dns_address(const std::string& text)
+		{
+			const std::vector<std::string> parts = fmt::split(text, {"."}, false);
+			if (parts.size() != 4 || text.back() == '.' || text == "0.0.0.0")
+				return false;
+			return std::all_of(parts.begin(), parts.end(), [](const std::string& part)
+			{
+				return !part.empty() && part.size() <= 3 && (part.size() == 1 || part[0] != '0') &&
+					std::all_of(part.begin(), part.end(), [](char c) { return c >= '0' && c <= '9'; }) && std::atoi(part.c_str()) <= 255;
+			});
+		}
+
+		void set_dns_address(const std::string& address)
+		{
+			if (!g_cfg.net.dns.from_string(address))
+				return;
+			ui_log.notice("UI: DNS server set to %s", address);
+			save_setting(&g_cfg.net.dns);
+			g_ui->dirty = true;
+		}
+
+		void open_dns_menu()
+		{
+			auto menu = std::make_unique<list_menu>();
+			menu->title = "DNS server";
+			menu->header = []()
+			{
+				return fmt::format("DNS server: %s\n\nSome fan-run online servers ask for their own DNS address. It applies to all PS3 games from their next start.", g_cfg.net.dns.to_string());
+			};
+			menu->build = []()
+			{
+				std::vector<menu_item> items;
+				items.push_back({"Enter an address", "Four numbers with dots, as the server's website shows it.", []()
+				{
+					ask_text(text_entry::kind::host, "DNS server", "The address, for example 8.8.8.8. Empty: the standard one.", g_cfg.net.dns.to_string(), [](std::string address)
+					{
+						if (address.empty())
+							address = g_cfg.net.dns.def;
+						if (!valid_dns_address(address))
+						{
+							show_modal("Invalid address", "Enter four numbers from 0 to 255 with dots between them, for example 8.8.8.8.");
+							return;
+						}
+						set_dns_address(address);
+					}, true);
+				}});
+				items.push_back({"Use the standard address", fmt::format("Goes back to %s.", g_cfg.net.dns.def), []() { set_dns_address(g_cfg.net.dns.def); }});
+				return items;
+			};
+			g_ui->menu = std::move(menu);
+			g_ui->dirty = true;
+		}
+
 		// ---- Pause menu pages: what RPCS3's home menu opened as overlays ----
 		std::string current_trophy_set()
 		{
@@ -2179,6 +2234,10 @@ namespace uwp_frontend
 				{"Preferred SPU threads", &g_cfg.core.preferred_spu_threads, {"0", "1", "2", "3", "4", "5", "6"}, "0 = automatic."},
 				{"Network", &g_cfg.net.net_active, {"Connected", "Disconnected"}, "Internet access for the XMB and games (browser, updates, online modes)."},
 				{"PSN", &g_cfg.net.psn_status, {}, "RPCN: online play through RPCS3's server (needs an account). Simulated: signed in, offline."},
+				{"DNS server", nullptr, {}, "For fan-run online servers that ask for their own DNS address (A to change).", open_dns_menu, []()
+				{
+					return g_cfg.net.dns.to_string();
+				}},
 				{"RPCN account", nullptr, {}, "Create an account or log in for online play (A to open).", open_rpcn_menu, []()
 				{
 					return g_ui->rpcn_account.npid.empty() ? std::string("Not set up") : g_ui->rpcn_account.npid;

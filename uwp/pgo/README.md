@@ -9,4 +9,7 @@
   `llvm-profdata merge --sparse` of the same LLVM version as the compiler (Zig 0.17.1 = 22.1.8), then `xz -9e`.
 - `llvm-profdata show` must say "Instrumentation level: IR". "Front-end" = the runtime was linked with `InstrProfilingVersionVar`
   and the profile matches nothing (byte 15 of the .profraw must be 1).
-- `train.sh gen|use`: the same for the emulator core. The profile of 12-30 had that fault, so its "no gain" says nothing.
+- `core.profdata.xz`: the same for the emulator core (EDF 2025, PlayStation All-Stars, Ace Combat, inFamous; recorded with
+  `train.sh gen` + `pgo_dump`), used by `rpcs3/Emu/CMakeLists.txt`. `-DRPCS3_UWP_NO_PGO=ON` builds without it. Record it again
+  after big changes to the hot code (RSX, SPU); changed functions are built without a profile.
+  (The profile of 12-30 had the "Front-end" fault, so its "no gain" says nothing.)

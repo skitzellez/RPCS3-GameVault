@@ -789,6 +789,7 @@ namespace rsx
 		}
 
 #ifdef RPCS3_UWP
+	public:
 		// For a small write by the RSX itself: true if the page is protected, but nothing cached covers these bytes. The
 		// write can go through the unprotected mirror then, without a fault and without invalidating the neighbours.
 		// Only the RSX thread makes new sections, so the answer holds until it writes.

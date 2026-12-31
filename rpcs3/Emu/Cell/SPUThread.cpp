@@ -2469,10 +2469,12 @@ static void uwp_note_jump_put(const spu_thread* spu, u32 ea, const u8* src, u32 
 
 	const u32 old_word = *vm::_ptr<const be_t<u32>>(ea);
 
-	if ((old_word >> 29) != 1 && (old_word & 3) != 1)
+	const u32 new_word = *reinterpret_cast<const be_t<u32>*>(src);
+
+	// Also one that takes away a jump that is not there yet
+	if (!(size == 4 && !new_word) && !(old_word >> 29 == 1 && size != 8))
 		return;
 
-	const u32 new_word = *reinterpret_cast<const be_t<u32>*>(src);
 	s_uwp_jump_puts[s_uwp_jump_put_pos++ % std::size(s_uwp_jump_puts)] = {get_system_time(), ea, old_word, new_word, spu ? spu->pc : 0, spu ? spu->lv2_id : 0, size};
 }
 

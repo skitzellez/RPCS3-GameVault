@@ -49,6 +49,17 @@ if(HAS_MEMORY_BREAKPOINTS)
     target_compile_definitions(rpcs3_emu PRIVATE RPCS3_HAS_MEMORY_BREAKPOINTS)
 endif()
 
+# Xbox build: optimized with a recording of the emulator core at work on the console (uwp/pgo/README.md)
+if(RPCS3_UWP AND EXISTS "${CMAKE_SOURCE_DIR}/uwp/pgo/core.profdata.xz" AND NOT RPCS3_UWP_NO_PGO)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/uwp/pgo/core.profdata.xz")
+    execute_process(COMMAND xz -dc "${CMAKE_SOURCE_DIR}/uwp/pgo/core.profdata.xz"
+        OUTPUT_FILE "${CMAKE_BINARY_DIR}/core.profdata" COMMAND_ERROR_IS_FATAL ANY)
+    # The file names in the profile start at the repository folder: strip the folders before that (one per "/")
+    string(REGEX MATCHALL "/" UWP_PGO_SLASHES "${CMAKE_SOURCE_DIR}/")
+    list(LENGTH UWP_PGO_SLASHES UWP_PGO_STRIP)
+    target_compile_options(rpcs3_emu PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-fprofile-use=${CMAKE_BINARY_DIR}/core.profdata -mllvm -static-func-strip-dirname-prefix=${UWP_PGO_STRIP} -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin>")
+endif()
+
 # For stdafx.h
 target_include_directories(rpcs3_emu
     PUBLIC

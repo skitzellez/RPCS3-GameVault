@@ -348,6 +348,16 @@ namespace
 		rsx::overlays::queue_message(std::string("Screenshot saved to " + path));
 	}
 
+	// Names the steps of the start-up that take long (each start lost 5 s in three of them, unseen until 12-31)
+	void boot_step(const char* done)
+	{
+		static u64 s_last = 0;
+		const u64 now = GetTickCount64();
+		if (s_last && now - s_last >= 100)
+			sys_log.always()("UWP: start-up: %s took %u ms", done, now - s_last);
+		s_last = now;
+	}
+
 	// The app's own storage on the Xbox (LocalState, drive Q:) has only a few MB free, far too
 	// little for the PPU/SPU/shader caches (hundreds of MB for the XMB alone). Put the cache on
 	// the drive with the most free space (USB or the dev drive) when one has at least 2 GB;
@@ -614,7 +624,9 @@ namespace
 		if (!g_storage_root.empty())
 			fs::create_path(g_storage_root + "dev_hdd1/");
 
+		boot_step("looking for the hard drive folder");
 		g_cfg_vfs.load();
+		boot_step("reading the folder settings");
 		if (use_home)
 			g_cfg_vfs.dev_hdd0.from_string(home);
 		else
@@ -624,6 +636,7 @@ namespace
 		else
 			g_cfg_vfs.dev_hdd1.from_default();
 		g_cfg_vfs.save();
+		boot_step("writing the folder settings");
 
 		if (!g_storage_root.empty() && fs::is_dir(local_hdd1))
 			fs::remove_all(local_hdd1, true, true);
@@ -1280,7 +1293,9 @@ namespace
 	DWORD WINAPI emulator_thread(void*)
 	{
 		{
+			boot_step("");
 			g_local_dir = get_local_state_dir();
+			boot_step("local folder");
 
 			// Desktop RPCS3 starts Winsock in main(); without it every guest socket call fails
 			// with WSANOTINITIALISED (10093), which sys_net treats as fatal (seen in the XMB).
@@ -1290,6 +1305,7 @@ namespace
 				if (wsa_res != 0)
 					OutputDebugStringA("UWP: WSAStartup failed\n");
 			}
+			boot_step("network");
 			{
 				const std::string guard_log = g_local_dir + "heap_guard.log";
 				// Kept for telemetry: the guard fails fast, so its log is the only record of such an end.
@@ -1298,9 +1314,12 @@ namespace
 				wpath.resize(::MultiByteToWideChar(CP_UTF8, 0, guard_log.c_str(), -1, wpath.data(), static_cast<int>(wpath.size())));
 				uwp_heap_guard_open_log(wpath.c_str());
 			}
+			boot_step("heap log");
 			g_android_executable_dir = get_package_dir();
+			boot_step("package folder");
 			g_android_config_dir = g_local_dir + "rpcs3/";
 			const std::string storage_note = choose_cache_dir();
+			boot_step("choosing the cache folder");
 			fs::create_path(g_android_config_dir);
 			fs::create_path(g_android_cache_dir);
 
@@ -1314,6 +1333,7 @@ namespace
 					fs::copy_file(icons_src + entry.name, icons_dst + entry.name, false);
 			}
 
+			boot_step("icons");
 			// Keep the previous run's logs: after a crash the app is usually started again, which used
 			// to overwrite the only record of it.
 			fs::rename(g_android_config_dir + "RPCS3.log", g_android_config_dir + "RPCS3.prev.log", true);
@@ -1342,14 +1362,17 @@ namespace
 				if (game)
 					fs::copy_file(g_android_config_dir + "RPCS3.prev.log", g_android_config_dir + "RPCS3.game.log", true);
 			}
+			boot_step("old logs");
 			static std::unique_ptr<logs::listener> log_file = logs::make_file_listener(g_android_config_dir + "RPCS3.log", 256 * 1024 * 1024);
 			// Hands the lines logged so far to the file and stops the logger keeping a copy of every
 			// line in memory, which it does until set_init (desktop RPCS3 calls it in main). Without
 			// it the app's memory grew by every log line ever written: 1.3 -> 4.2 GB in 2 minutes of
 			// a TTY-heavy test program until the app was killed, and slowly in every game.
 			logs::set_init({});
+			boot_step("new log");
 			sys_log.always()("UWP: %s", storage_note);
 			sys_log.always()("UWP: %s", place_hdd());
+			boot_step("choosing the hard drive folder");
 
 			// Any fatal log line (e.g. a dying RSX thread, which doesn't stop the emulator) turns the screen red.
 			// Except the patch engine's (PAT): it logs a broken user patch.yml as fatal, skips that file and the
@@ -1374,11 +1397,13 @@ namespace
 			static fatal_listener s_fatal_listener;
 			logs::listener::add(&s_fatal_listener);
 			g_gv_report.open(g_local_dir);
+			boot_step("report log");
 			logs::listener::add(&g_gv_report);
 
 			// Mesa's own messages (shader compiler, D3D12 failures) go to stderr; keep them in LocalState.
 			if (FILE* f = std::freopen((g_local_dir + "mesa.log").c_str(), "w", stderr))
 				std::setvbuf(f, nullptr, _IONBF, 0);
+			boot_step("driver log");
 			_putenv_s("MESA_LOG_LEVEL", "info");
 			// D3D12 debug layer for Dozen only on request (LocalState/d3d12_debug). On the Xbox it is
 			// only partly present and runs since it was enabled by default (builds 12-18) hit heap corruption.
@@ -1417,6 +1442,7 @@ namespace
 				vk_drv_log.error("%s: %s", where, text);
 			};
 
+			boot_step("switches");
 			sys_log.always()("RPCS3 UWP shell starting, version %s", uwp_update::app_version());
 			sys_log.always()("%s", utils::get_system_info());
 			log_app_memory("startup");

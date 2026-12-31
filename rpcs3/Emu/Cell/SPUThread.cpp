@@ -49,6 +49,9 @@
 #ifdef RPCS3_UWP
 // The MFC history (config "MFC Debug") holds the time here, so that the histories of several SPUs can be put together
 #define UWP_MFC_STAMP(x) get_system_time()
+
+// See process_mfc_cmd; LocalState/spu_own_line_off turns it off
+bool g_uwp_spu_own_line = true;
 #else
 #define UWP_MFC_STAMP(x) x
 #endif
@@ -4773,6 +4776,34 @@ bool spu_thread::process_mfc_cmd()
 	spu::scheduler::concurrent_execution_watchdog watchdog(*this);
 	spu_log.trace("DMAC: (%s)", ch_mfc_cmd);
 
+#ifdef RPCS3_UWP
+	// A GETLLAR directly after this SPU's own successful PUTLLC of the same line, with no memory command in between:
+	// on a PS3 it comes well under a microsecond later, before anyone else gets to change the line. Here it can take
+	// microseconds. PlayStation All-Stars counts on it: a job counts itself as done, then reads the line again for the
+	// address of the jump the RSX waits at. The PPU, seeing it done, had already cleared that address for the next
+	// frame, so the jump stayed and the game froze. Giving the SPU its own data is what an SPU that is fast enough
+	// sees; the reservation is already lost then, so a PUTLLC after it fails as it should.
+	if (const u32 own_line = std::exchange(uwp_own_line, 0); own_line && ch_mfc_cmd.cmd == MFC_GETLLAR_CMD && own_line == (ch_mfc_cmd.eal & -128)
+		&& !cmp_rdata(uwp_own_data, vm::_ref<spu_rdata_t>(own_line)))
+	{
+		last_faddr = 0;
+		raddr = own_line;
+		rtime = uwp_own_rtime;
+		mov_rdata(rdata, uwp_own_data);
+		mov_rdata(_ref<spu_rdata_t>(ch_mfc_cmd.lsa & 0x3ff80), rdata);
+		ch_atomic_stat.set_value(MFC_GETLLAR_SUCCESS);
+
+		static atomic_t<u32> s_count{0};
+
+		if (const u32 count = ++s_count; !(count & (count - 1)))
+		{
+			spu_log.always()("UWP: an SPU read its own line after another thread had changed it already (%u times; pc=0x%x, addr=0x%x)", count, pc, own_line);
+		}
+
+		return true;
+	}
+#endif
+
 	switch (ch_mfc_cmd.cmd)
 	{
 	case MFC_SDCRT_CMD:
@@ -5262,6 +5293,15 @@ bool spu_thread::process_mfc_cmd()
 		if (do_putllc(ch_mfc_cmd))
 		{
 			ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
+
+#ifdef RPCS3_UWP
+			if (g_uwp_spu_own_line)
+			{
+				uwp_own_line = ch_mfc_cmd.eal & -128;
+				uwp_own_rtime = rtime + 128;
+				mov_rdata(uwp_own_data, _ref<spu_rdata_t>(ch_mfc_cmd.lsa & 0x3ff80));
+			}
+#endif
 
 			if (is_spurs_task_wait)
 			{

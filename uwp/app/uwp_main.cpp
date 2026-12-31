@@ -209,6 +209,7 @@ bool uwp_hires_sleep(u64 us)
 	return WaitForSingleObjectEx(timer, INFINITE, FALSE) == WAIT_OBJECT_0;
 }
 
+extern bool g_uwp_spu_own_line; // SPUThread.cpp
 extern u32 g_uwp_spu_llvm_workers; // SPUCommonRecompiler.cpp
 extern std::string uwp_describe_jump_puts(u32 count); // SPUThread.cpp
 extern u32 g_uwp_spu_boot_seconds; // SPUCommonRecompiler.cpp
@@ -1859,6 +1860,7 @@ namespace
 					}
 					rsx::g_uwp_fifo_plain = !fs::is_file(g_local_dir + "fifo_plain_off");
 					g_uwp_mirror_writes = !fs::is_file(g_local_dir + "mirror_writes_off");
+					g_uwp_spu_own_line = !fs::is_file(g_local_dir + "spu_own_line_off");
 					g_uwp_tex_keep = !fs::is_file(g_local_dir + "tex_keep_off");
 					uwp_vkrec_want = !fs::is_file(g_local_dir + "vk_thread_off"); // on by default since 12-31 (19-21 instead of 14-16 fps in inFamous)
 					// LocalState/cpu_place: which threads get a physical core of their own (uwp_chain.cpp); read live

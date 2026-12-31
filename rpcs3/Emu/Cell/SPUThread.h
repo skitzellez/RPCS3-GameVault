@@ -853,6 +853,11 @@ public:
 	// Game Vault: SPU LLVM indirect branch cache (SPULLVMRecompiler.cpp): 256 x {pc | 1 << 32, compiled program entered at pc}.
 	// Written by each compiled program after its code check passed; read by indirect branches (BI/BISL/returns).
 	alignas(64) std::array<u64, 512> uwp_btc{};
+	// Game Vault: the line this SPU last wrote with PUTLLC, while it has given no other memory command since
+	// (process_mfc_cmd: a GETLLAR of it right after gets what the SPU wrote)
+	u32 uwp_own_line = 0;
+	u64 uwp_own_rtime = 0;
+	decltype(rdata) uwp_own_data{};
 #endif
 	bool unsavable = false; // Flag indicating whether saving the spu thread state is currently unsafe
 

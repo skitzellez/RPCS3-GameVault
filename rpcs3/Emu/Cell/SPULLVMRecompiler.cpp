@@ -5717,6 +5717,10 @@ public:
 					call("spu_exec_mfc_cmd", &exec_mfc_cmd<false>, m_thread);
 					m_ir->CreateBr(next);
 					m_ir->SetInsertPoint(copy);
+#ifdef RPCS3_UWP
+					// A memory command of this SPU (see process_mfc_cmd)
+					m_ir->CreateStore(m_ir->getInt32(0), spu_ptr(&spu_thread::uwp_own_line));
+#endif
 
 					llvm::Type* vtype = get_type<u8[16]>();
 

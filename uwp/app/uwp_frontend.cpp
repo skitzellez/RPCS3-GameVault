@@ -2221,8 +2221,7 @@ namespace uwp_frontend
 				{"Resolution scale", &g_cfg.video.resolution_scale_percent, {"25", "50", "75", "100", "150", "200", "300"}, "Internal rendering resolution in percent of 720p."},
 				{"Frame limit", &g_cfg.video.frame_limit, {}, "Auto follows the game's refresh rate."},
 				{"VSync", &g_cfg.video.vsync, {}, {}},
-				// No interpreter modes: on Dozen their preload builds ~6700 pipelines of ~2 s each before the game
-				// starts (72 minutes in Portal 2 on .76) and keeps 1.1 GB of D3D12 pipelines for the whole run.
+				// Async uses the shader interpreter for what is still being built (System.cpp)
 				{"Shader mode", &g_cfg.video.shadermode, {"Async Recompiler (multi-threaded)", "Legacy Recompiler (single-threaded)"},
 					"Async compiles shaders on several threads. Legacy uses one thread and stutters more."},
 				{"Write color buffers", &g_cfg.video.write_color_buffers, {"false", "true"}, "Needed by some games for correct visuals; costs speed."},

@@ -385,7 +385,8 @@ namespace rsx
 			{
 				// Games that lost much play time to building pipelines (VKPipelineCompiler.cpp, uwp_mark_build_first) build
 				// them now, newest first, for 2 minutes at most
-				if (g_uwp_shader_bg_load && fs::is_file(root_path + "build_first"))
+				// (not needed with the interpreter: nothing is left out meanwhile)
+				if (g_uwp_shader_bg_load && g_cfg.video.shadermode != shader_mode::async_with_interpreter && fs::is_file(root_path + "build_first"))
 				{
 					std::stable_sort(entries.begin(), entries.end(), [](const fs::dir_entry& a, const fs::dir_entry& b) { return a.mtime > b.mtime; });
 					if (const u32 room = g_uwp_pipeline_limit - g_uwp_pipeline_limit / 8; g_uwp_pipeline_limit && entry_count > room)

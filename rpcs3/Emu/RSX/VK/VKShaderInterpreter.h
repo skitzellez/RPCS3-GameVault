@@ -86,6 +86,7 @@ namespace vk
 			pipeline_key key;    // render pass without its image layouts: those do not matter to a pipeline
 			u64 renderpass_key;  // the real one
 			u64 queued_at;
+			bool early;          // not asked by the game yet: after those that are
 		};
 
 		lf_queue<uwp_job> m_uwp_jobs;
@@ -94,6 +95,11 @@ namespace vk
 		void uwp_bench();
 		static u64 uwp_kind(const pipeline_key& key);
 		std::vector<uwp_job> uwp_common_pipelines() const;
+
+		// The kinds a game needed, built while it loads at the next start
+		static std::string uwp_kinds_path();
+		static void uwp_load_kinds(std::vector<uwp_job>& list);
+		static void uwp_save_kinds(const std::vector<uwp_job>& list);
 #endif
 		pipeline_info_ex_t m_current_pipeline_info_ex{};
 		std::shared_ptr<glsl::program> m_current_interpreter;

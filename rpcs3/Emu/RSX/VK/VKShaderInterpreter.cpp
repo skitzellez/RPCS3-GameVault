@@ -16,6 +16,8 @@
 #include <thread>
 #include <unordered_set>
 #include <deque>
+#include <cstdio>
+#include "Utilities/StrUtil.h"
 
 namespace vk
 {
@@ -780,22 +782,146 @@ namespace vk
 		base.properties.renderpass_key = vk::get_renderpass_format_key(pass);
 
 		std::vector<uwp_job> result;
-		const auto add = [&](const pipeline_key& key) { result.push_back(uwp_job{ key, pass, get_system_time() }); };
-		add(base);
+		const auto add = [&](const pipeline_key& key, u64 renderpass_key)
+		{
+			result.push_back(uwp_job{ key, renderpass_key, get_system_time(), !result.empty() });
+		};
+		const auto blend = [](pipeline_key& key, VkBlendFactor src, VkBlendFactor dst)
+		{
+			key.properties.state.enable_blend(0, src, src, dst, dst, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD);
+		};
+
+		add(base, pass);
 
 		auto key = base;
-		key.properties.state.enable_blend(0, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD);
-		add(key);
+		blend(key, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+		add(key, pass);
 
 		key = base;
 		key.compiler_opt |= COMPILER_OPT_ENABLE_F32_EXPORT;
-		add(key);
+		add(key, pass);
 
 		key = base;
 		key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_G;
-		add(key);
+		add(key, pass);
+
+		blend(key, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+		add(key, pass);
+
+		key = base;
+		blend(key, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE);
+		add(key, pass);
+
+		key = base;
+		blend(key, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+		add(key, pass);
 
 		return result;
+	}
+
+	std::string shader_interpreter::uwp_kinds_path()
+	{
+		const std::string& cache = g_uwp_pipeline_cache_path;
+		return cache.empty() ? std::string() : cache.substr(0, cache.find_last_of('/') + 1) + "interpreter_kinds.bin";
+	}
+
+	namespace
+	{
+		struct uwp_kinds_header
+		{
+			u32 magic = 0x4b495647; // GVIK
+			u32 version = 1;
+			u32 entry_size = 0;
+			u32 count = 0;
+			u64 hash = 0;
+		};
+
+		struct uwp_kinds_entry
+		{
+			u64 compiler_opt;
+			u64 renderpass_key;
+			vk::pipeline_props properties;
+		};
+
+		constexpr u32 uwp_max_kinds = 96;
+
+		u64 uwp_hash_bytes(const std::vector<u8>& data)
+		{
+			u64 hash = rpcs3::fnv_seed;
+			for (const u8 b : data) hash = rpcs3::hash64(hash, b);
+			return hash;
+		}
+	}
+
+	// Plain C stdio: fs::file stops the program on a read error, and this file is not worth that
+	void shader_interpreter::uwp_load_kinds(std::vector<uwp_job>& list)
+	{
+		const std::string path = uwp_kinds_path();
+		std::FILE* f = path.empty() ? nullptr : _wfopen(utf8_to_wchar(path).c_str(), L"rb");
+
+		if (!f)
+		{
+			return;
+		}
+
+		uwp_kinds_header head{};
+		std::vector<u8> data;
+		bool ok = std::fread(&head, sizeof(head), 1, f) == 1 && head.magic == uwp_kinds_header{}.magic && head.version == uwp_kinds_header{}.version &&
+			head.entry_size == sizeof(uwp_kinds_entry) && head.count <= uwp_max_kinds;
+
+		if (ok)
+		{
+			data.resize(head.count * sizeof(uwp_kinds_entry));
+			ok = std::fread(data.data(), 1, data.size(), f) == data.size() && uwp_hash_bytes(data) == head.hash;
+		}
+
+		std::fclose(f);
+
+		if (!ok)
+		{
+			rsx_log.warning("UWP interpreter: the saved kinds of this game are not usable, starting a new list");
+			return;
+		}
+
+		for (u32 i = 0; i < head.count; i++)
+		{
+			uwp_kinds_entry entry{};
+			std::memcpy(static_cast<void*>(&entry), data.data() + i * sizeof(entry), sizeof(entry));
+			list.push_back(uwp_job{ pipeline_key{ entry.compiler_opt, entry.properties }, entry.renderpass_key, get_system_time(), true });
+		}
+
+		rsx_log.success("UWP interpreter: building %u kinds this game needed before", head.count);
+	}
+
+	void shader_interpreter::uwp_save_kinds(const std::vector<uwp_job>& list)
+	{
+		const std::string path = uwp_kinds_path();
+
+		if (path.empty())
+		{
+			return;
+		}
+
+		uwp_kinds_header head{};
+		head.entry_size = sizeof(uwp_kinds_entry);
+		head.count = ::size32(list);
+
+		std::vector<u8> data(list.size() * sizeof(uwp_kinds_entry));
+		for (usz i = 0; i < list.size(); i++)
+		{
+			uwp_kinds_entry entry{ list[i].key.compiler_opt, list[i].renderpass_key, list[i].key.properties };
+			std::memcpy(data.data() + i * sizeof(entry), &entry, sizeof(entry));
+		}
+
+		head.hash = uwp_hash_bytes(data);
+
+		// A half written file is refused by its hash
+		if (std::FILE* f = _wfopen(utf8_to_wchar(path).c_str(), L"wb"))
+		{
+			std::fwrite(&head, sizeof(head), 1, f);
+			std::fwrite(data.data(), 1, data.size(), f);
+			std::fclose(f);
+		}
 	}
 
 	void shader_interpreter::uwp_start_worker()
@@ -815,8 +941,13 @@ namespace vk
 			// The driver forgets a shader with its last pipeline, so these are kept.
 			for (auto& first : uwp_common_pipelines())
 			{
-				m_uwp_jobs.push(std::move(first));
+				waiting.push_back(std::move(first));
 			}
+
+			std::vector<uwp_job> needed; // the slow ones this game asked for
+			bool needed_changed = false;
+			uwp_load_kinds(needed);
+			waiting.insert(waiting.end(), needed.begin(), needed.end());
 
 			if (g_uwp_interp_bench)
 			{
@@ -832,6 +963,12 @@ namespace vk
 
 				if (waiting.empty())
 				{
+					if (needed_changed)
+					{
+						uwp_save_kinds(needed);
+						needed_changed = false;
+					}
+
 					thread_ctrl::wait_on(m_uwp_jobs);
 					continue;
 				}
@@ -839,6 +976,10 @@ namespace vk
 				{
 					// What only differs in state the driver has no other shader code for takes 1 ms, anything else seconds: those wait
 					auto next = std::find_if(waiting.begin(), waiting.end(), [&](const uwp_job& job) { return kinds.contains(uwp_kind(job.key)); });
+					if (next == waiting.end())
+					{
+						next = std::find_if(waiting.begin(), waiting.end(), [](const uwp_job& job) { return !job.early; });
+					}
 					if (next == waiting.end())
 					{
 						next = waiting.begin();
@@ -853,6 +994,14 @@ namespace vk
 					auto fs = build_fs(job.key.compiler_opt);
 					const u64 t1 = get_system_time();
 
+					{
+						reader_lock lock(m_program_cache_lock);
+						if (m_program_cache.contains(job.key))
+						{
+							continue;
+						}
+					}
+
 					vk::pipeline_props props = job.key.properties;
 					props.renderpass_key = job.renderpass_key;
 
@@ -861,8 +1010,14 @@ namespace vk
 						vk::pipe_compiler::COMPILE_INLINE | vk::pipe_compiler::SEPARATE_SHADER_OBJECTS, {}, vs->uniforms, fs->uniforms);
 
 					const u64 t2 = get_system_time();
-					rsx_log.success("UWP interpreter pipeline %u%s: options 0x%x, shaders %.0f ms, pipeline %.0f ms, asked %.0f ms ago | pass %llx, prim %d, cull %d, depth %d/%d/%d, stencil %d, bias %d, samples %d, mask %x, blend %d %d>%d",
-						++made, program ? "" : " FAILED", job.key.compiler_opt, (t1 - t0) / 1000., (t2 - t1) / 1000., (t2 - job.queued_at) / 1000.,
+					if (!job.early && program && t2 - t1 > 300'000 && needed.size() < uwp_max_kinds)
+					{
+						needed.push_back(job);
+						needed_changed = true;
+					}
+
+					rsx_log.success("UWP interpreter pipeline %u%s: options 0x%x, shaders %.0f ms, pipeline %.0f ms, asked %.0f ms ago%s | pass %llx, prim %d, cull %d, depth %d/%d/%d, stencil %d, bias %d, samples %d, mask %x, blend %d %d>%d",
+						++made, program ? "" : " FAILED", job.key.compiler_opt, (t1 - t0) / 1000., (t2 - t1) / 1000., (t2 - job.queued_at) / 1000., job.early ? " (early)" : "",
 						job.key.properties.renderpass_key, static_cast<int>(props.state.ia.topology), static_cast<int>(props.state.rs.cullMode),
 						props.state.ds.depthTestEnable, props.state.ds.depthWriteEnable, static_cast<int>(props.state.ds.depthCompareOp), props.state.ds.stencilTestEnable,
 						props.state.rs.depthBiasEnable, static_cast<int>(props.state.ms.rasterizationSamples), props.state.att_state[0].colorWriteMask,
@@ -893,6 +1048,7 @@ namespace vk
 		pipeline_key key{};
 		key.compiler_opt = COMPILER_OPT_ENABLE_TEXTURES | COMPILER_OPT_ENABLE_KIL | COMPILER_OPT_ENABLE_ROP_REMAP | COMPILER_OPT_ENABLE_FLOW_CTRL | COMPILER_OPT_ENABLE_PACKING;
 		key.properties = properties;
+		key.properties.state.cs.pAttachments = nullptr;
 		key.properties.renderpass_key = vk::get_renderpass_format_key(properties.renderpass_key);
 
 		if (fp_ctrl & RSX_SHADER_CONTROL_ALPHA_TEST)
@@ -942,7 +1098,7 @@ namespace vk
 			return nullptr;
 		}
 
-		m_uwp_jobs.push(uwp_job{ key, properties.renderpass_key, get_system_time() });
+		m_uwp_jobs.push(uwp_job{ key, properties.renderpass_key, get_system_time(), false });
 
 		return nullptr;
 	}

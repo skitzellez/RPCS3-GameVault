@@ -38,6 +38,7 @@ namespace vk { bool g_uwp_cb_ring_long = false; } // LocalState/cb_ring_long
 
 #ifdef RPCS3_UWP
 static u32 g_uwp_tiny_target_wait = 64 * 64; // pixels, see load_program()
+static bool g_uwp_exact_bias = false; // test switch exact_bias: depth bias not rounded
 #endif
 
 namespace vk
@@ -348,8 +349,15 @@ namespace vk
 		// Depth bias is pipeline state here (VKPipelineCompiler.cpp), as vkCmdSetDepthBias would set it.
 		if (g_uwp_static_pipeline_state && raster.poly_offset_fill_enabled)
 		{
-			properties.state.rs.depthBiasConstantFactor = raster.poly_offset_bias;
-			properties.state.rs.depthBiasSlopeFactor = raster.poly_offset_scale;
+			// Rounded to 16 steps per power of two (at most 3% off, the usual values stay as they are): a game that
+			// changes it a little every frame (shadows in Ken's Rage) made a new pipeline each time, 1749 in one fight,
+			// and the draw was skipped until it was built.
+			const auto rounded = [](f32 value)
+			{
+				return g_uwp_exact_bias ? value : std::bit_cast<f32>((std::bit_cast<u32>(value) + (1u << 18)) & ~((1u << 19) - 1));
+			};
+			properties.state.rs.depthBiasConstantFactor = rounded(raster.poly_offset_bias);
+			properties.state.rs.depthBiasSlopeFactor = rounded(raster.poly_offset_scale);
 		}
 #endif
 
@@ -562,6 +570,7 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 #endif
 	rsx_log.notice("UWP: driver shader optimization: %s", no_shader_opt ? "off" : "on");
 	{
+		g_uwp_exact_bias = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "exact_bias");
 		// Another size in pixels for the test switch tiny_wait (0 = off)
 		if (fs::file f; !g_uwp_rsx_flag_dir.empty() && f.open(g_uwp_rsx_flag_dir + "tiny_wait"))
 		{

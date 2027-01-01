@@ -15,6 +15,7 @@
 
 #include <thread>
 #include <unordered_set>
+#include <deque>
 
 namespace vk
 {
@@ -738,11 +739,146 @@ namespace vk
 		m_uwp_asked.clear();
 	}
 
+	// What decides if the driver has to compile shader code for a pipeline
+	u64 shader_interpreter::uwp_kind(const pipeline_key& key)
+	{
+		u64 result = key.compiler_opt ^ rpcs3::hash64(key.properties.renderpass_key, key.properties.state.cs.attachmentCount);
+
+		for (u32 i = 0; i < key.properties.state.cs.attachmentCount; i++)
+		{
+			auto att = key.properties.state.att_state[i];
+			att.colorWriteMask = 0;
+
+			if (!att.blendEnable)
+			{
+				att = {};
+			}
+
+			result = rpcs3::hash64(result, rpcs3::hash_struct(att));
+		}
+
+		return result;
+	}
+
+	std::vector<shader_interpreter::uwp_job> shader_interpreter::uwp_common_pipelines() const
+	{
+		const auto pdev = vk::get_current_renderer();
+		const auto depth_format = pdev->get_formats_support().d24_unorm_s8 ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
+		const u64 options = COMPILER_OPT_ENABLE_TEXTURES | COMPILER_OPT_ENABLE_KIL | COMPILER_OPT_ENABLE_ROP_REMAP | COMPILER_OPT_ENABLE_FLOW_CTRL | COMPILER_OPT_ENABLE_PACKING;
+
+		pipeline_key base{};
+		base.compiler_opt = options;
+		base.properties.state.set_attachment_count(1);
+		base.properties.state.enable_cull_face(VK_CULL_MODE_BACK_BIT);
+		base.properties.state.set_primitive_type(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+		base.properties.state.set_color_mask(0, true, true, true, true);
+		base.properties.state.enable_depth_clamp(true);
+		base.properties.state.enable_depth_test(VK_COMPARE_OP_LESS_OR_EQUAL);
+		base.properties.state.set_depth_mask(true);
+
+		const u64 pass = vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM, depth_format);
+		base.properties.renderpass_key = vk::get_renderpass_format_key(pass);
+
+		std::vector<uwp_job> result;
+		const auto add = [&](const pipeline_key& key) { result.push_back(uwp_job{ key, pass, get_system_time() }); };
+		add(base);
+
+		auto key = base;
+		key.properties.state.enable_blend(0, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD);
+		add(key);
+
+		key = base;
+		key.compiler_opt |= COMPILER_OPT_ENABLE_F32_EXPORT;
+		add(key);
+
+		key = base;
+		key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_G;
+		add(key);
+
+		return result;
+	}
+
+	void shader_interpreter::uwp_start_worker()
+	{
+		if (m_uwp_worker)
+		{
+			return;
+		}
+
+		m_uwp_worker = std::make_unique<named_thread<std::function<void()>>>("RSX.I", [this]()
+		{
+			u32 made = 0;
+			std::deque<uwp_job> waiting;
+			std::unordered_set<u64> kinds;
+
+			// The vertex shader all of them share takes the longest by far: build it while the game still loads, with a few common kinds.
+			// The driver forgets a shader with its last pipeline, so these are kept.
+			for (auto& first : uwp_common_pipelines())
+			{
+				m_uwp_jobs.push(std::move(first));
+			}
+
+			if (g_uwp_interp_bench)
+			{
+				uwp_bench();
+			}
+
+			while (thread_ctrl::state() != thread_state::aborting)
+			{
+				for (auto&& job : m_uwp_jobs.pop_all())
+				{
+					waiting.push_back(std::move(job));
+				}
+
+				if (waiting.empty())
+				{
+					thread_ctrl::wait_on(m_uwp_jobs);
+					continue;
+				}
+
+				{
+					// What only differs in state the driver has no other shader code for takes 1 ms, anything else seconds: those wait
+					auto next = std::find_if(waiting.begin(), waiting.end(), [&](const uwp_job& job) { return kinds.contains(uwp_kind(job.key)); });
+					if (next == waiting.end())
+					{
+						next = waiting.begin();
+					}
+
+					const uwp_job job = std::move(*next);
+					waiting.erase(next);
+					kinds.insert(uwp_kind(job.key));
+
+					const u64 t0 = get_system_time();
+					auto vs = build_vs(job.key.compiler_opt);
+					auto fs = build_fs(job.key.compiler_opt);
+					const u64 t1 = get_system_time();
+
+					vk::pipeline_props props = job.key.properties;
+					props.renderpass_key = job.renderpass_key;
+
+					std::shared_ptr<glsl::program> program = vk::get_pipe_compiler()->compile(props,
+						vs->shader.get_handle(), fs->shader.get_handle(),
+						vk::pipe_compiler::COMPILE_INLINE | vk::pipe_compiler::SEPARATE_SHADER_OBJECTS, {}, vs->uniforms, fs->uniforms);
+
+					const u64 t2 = get_system_time();
+					rsx_log.success("UWP interpreter pipeline %u%s: options 0x%x, shaders %.0f ms, pipeline %.0f ms, asked %.0f ms ago | pass %llx, prim %d, cull %d, depth %d/%d/%d, stencil %d, bias %d, samples %d, mask %x, blend %d %d>%d",
+						++made, program ? "" : " FAILED", job.key.compiler_opt, (t1 - t0) / 1000., (t2 - t1) / 1000., (t2 - job.queued_at) / 1000.,
+						job.key.properties.renderpass_key, static_cast<int>(props.state.ia.topology), static_cast<int>(props.state.rs.cullMode),
+						props.state.ds.depthTestEnable, props.state.ds.depthWriteEnable, static_cast<int>(props.state.ds.depthCompareOp), props.state.ds.stencilTestEnable,
+						props.state.rs.depthBiasEnable, static_cast<int>(props.state.ms.rasterizationSamples), props.state.att_state[0].colorWriteMask,
+						props.state.att_state[0].blendEnable, static_cast<int>(props.state.att_state[0].srcColorBlendFactor), static_cast<int>(props.state.att_state[0].dstColorBlendFactor));
+
+					std::lock_guard lock(m_program_cache_lock);
+					m_program_cache.try_emplace(job.key, pipeline_cache_entry_t{ .flags = 0, .program = std::move(program) });
+				}
+			}
+		});
+	}
+
 	// RPCS3 for Game Vault: upstream builds thousands of interpreter pipelines before the game starts (over an hour here).
 	// Only the ones a game really asks for are built, in the background; until then the draw is skipped as before.
 	glsl::program* shader_interpreter::uwp_try_get(
 		const vk::pipeline_props& properties,
-		const program_hash_util::fragment_program_utils::fragment_program_metadata& fp_metadata,
 		const program_hash_util::vertex_program_utils::vertex_program_metadata& vp_metadata,
 		u32 vp_ctrl,
 		u32 fp_ctrl)
@@ -755,7 +891,7 @@ namespace vk
 
 		// Options that may be on without being needed are always on: fewer shaders to build
 		pipeline_key key{};
-		key.compiler_opt = COMPILER_OPT_ENABLE_KIL | COMPILER_OPT_ENABLE_ROP_REMAP | COMPILER_OPT_ENABLE_FLOW_CTRL | COMPILER_OPT_ENABLE_PACKING;
+		key.compiler_opt = COMPILER_OPT_ENABLE_TEXTURES | COMPILER_OPT_ENABLE_KIL | COMPILER_OPT_ENABLE_ROP_REMAP | COMPILER_OPT_ENABLE_FLOW_CTRL | COMPILER_OPT_ENABLE_PACKING;
 		key.properties = properties;
 		key.properties.renderpass_key = vk::get_renderpass_format_key(properties.renderpass_key);
 
@@ -776,7 +912,6 @@ namespace vk
 
 		if (fp_ctrl & CELL_GCM_SHADER_CONTROL_DEPTH_EXPORT) key.compiler_opt |= COMPILER_OPT_ENABLE_DEPTH_EXPORT;
 		if (fp_ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) key.compiler_opt |= COMPILER_OPT_ENABLE_F32_EXPORT;
-		if (fp_metadata.referenced_textures_mask) key.compiler_opt |= COMPILER_OPT_ENABLE_TEXTURES;
 		if (fp_ctrl & RSX_SHADER_CONTROL_POLYGON_STIPPLE) key.compiler_opt |= COMPILER_OPT_ENABLE_STIPPLING;
 		if (vp_ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS) key.compiler_opt |= COMPILER_OPT_ENABLE_INSTANCING;
 
@@ -808,55 +943,6 @@ namespace vk
 		}
 
 		m_uwp_jobs.push(uwp_job{ key, properties.renderpass_key, get_system_time() });
-
-		if (!m_uwp_worker)
-		{
-			m_uwp_worker = std::make_unique<named_thread<std::function<void()>>>("RSX.I", [this]()
-			{
-				u32 made = 0;
-
-				if (g_uwp_interp_bench)
-				{
-					uwp_bench();
-				}
-
-				while (thread_ctrl::state() != thread_state::aborting)
-				{
-					for (auto&& job : m_uwp_jobs.pop_all())
-					{
-						if (thread_ctrl::state() == thread_state::aborting)
-						{
-							return;
-						}
-
-						const u64 t0 = get_system_time();
-						auto vs = build_vs(job.key.compiler_opt);
-						auto fs = build_fs(job.key.compiler_opt);
-						const u64 t1 = get_system_time();
-
-						vk::pipeline_props props = job.key.properties;
-						props.renderpass_key = job.renderpass_key;
-
-						std::shared_ptr<glsl::program> program = vk::get_pipe_compiler()->compile(props,
-							vs->shader.get_handle(), fs->shader.get_handle(),
-							vk::pipe_compiler::COMPILE_INLINE | vk::pipe_compiler::SEPARATE_SHADER_OBJECTS, {}, vs->uniforms, fs->uniforms);
-
-						const u64 t2 = get_system_time();
-						rsx_log.success("UWP interpreter pipeline %u%s: options 0x%x, shaders %.0f ms, pipeline %.0f ms, asked %.0f ms ago | pass %llx, prim %d, cull %d, depth %d/%d/%d, stencil %d, bias %d, samples %d, mask %x, blend %d %d>%d",
-							++made, program ? "" : " FAILED", job.key.compiler_opt, (t1 - t0) / 1000., (t2 - t1) / 1000., (t2 - job.queued_at) / 1000.,
-							job.key.properties.renderpass_key, static_cast<int>(props.state.ia.topology), static_cast<int>(props.state.rs.cullMode),
-							props.state.ds.depthTestEnable, props.state.ds.depthWriteEnable, static_cast<int>(props.state.ds.depthCompareOp), props.state.ds.stencilTestEnable,
-							props.state.rs.depthBiasEnable, static_cast<int>(props.state.ms.rasterizationSamples), props.state.att_state[0].colorWriteMask,
-							props.state.att_state[0].blendEnable, static_cast<int>(props.state.att_state[0].srcColorBlendFactor), static_cast<int>(props.state.att_state[0].dstColorBlendFactor));
-
-						std::lock_guard lock(m_program_cache_lock);
-						m_program_cache[job.key] = pipeline_cache_entry_t{ .flags = 0, .program = std::move(program) };
-					}
-
-					thread_ctrl::wait_on(m_uwp_jobs);
-				}
-			});
-		}
 
 		return nullptr;
 	}

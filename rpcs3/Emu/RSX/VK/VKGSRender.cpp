@@ -1730,6 +1730,11 @@ void VKGSRender::preload_shaders()
 {
 #ifdef RPCS3_UWP
 	// Built on demand instead (shader_interpreter::uwp_try_get)
+	if (g_cfg.video.shadermode == shader_mode::async_with_interpreter)
+	{
+		m_shader_interpreter.uwp_start_worker();
+	}
+
 	if (g_cfg.video.shadermode == shader_mode::interpreter_only)
 #else
 	if (g_cfg.video.shadermode == shader_mode::async_with_interpreter ||
@@ -2601,7 +2606,6 @@ bool VKGSRender::load_program()
 			{
 				m_program = m_shader_interpreter.uwp_try_get(
 					m_pipeline_properties,
-					m_ctx->program.fp_metadata,
 					m_ctx->program.vp_metadata,
 					m_ctx->program.vertex_program.ctrl,
 					m_ctx->program.fragment_program.ctrl);

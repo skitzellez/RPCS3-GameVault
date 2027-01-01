@@ -92,6 +92,8 @@ namespace vk
 		std::unordered_set<pipeline_key, key_hasher> m_uwp_asked; // RSX thread only
 		std::unique_ptr<named_thread<std::function<void()>>> m_uwp_worker;
 		void uwp_bench();
+		static u64 uwp_kind(const pipeline_key& key);
+		std::vector<uwp_job> uwp_common_pipelines() const;
 #endif
 		pipeline_info_ex_t m_current_pipeline_info_ex{};
 		std::shared_ptr<glsl::program> m_current_interpreter;
@@ -118,13 +120,15 @@ namespace vk
 		// Like get(), but never waits: null while the pipeline is built on a worker of its own, or if the interpreter cannot do this draw.
 		glsl::program* uwp_try_get(
 			const vk::pipeline_props& properties,
-			const program_hash_util::fragment_program_utils::fragment_program_metadata& fp_metadata,
 			const program_hash_util::vertex_program_utils::vertex_program_metadata& vp_metadata,
 			u32 vp_ctrl,
 			u32 fp_ctrl);
 
 		// Before the pipe compiler and the glslang context go away
 		void uwp_stop_worker();
+
+		// Starts building the shaders they all share
+		void uwp_start_worker();
 #endif
 
 		glsl::program* get(

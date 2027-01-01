@@ -353,6 +353,9 @@ bool dynamic_branch()
 
 R"(
 
+// The one vertex input this instruction can read
+vec4 instr_input;
+
 vec4 read_src(const in int index)
 {
 	uint src;
@@ -385,17 +388,19 @@ vec4 read_src(const in int index)
 		break;
 
 	case RSX_VP_REGISTER_TYPE_INPUT:
-		value = read_location(int(d1.input_src));
+		value = instr_input;
 		break;
 
 	case RSX_VP_REGISTER_TYPE_CONSTANT:
+		uint const_id = d1.const_src;
 		if (d3.index_const)
 		{
-			value = _fetch_constant((d1.const_src + ref(a[d0.addr_reg_sel_1], d0.addr_swz)) & 511);
+			const_id = (const_id + ref(a[d0.addr_reg_sel_1], d0.addr_swz)) & 511;
 		}
-		else if (d1.const_src < 468)
+
+		if (d3.index_const || const_id < 468)
 		{
-			value = _fetch_constant(d1.const_src);
+			value = _fetch_constant(const_id);
 		}
 		else
 		{
@@ -467,34 +472,56 @@ void main()
 			sca_opcode = RSX_SCA_OPCODE_NOP;
 		}
 
+		// Every source is read in one place only: inlined into each opcode below, the vertex fetch made this shader take
+		// half a minute to compile. Both units read their sources before either of them writes.
+		const bvec3 src_is_input = equal(
+			uvec3(GET_BITS(instr.z, 23, 2), GET_BITS(instr.z, 6, 2), GET_BITS(instr.w, 21, 2)),
+			uvec3(RSX_VP_REGISTER_TYPE_INPUT));
+		instr_input = any(src_is_input) ? read_location(int(d1.input_src)) : vec4(0.);
+
+		vec4 src0 = vec4(0.);
+		vec4 src1 = vec4(0.);
+		vec4 src2 = vec4(0.);
+
+		if (vec_opcode != RSX_VEC_OPCODE_NOP)
+		{
+			src0 = read_src(0);
+			src1 = read_src(1);
+		}
+
+		if (sca_opcode != RSX_SCA_OPCODE_NOP || vec_opcode == RSX_VEC_OPCODE_ADD || vec_opcode == RSX_VEC_OPCODE_MAD)
+		{
+			src2 = read_src(2);
+		}
+
 		if (vec_opcode == RSX_VEC_OPCODE_ARL)
 		{
-			a[d0.dst_tmp & 0x1u] = ivec4(read_src(0));
+			a[d0.dst_tmp & 0x1u] = ivec4(src0);
 		}
 		else if (vec_opcode != RSX_VEC_OPCODE_NOP)
 		{
-			vec4 value = read_src(0);
+			vec4 value = src0;
 			switch (vec_opcode)
 			{
 			case RSX_VEC_OPCODE_MOV: break;
-			case RSX_VEC_OPCODE_MUL: value *= read_src(1); break;
-			case RSX_VEC_OPCODE_ADD: value += read_src(2); break;
-			case RSX_VEC_OPCODE_MAD: value = fma(value, read_src(1), read_src(2)); break;
-			case RSX_VEC_OPCODE_DP3: value = vec4(dot(value.xyz, read_src(1).xyz)); break;
-			case RSX_VEC_OPCODE_DPH: value = vec4(dot(vec4(value.xyz, 1.0), read_src(1))); break;
-			case RSX_VEC_OPCODE_DP4: value = vec4(dot(value, read_src(1))); break;
-			case RSX_VEC_OPCODE_DST: value = _distance(value, read_src(1)); break;
-			case RSX_VEC_OPCODE_MIN: value = min(value, read_src(1)); break;
-			case RSX_VEC_OPCODE_MAX: value = max(value, read_src(1)); break;
-			case RSX_VEC_OPCODE_SLT: value = vec4(lessThan(value, read_src(1))); break;
-			case RSX_VEC_OPCODE_SGE: value = vec4(greaterThanEqual(value, read_src(1))); break;
+			case RSX_VEC_OPCODE_MUL: value *= src1; break;
+			case RSX_VEC_OPCODE_ADD: value += src2; break;
+			case RSX_VEC_OPCODE_MAD: value = fma(value, src1, src2); break;
+			case RSX_VEC_OPCODE_DP3: value = vec4(dot(value.xyz, src1.xyz)); break;
+			case RSX_VEC_OPCODE_DPH: value = vec4(dot(vec4(value.xyz, 1.0), src1)); break;
+			case RSX_VEC_OPCODE_DP4: value = vec4(dot(value, src1)); break;
+			case RSX_VEC_OPCODE_DST: value = _distance(value, src1); break;
+			case RSX_VEC_OPCODE_MIN: value = min(value, src1); break;
+			case RSX_VEC_OPCODE_MAX: value = max(value, src1); break;
+			case RSX_VEC_OPCODE_SLT: value = vec4(lessThan(value, src1)); break;
+			case RSX_VEC_OPCODE_SGE: value = vec4(greaterThanEqual(value, src1)); break;
 			case RSX_VEC_OPCODE_FRC: value = fract(value); break;
 			case RSX_VEC_OPCODE_FLR: value = floor(value); break;
-			case RSX_VEC_OPCODE_SEQ: value = vec4(equal(value, read_src(1))); break;
+			case RSX_VEC_OPCODE_SEQ: value = vec4(equal(value, src1)); break;
 			case RSX_VEC_OPCODE_SFL: value = vec4(0); break;
-			case RSX_VEC_OPCODE_SGT: value = vec4(greaterThan(value, read_src(1))); break;
-			case RSX_VEC_OPCODE_SLE: value = vec4(lessThanEqual(value, read_src(1))); break;
-			case RSX_VEC_OPCODE_SNE: value = vec4(notEqual(value, read_src(1))); break;
+			case RSX_VEC_OPCODE_SGT: value = vec4(greaterThan(value, src1)); break;
+			case RSX_VEC_OPCODE_SLE: value = vec4(lessThanEqual(value, src1)); break;
+			case RSX_VEC_OPCODE_SNE: value = vec4(notEqual(value, src1)); break;
 			case RSX_VEC_OPCODE_STR: value = vec4(1); break;
 			case RSX_VEC_OPCODE_SSG: value = sign(value); break;
 			}
@@ -506,11 +533,11 @@ void main()
 		{
 			// Ridiculously hacky instruction. It is a vector opcode, not scalar
 			// TODO: More HWTEST
-			write_sca(_builtin_lit(read_src(2)));
+			write_sca(_builtin_lit(src2));
 		}
 		else if (sca_opcode != RSX_SCA_OPCODE_NOP)
 		{
-			float value = read_src(2).x;
+			float value = src2.x;
 			switch (sca_opcode)
 			{
 			case RSX_SCA_OPCODE_MOV: break;

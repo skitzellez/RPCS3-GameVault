@@ -849,7 +849,12 @@ bool VKGSRender::bind_texture_env()
 
 bool VKGSRender::bind_interpreter_texture_env()
 {
+#ifdef RPCS3_UWP
+	// On demand interpreter pipelines always have the texture bindings (empty ones are fine)
+	if (m_ctx->program.fp_metadata.referenced_textures_mask == 0 && g_cfg.video.shadermode != shader_mode::async_with_interpreter)
+#else
 	if (m_ctx->program.fp_metadata.referenced_textures_mask == 0)
+#endif
 	{
 		// Nothing to do
 		return false;

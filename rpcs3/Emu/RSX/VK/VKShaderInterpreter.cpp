@@ -476,6 +476,9 @@ namespace vk
 
 	void shader_interpreter::destroy()
 	{
+#ifdef RPCS3_UWP
+		uwp_stop_worker();
+#endif
 		m_current_interpreter.reset();
 		m_program_cache.clear();
 		m_vs_shader_cache.clear();
@@ -652,9 +655,132 @@ namespace vk
 		return m_current_interpreter.get();
 	}
 
+#ifdef RPCS3_UWP
+	void shader_interpreter::uwp_stop_worker()
+	{
+		m_uwp_worker.reset();
+		m_uwp_jobs.pop_all();
+		m_uwp_asked.clear();
+	}
+
+	// RPCS3 for Game Vault: upstream builds thousands of interpreter pipelines before the game starts (over an hour here).
+	// Only the ones a game really asks for are built, in the background; until then the draw is skipped as before.
+	glsl::program* shader_interpreter::uwp_try_get(
+		const vk::pipeline_props& properties,
+		const program_hash_util::fragment_program_utils::fragment_program_metadata& fp_metadata,
+		const program_hash_util::vertex_program_utils::vertex_program_metadata& vp_metadata,
+		u32 vp_ctrl,
+		u32 fp_ctrl)
+	{
+		// Not emulated by the interpreter
+		if (vp_metadata.referenced_textures_mask || (fp_ctrl & (RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING | RSX_SHADER_CONTROL_EMULATE_DEPTH_RANGE)))
+		{
+			return nullptr;
+		}
+
+		// Options that may be on without being needed are always on: fewer shaders to build
+		pipeline_key key{};
+		key.compiler_opt = COMPILER_OPT_ENABLE_KIL | COMPILER_OPT_ENABLE_ROP_REMAP | COMPILER_OPT_ENABLE_FLOW_CTRL | COMPILER_OPT_ENABLE_PACKING;
+		key.properties = properties;
+		key.properties.renderpass_key = vk::get_renderpass_format_key(properties.renderpass_key);
+
+		if (fp_ctrl & RSX_SHADER_CONTROL_ALPHA_TEST)
+		{
+			switch (m_ctx->draw_state.fragment_env.alpha_func)
+			{
+			case rsx::comparison_function::always: break;
+			case rsx::comparison_function::never: return nullptr;
+			case rsx::comparison_function::greater_or_equal: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_GE; break;
+			case rsx::comparison_function::greater: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_G; break;
+			case rsx::comparison_function::less_or_equal: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_LE; break;
+			case rsx::comparison_function::less: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_L; break;
+			case rsx::comparison_function::equal: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_EQ; break;
+			case rsx::comparison_function::not_equal: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_NE; break;
+			}
+		}
+
+		if (fp_ctrl & CELL_GCM_SHADER_CONTROL_DEPTH_EXPORT) key.compiler_opt |= COMPILER_OPT_ENABLE_DEPTH_EXPORT;
+		if (fp_ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) key.compiler_opt |= COMPILER_OPT_ENABLE_F32_EXPORT;
+		if (fp_metadata.referenced_textures_mask) key.compiler_opt |= COMPILER_OPT_ENABLE_TEXTURES;
+		if (fp_ctrl & RSX_SHADER_CONTROL_POLYGON_STIPPLE) key.compiler_opt |= COMPILER_OPT_ENABLE_STIPPLING;
+		if (vp_ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS) key.compiler_opt |= COMPILER_OPT_ENABLE_INSTANCING;
+
+		if (m_current_interpreter && m_current_key == key)
+		{
+			return m_current_interpreter.get();
+		}
+
+		{
+			reader_lock lock(m_program_cache_lock);
+
+			if (auto found = m_program_cache.find(key); found != m_program_cache.end())
+			{
+				if (!found->second.program)
+				{
+					return nullptr; // could not be made
+				}
+
+				m_current_interpreter = found->second.program;
+				m_current_key = key;
+				m_current_pipeline_info_ex = *get_pipeline_info_ex(key.compiler_opt);
+				return m_current_interpreter.get();
+			}
+		}
+
+		if (!m_uwp_asked.insert(key).second)
+		{
+			return nullptr;
+		}
+
+		m_uwp_jobs.push(uwp_job{ key, properties.renderpass_key, get_system_time() });
+
+		if (!m_uwp_worker)
+		{
+			m_uwp_worker = std::make_unique<named_thread<std::function<void()>>>("RSX.I", [this]()
+			{
+				u32 made = 0;
+
+				while (thread_ctrl::state() != thread_state::aborting)
+				{
+					for (auto&& job : m_uwp_jobs.pop_all())
+					{
+						if (thread_ctrl::state() == thread_state::aborting)
+						{
+							return;
+						}
+
+						const u64 t0 = get_system_time();
+						auto vs = build_vs(job.key.compiler_opt);
+						auto fs = build_fs(job.key.compiler_opt);
+						const u64 t1 = get_system_time();
+
+						vk::pipeline_props props = job.key.properties;
+						props.renderpass_key = job.renderpass_key;
+
+						std::shared_ptr<glsl::program> program = vk::get_pipe_compiler()->compile(props,
+							vs->shader.get_handle(), fs->shader.get_handle(),
+							vk::pipe_compiler::COMPILE_INLINE | vk::pipe_compiler::SEPARATE_SHADER_OBJECTS, {}, vs->uniforms, fs->uniforms);
+
+						const u64 t2 = get_system_time();
+						rsx_log.success("UWP interpreter pipeline %u%s: options 0x%x, shaders %.0f ms, pipeline %.0f ms, asked %.0f ms ago",
+							++made, program ? "" : " FAILED", job.key.compiler_opt, (t1 - t0) / 1000., (t2 - t1) / 1000., (t2 - job.queued_at) / 1000.);
+
+						std::lock_guard lock(m_program_cache_lock);
+						m_program_cache[job.key] = pipeline_cache_entry_t{ .flags = 0, .program = std::move(program) };
+					}
+
+					thread_ctrl::wait_on(m_uwp_jobs);
+				}
+			});
+		}
+
+		return nullptr;
+	}
+#endif
+
 	bool shader_interpreter::is_interpreter(const glsl::program* prog) const
 	{
-		return prog == m_current_interpreter.get();
+		return prog && prog == m_current_interpreter.get();
 	}
 
 	u32 shader_interpreter::get_vertex_instruction_location() const

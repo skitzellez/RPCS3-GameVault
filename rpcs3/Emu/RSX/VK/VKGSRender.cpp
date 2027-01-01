@@ -744,8 +744,13 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 
 	if (shadermode == shader_mode::async_with_interpreter || shadermode == shader_mode::interpreter_only)
 	{
-		m_vertex_instructions_buffer.create(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 64 * 0x100000, vk::heap_pool_low_latency, "vertex instructions buffer", 512 * 16);
-		m_fragment_instructions_buffer.create(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 64 * 0x100000, vk::heap_pool_low_latency, "fragment instructions buffer", 2048);
+#ifdef RPCS3_UWP
+		constexpr usz instructions_mb = 16;
+#else
+		constexpr usz instructions_mb = 64;
+#endif
+		m_vertex_instructions_buffer.create(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, instructions_mb * 0x100000, vk::heap_pool_low_latency, "vertex instructions buffer", 512 * 16);
+		m_fragment_instructions_buffer.create(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, instructions_mb * 0x100000, vk::heap_pool_low_latency, "fragment instructions buffer", 2048);
 
 		vk::data_heap_manager::register_ring_buffers
 		({
@@ -1072,6 +1077,9 @@ VKGSRender::~VKGSRender()
 	m_flush_requests.clear_pending_flag();
 
 	// Shaders
+#ifdef RPCS3_UWP
+	m_shader_interpreter.uwp_stop_worker();
+#endif
 	vk::destroy_pipe_compiler();        // Ensure no pending shaders being compiled
 	spirv::finalize_compiler_context(); // Shut down the glslang compiler
 	m_prog_buffer->clear();             // Delete shader objects
@@ -1718,8 +1726,13 @@ void VKGSRender::on_init()
 
 void VKGSRender::preload_shaders()
 {
+#ifdef RPCS3_UWP
+	// Built on demand instead (shader_interpreter::uwp_try_get)
+	if (g_cfg.video.shadermode == shader_mode::interpreter_only)
+#else
 	if (g_cfg.video.shadermode == shader_mode::async_with_interpreter ||
 		g_cfg.video.shadermode == shader_mode::interpreter_only)
+#endif
 	{
 		std::unique_ptr<rsx::shader_loading_dialog> dlg = RSX(m_ctx)->overlay_manager()
 			? std::make_unique<rsx::shader_loading_dialog_native>(RSX(m_ctx))
@@ -1830,6 +1843,9 @@ void VKGSRender::on_shutdown()
 	}
 
 	destroy_frame_context();
+#ifdef RPCS3_UWP
+	m_shader_interpreter.uwp_stop_worker();
+#endif
 	vk::destroy_pipe_compiler(); // Ensure no pending shaders being compiled
 }
 
@@ -2528,7 +2544,8 @@ bool VKGSRender::load_program()
 				if (near_pipe) s_near[diff & 15]++;
 				else if (known > 1) s_far++;
 				else s_new_pair++;
-				if (near_pipe && g_uwp_near_pipe) m_program = near_pipe;
+				// Only other image layouts: the same pipeline in all that matters
+				if (near_pipe && diff <= 1 && g_uwp_near_pipe) m_program = near_pipe;
 			}
 			if (const u64 now = get_system_time(); now - s_from > 10'000'000)
 			{
@@ -2568,11 +2585,44 @@ bool VKGSRender::load_program()
 	if (shadermode == shader_mode::async_with_interpreter || shadermode == shader_mode::interpreter_only)
 	{
 		const bool is_interpreter = !m_program;
+#ifdef RPCS3_UWP
+		const bool was_interpreter = shadermode == shader_mode::async_with_interpreter ? m_uwp_last_was_interpreter : m_shader_interpreter.is_interpreter(m_prev_program);
+#else
 		const bool was_interpreter = m_shader_interpreter.is_interpreter(m_prev_program);
+#endif
 
 		// First load the next program if not available
 		if (!m_program)
 		{
+#ifdef RPCS3_UWP
+			if (shadermode == shader_mode::async_with_interpreter)
+			{
+				m_program = m_shader_interpreter.uwp_try_get(
+					m_pipeline_properties,
+					m_ctx->program.fp_metadata,
+					m_ctx->program.vp_metadata,
+					m_ctx->program.vertex_program.ctrl,
+					m_ctx->program.fragment_program.ctrl);
+
+				static u64 s_from = 0;
+				static u32 s_drawn = 0, s_left_out = 0;
+				(m_program ? s_drawn : s_left_out)++;
+				if (const u64 now = get_system_time(); now - s_from > 10'000'000)
+				{
+					rsx_log.success("UWP interpreter: %u programs set with the interpreter, %u still left out", s_drawn, s_left_out);
+					s_from = now;
+					s_drawn = s_left_out = 0;
+				}
+
+				if (!m_program)
+				{
+					m_vs_binding_table = nullptr;
+					m_fs_binding_table = nullptr;
+					return false;
+				}
+			}
+			else
+#endif
 			m_program = m_shader_interpreter.get(
 				m_pipeline_properties,
 				m_ctx->program.fp_metadata,
@@ -2583,6 +2633,10 @@ bool VKGSRender::load_program()
 			// Program has changed, reupload
 			m_interpreter_state.set(rsx::draw_state_t::group::programs);
 		}
+
+#ifdef RPCS3_UWP
+		m_uwp_last_was_interpreter = is_interpreter;
+#endif
 
 		// If swapping between interpreter and recompiler, we need to adjust some flags to reupload data as needed.
 		if (is_interpreter != was_interpreter)

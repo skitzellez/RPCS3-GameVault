@@ -65,6 +65,9 @@ private:
 	const VKVertexProgram *m_vertex_prog = nullptr;
 	vk::glsl::program *m_program = nullptr;
 	vk::glsl::program *m_prev_program = nullptr;
+#ifdef RPCS3_UWP
+	bool m_uwp_last_was_interpreter = false; // the last program that could be used (skipped draws in between do not count)
+#endif
 	vk::pipeline_props m_pipeline_properties;           // Decoded pipeline properties cached
 	u32 m_pipeline_properties_ctrl = 0;                 // Fragment program control bits that m_pipeline_properties was decoded with
 

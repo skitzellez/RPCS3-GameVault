@@ -4,6 +4,11 @@
 #include "Emu/RSX/VK/VKPipelineCompiler.h"
 #include "vkutils/descriptors.h"
 #include <unordered_map>
+#ifdef RPCS3_UWP
+#include <unordered_set>
+#include "Utilities/Thread.h"
+#include "Utilities/lockless.h"
+#endif
 
 class VKVertexProgram;
 class VKFragmentProgram;
@@ -74,6 +79,19 @@ namespace vk
 		mutable shared_mutex m_fs_shader_cache_lock;
 
 		pipeline_key m_current_key{};
+
+#ifdef RPCS3_UWP
+		struct uwp_job
+		{
+			pipeline_key key;    // render pass without its image layouts: those do not matter to a pipeline
+			u64 renderpass_key;  // the real one
+			u64 queued_at;
+		};
+
+		lf_queue<uwp_job> m_uwp_jobs;
+		std::unordered_set<pipeline_key, key_hasher> m_uwp_asked; // RSX thread only
+		std::unique_ptr<named_thread<std::function<void()>>> m_uwp_worker;
+#endif
 		pipeline_info_ex_t m_current_pipeline_info_ex{};
 		std::shared_ptr<glsl::program> m_current_interpreter;
 
@@ -94,6 +112,19 @@ namespace vk
 		void set_context(rsx::context* ctx) { m_ctx = ctx; }
 
 		void preload(rsx::shader_loading_dialog* dlg);
+
+#ifdef RPCS3_UWP
+		// Like get(), but never waits: null while the pipeline is built on a worker of its own, or if the interpreter cannot do this draw.
+		glsl::program* uwp_try_get(
+			const vk::pipeline_props& properties,
+			const program_hash_util::fragment_program_utils::fragment_program_metadata& fp_metadata,
+			const program_hash_util::vertex_program_utils::vertex_program_metadata& vp_metadata,
+			u32 vp_ctrl,
+			u32 fp_ctrl);
+
+		// Before the pipe compiler and the glslang context go away
+		void uwp_stop_worker();
+#endif
 
 		glsl::program* get(
 			const vk::pipeline_props& properties,

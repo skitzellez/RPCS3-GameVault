@@ -82,11 +82,39 @@ namespace vk
 		return at && get_system_time() < at + 3'000'000;
 	}
 
+	// Time played while the workers were building pipelines the game asked for. The console gives an app 6 of its 8
+	// logical CPUs: two busy workers take 1.6 of them (Bad Company 2: 14 fps without them, 5 with them, for minutes
+	// after every start). Past k_uwp_build_first_us the game is marked, and its next start builds the saved pipelines
+	// before it begins (rsx_cache.h, load).
+	static constexpr u64 k_uwp_build_first_us = 60'000'000;
+	static atomic_t<u64> g_uwp_play_building_us = 0;
+	static atomic_t<bool> g_uwp_build_first_marked = false;
+
 	// RSXThread.cpp, every flip
 	void uwp_pipeline_note_frame(u32 draws)
 	{
 		if (draws >= g_uwp_shader_bg_play_draws)
-			g_uwp_play_at = get_system_time();
+		{
+			const u64 now = get_system_time();
+			const u64 last = g_uwp_play_at.exchange(now);
+
+			if (last && now > last && now - last < 1'000'000 && g_uwp_demand_pending)
+				g_uwp_play_building_us += now - last;
+		}
+	}
+
+	static void uwp_mark_build_first()
+	{
+		if (g_uwp_play_building_us < k_uwp_build_first_us || g_uwp_pipeline_cache_path.empty() || g_uwp_build_first_marked.exchange(true))
+			return;
+
+		const std::string mark = g_uwp_pipeline_cache_path.substr(0, g_uwp_pipeline_cache_path.find_last_of('/') + 1) + "build_first";
+
+		if (!fs::is_file(mark))
+		{
+			const bool ok = fs::write_file(mark, fs::rewrite, std::string("1"));
+			rsx_log.notice("UWP: pipelines were built during %.0f s of play: the next start of this game builds them first (mark %s)", g_uwp_play_building_us / 1e6, ok ? "saved" : "NOT saved");
+		}
 	}
 
 	static void uwp_demand_done(u64 queued_at)
@@ -95,6 +123,7 @@ namespace vk
 		g_uwp_demand_pending--;
 		g_uwp_demand_done++, g_uwp_demand_us += us;
 		g_uwp_demand_max_us.fetch_op([&](u64& v) { v = std::max(v, us); });
+		uwp_mark_build_first();
 	}
 
 	// What the saver does and since when, logged when a stop has to wait for it: on .77 three stops (PS Home,

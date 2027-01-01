@@ -110,12 +110,13 @@ namespace rsx
 		std::unique_ptr<named_thread<std::function<void()>>> m_uwp_bg;
 		atomic_t<bool> m_uwp_bg_abort{false};
 		bool m_uwp_bg_low_prio = false;
+		u64 m_uwp_build_first_until = 0; // load(): a marked game stops waiting for its saved pipelines at this time
 #endif
 
 		bool uwp_aborted() const
 		{
 #ifdef RPCS3_UWP
-			return m_uwp_bg_abort.load();
+			return m_uwp_bg_abort.load() || (m_uwp_build_first_until && get_system_time() >= m_uwp_build_first_until);
 #else
 			return false;
 #endif
@@ -382,7 +383,22 @@ namespace rsx
 			// "Compiling pipeline object" screen (Twisted Metal: 78 s for 4,527, at every start).
 			if constexpr (sizeof...(Args) == 0)
 			{
-				if (g_uwp_shader_bg_load)
+				// Games that lost much play time to building pipelines (VKPipelineCompiler.cpp, uwp_mark_build_first) build
+				// them now, newest first, for 2 minutes at most
+				if (g_uwp_shader_bg_load && fs::is_file(root_path + "build_first"))
+				{
+					std::stable_sort(entries.begin(), entries.end(), [](const fs::dir_entry& a, const fs::dir_entry& b) { return a.mtime > b.mtime; });
+					if (const u32 room = g_uwp_pipeline_limit - g_uwp_pipeline_limit / 8; g_uwp_pipeline_limit && entry_count > room)
+					{
+						entries.resize(room);
+						entry_count = room;
+						dlg->set_limit(0, entry_count);
+						dlg->set_limit(1, entry_count);
+					}
+					rsx_log.notice("UWP: building %u saved pipelines before the game starts (it lost much play time to them before)", entry_count);
+					m_uwp_build_first_until = get_system_time() + 120'000'000;
+				}
+				else if (g_uwp_shader_bg_load)
 				{
 					const u32 workers = std::clamp<u32>(g_uwp_shader_bg_workers, 1, 8);
 					if (g_uwp_shader_bg_cap)
@@ -450,6 +466,14 @@ namespace rsx
 
 			dlg->refresh();
 			dlg->close();
+
+#ifdef RPCS3_UWP
+			if (m_uwp_build_first_until)
+			{
+				rsx_log.notice("UWP: saved pipelines built before the start: %s, %.0f s of the 120 s used", uwp_aborted() ? "stopped at the time limit" : "all done", 120. - (std::max<u64>(m_uwp_build_first_until, get_system_time()) - get_system_time()) / 1e6);
+				m_uwp_build_first_until = 0;
+			}
+#endif
 		}
 
 		void store(const pipeline_storage_type &pipeline, const RSXVertexProgram &vp, const RSXFragmentProgram &fp)

@@ -13,9 +13,13 @@
 #include <cstddef>
 #include <cstdio>
 #include <mutex>
+#include <string>
 #include <unordered_map>
+#include <utility>
 
 extern "C" void* uwp_lazy_lookup(const wchar_t* dll, const char* name);
+
+bool g_uwp_pso_times = false; // LocalState/pso_times (uwp_main.cpp), see time_pso
 
 namespace
 {
@@ -330,8 +334,15 @@ namespace
 		return hr;
 	}
 
+	// The vertex and pixel shader entries found by stream_bytecode
+	struct stream_shaders
+	{
+		D3D12_SHADER_BYTECODE* vs = nullptr;
+		D3D12_SHADER_BYTECODE* ps = nullptr;
+	};
+
 	// Sums the shader bytecode in a pipeline state stream (the bytes counted for PSOs are DXIL sizes).
-	unsigned long long stream_bytecode(const D3D12_PIPELINE_STATE_STREAM_DESC* desc)
+	unsigned long long stream_bytecode(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, stream_shaders* found = nullptr)
 	{
 		if (!desc || !desc->pPipelineStateSubobjectStream)
 			return 0;
@@ -354,6 +365,10 @@ namespace
 			case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS:
 			case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS:
 				total += reinterpret_cast<const D3D12_SHADER_BYTECODE*>(p + sizeof(void*))->BytecodeLength;
+				if (found && type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS)
+					found->vs = reinterpret_cast<D3D12_SHADER_BYTECODE*>(const_cast<char*>(p) + sizeof(void*));
+				if (found && type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS)
+					found->ps = reinterpret_cast<D3D12_SHADER_BYTECODE*>(const_cast<char*>(p) + sizeof(void*));
 				data_size = sizeof(D3D12_SHADER_BYTECODE);
 				break;
 			case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE: data_size = sizeof(void*); break;
@@ -381,8 +396,74 @@ namespace
 		return total;
 	}
 
+	// LocalState/pso_times (test runs only): what one pipeline costs. Each is made three times: as asked, the same again,
+	// and without its pixel shader. One line each in g_pso_lines, logged every 10 s (uwp_main.cpp).
+	std::mutex g_pso_lines_lock;
+	std::string g_pso_lines;
+
+	unsigned long long hash_bytes(const D3D12_SHADER_BYTECODE* code)
+	{
+		unsigned long long h = 0xcbf29ce484222325ull;
+		if (code && code->pShaderBytecode)
+			for (SIZE_T i = 0; i < code->BytecodeLength; i++)
+				h = (h ^ static_cast<const unsigned char*>(code->pShaderBytecode)[i]) * 0x100000001b3ull;
+		return h;
+	}
+
+	long long thread_cpu_us()
+	{
+		FILETIME c, e, k, u;
+		if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u))
+			return 0;
+		return ((static_cast<long long>(k.dwHighDateTime) << 32 | k.dwLowDateTime) + (static_cast<long long>(u.dwHighDateTime) << 32 | u.dwLowDateTime)) / 10;
+	}
+
+	void time_pso(ID3D12Device2* dev, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, long long first_us, long long first_cpu)
+	{
+		stream_shaders sh;
+		stream_bytecode(desc, &sh);
+		if (!sh.vs || !sh.ps || !sh.ps->BytecodeLength)
+			return;
+
+		const auto again = [&](long long& us, long long& cpu)
+		{
+			void* obj = nullptr;
+			const long long c0 = thread_cpu_us(), t0 = now_us();
+			const HRESULT hr = o_pso_stream(dev, desc, riid, &obj);
+			us = now_us() - t0, cpu = thread_cpu_us() - c0;
+			if (SUCCEEDED(hr) && obj)
+				static_cast<IUnknown*>(obj)->lpVtbl->Release(static_cast<IUnknown*>(obj));
+			return hr;
+		};
+
+		long long same_us = 0, same_cpu = 0, vs_us = 0, vs_cpu = 0;
+		again(same_us, same_cpu);
+		const D3D12_SHADER_BYTECODE ps = *sh.ps;
+		const unsigned long long ps_hash = hash_bytes(&ps);
+		*sh.ps = {};
+		const HRESULT vs_hr = again(vs_us, vs_cpu);
+		*sh.ps = ps;
+
+		char line[300];
+		std::snprintf(line, sizeof(line), "\nPSO vs %016llx %llu ps %016llx %llu first %lld/%lld same %lld/%lld vsonly %lld/%lld hr %08lx", hash_bytes(sh.vs), static_cast<unsigned long long>(sh.vs->BytecodeLength),
+			ps_hash, static_cast<unsigned long long>(ps.BytecodeLength), first_us, first_cpu, same_us, same_cpu, vs_us, vs_cpu, static_cast<unsigned long>(vs_hr));
+		std::lock_guard lock(g_pso_lines_lock);
+		g_pso_lines += line;
+	}
+
 	HRESULT STDMETHODCALLTYPE h_pso_stream(ID3D12Device2* dev, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, void** out)
 	{
+		if (g_uwp_pso_times && out)
+		{
+			const long long c0 = thread_cpu_us(), t0 = now_us();
+			const HRESULT hr = o_pso_stream(dev, desc, riid, out);
+			const long long us = now_us() - t0, cpu = thread_cpu_us() - c0;
+			track(t0, hr, out, k_pso, stream_bytecode(desc));
+			if (SUCCEEDED(hr))
+				time_pso(dev, desc, riid, us, cpu);
+			return hr;
+		}
+
 		const long long t0 = now_us();
 		const HRESULT hr = o_pso_stream(dev, desc, riid, out);
 		track(t0, hr, out, k_pso, stream_bytecode(desc));
@@ -430,6 +511,13 @@ namespace
 	}
 
 	char g_status[160] = "not installed";
+}
+
+// The lines of time_pso since the last call
+std::string uwp_d3d12_pso_lines()
+{
+	std::lock_guard lock(g_pso_lines_lock);
+	return std::exchange(g_pso_lines, {});
 }
 
 // Called once before the Vulkan device is created (Dozen has loaded d3d12.dll by then).

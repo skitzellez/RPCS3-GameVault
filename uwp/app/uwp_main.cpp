@@ -137,6 +137,7 @@ extern bool g_uwp_static_pipeline_state; // VKPipelineCompiler.cpp
 extern std::string g_uwp_rsx_flag_dir; // VKPipelineCompiler.cpp
 namespace vk { void uwp_quick_save_pipeline_cache(unsigned int max_wait_ms); } // VKPipelineCompiler.cpp
 extern bool g_uwp_pso_library; // VKPipelineCompiler.cpp
+extern bool g_uwp_pso_times; std::string uwp_d3d12_pso_lines(); // uwp_d3d12_watch.cpp, test runs
 extern bool g_uwp_shader_bg_load; extern u32 g_uwp_shader_bg_workers; // VKPipelineCompiler.cpp, used in rsx_cache.h
 extern bool g_uwp_shader_bg_yield, g_uwp_shader_bg_cap, g_uwp_shader_demand_first; // VKPipelineCompiler.cpp
 extern u32 g_uwp_shader_bg_play_workers, g_uwp_shader_bg_play_draws; // VKPipelineCompiler.cpp
@@ -1652,6 +1653,7 @@ namespace
 			sys_log.always()("UWP: memory breakdown in the log: %s", g_uwp_mem_breakdown_always ? "always" : "not while the game is played");
 			if (fs::is_file(g_local_dir + "handoff_stats"))
 				uwp_log_cpu_topology();
+			g_uwp_pso_times = fs::is_file(g_local_dir + "pso_times");
 			sys_log.always()("UWP: background pipeline build: %s; %s; pipelines the game waits for: %s",
 				g_uwp_shader_bg_yield ? fmt::format("%u workers in frames of %u+ draws, stops while the game needs one", g_uwp_shader_bg_play_workers, g_uwp_shader_bg_play_draws) : std::string("all workers always"),
 				g_uwp_shader_bg_cap ? "up to the pipeline limit, newest first" : "all of them",
@@ -1903,6 +1905,11 @@ namespace
 						uwp_host_prof_tick(prof);
 						if (prof && ++s_prof_secs % 10 == 0)
 							uwp_host_prof_report();
+					}
+					if (g_uwp_pso_times)
+					{
+						if (const std::string lines = uwp_d3d12_pso_lines(); !lines.empty())
+							sys_log.always()("UWP PSO times (wall/CPU us):%s", lines);
 					}
 					if (const bool hs = fs::is_file(g_local_dir + "handoff_stats"); hs != g_uwp_handoff)
 					{

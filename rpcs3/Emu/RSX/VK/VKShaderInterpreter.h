@@ -91,6 +91,7 @@ namespace vk
 		lf_queue<uwp_job> m_uwp_jobs;
 		std::unordered_set<pipeline_key, key_hasher> m_uwp_asked; // RSX thread only
 		std::unique_ptr<named_thread<std::function<void()>>> m_uwp_worker;
+		void uwp_bench();
 #endif
 		pipeline_info_ex_t m_current_pipeline_info_ex{};
 		std::shared_ptr<glsl::program> m_current_interpreter;

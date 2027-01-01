@@ -656,6 +656,77 @@ namespace vk
 	}
 
 #ifdef RPCS3_UWP
+	bool g_uwp_interp_bench = false; // test switch interp_bench: time each kind of interpreter pipeline once
+
+	void shader_interpreter::uwp_bench()
+	{
+		const auto pdev = vk::get_current_renderer();
+		const auto depth_format = pdev->get_formats_support().d24_unorm_s8 ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
+
+		vk::pipeline_props base{};
+		base.state.set_attachment_count(1);
+		base.state.enable_cull_face(VK_CULL_MODE_BACK_BIT);
+		base.state.set_primitive_type(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+		base.state.set_color_mask(0, true, true, true, true);
+		base.state.enable_depth_clamp(true);
+		base.state.enable_depth_test(VK_COMPARE_OP_LESS);
+		base.state.set_depth_mask(true);
+		base.renderpass_key = vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM, depth_format);
+
+		const auto run = [&](const char* name, u64 opt, const vk::pipeline_props& props)
+		{
+			if (thread_ctrl::state() == thread_state::aborting)
+				return;
+
+			auto vs = build_vs(opt);
+			auto fs = build_fs(opt);
+			const u64 t = get_system_time();
+			const auto program = vk::get_pipe_compiler()->compile(props, vs->shader.get_handle(), fs->shader.get_handle(),
+				vk::pipe_compiler::COMPILE_INLINE | vk::pipe_compiler::SEPARATE_SHADER_OBJECTS, {}, vs->uniforms, fs->uniforms);
+			rsx_log.success("UWP interpreter bench: %s, options 0x%x: %.0f ms%s", name, opt, (get_system_time() - t) / 1000., program ? "" : " FAILED");
+		};
+
+		const u64 tex = COMPILER_OPT_ENABLE_TEXTURES, pack = COMPILER_OPT_ENABLE_PACKING, kil = COMPILER_OPT_ENABLE_KIL, flow = COMPILER_OPT_ENABLE_FLOW_CTRL, rop = COMPILER_OPT_ENABLE_ROP_REMAP;
+		const u64 all = tex | pack | kil | flow | rop;
+
+		// Each first shader, smallest first
+		run("first", 0, base);
+		run("first", tex, base);
+		run("first", tex | kil, base);
+		run("first", tex | rop, base);
+		run("first", tex | pack, base);
+		run("first", tex | flow, base);
+		run("first", all, base);
+		run("again", all, base);
+
+		// Each other state with the same shaders
+		auto p = base;
+		p.state.set_primitive_type(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP); run("strip", all, p);
+		p = base; p.state.set_primitive_type(VK_PRIMITIVE_TOPOLOGY_LINE_LIST); run("lines", all, p);
+		p = base; p.state.set_primitive_type(VK_PRIMITIVE_TOPOLOGY_POINT_LIST); run("points", all, p);
+		p = base; p.state.enable_cull_face(VK_CULL_MODE_FRONT_BIT); run("other cull", all, p);
+		p = base; p.state.enable_depth_test(VK_COMPARE_OP_LESS_OR_EQUAL); run("depth less equal", all, p);
+		p = base; p.state.enable_depth_test(VK_COMPARE_OP_EQUAL); run("depth equal", all, p);
+		p = base; p.state.set_depth_mask(false); run("no depth write", all, p);
+		p = base; p.state.set_color_mask(0, true, true, true, false); run("mask without alpha", all, p);
+		p = base; p.state.set_color_mask(0, false, false, false, false); run("mask nothing", all, p);
+		p = base; p.state.enable_depth_bias(true); run("depth bias", all, p);
+		p = base; p.state.enable_blend(0, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD); run("blend alpha", all, p);
+		p.state.enable_blend(0, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD); run("blend add", all, p);
+		p = base; p.renderpass_key = vk::get_renderpass_key(VK_FORMAT_R8G8B8A8_UNORM, depth_format); run("rgba8", all, p);
+		p = base; p.renderpass_key = vk::get_renderpass_key(VK_FORMAT_R16G16B16A16_SFLOAT, depth_format); run("rgba16f", all, p);
+		p = base; p.renderpass_key = vk::get_renderpass_key(VK_FORMAT_R32_SFLOAT, depth_format); run("r32f", all, p);
+		p = base; p.renderpass_key = vk::get_renderpass_key(VK_FORMAT_R32G32B32A32_SFLOAT, depth_format); run("rgba32f", all, p);
+		p = base; p.renderpass_key = vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM); p.state.ds.depthTestEnable = VK_FALSE; p.state.set_depth_mask(false); run("no depth buffer", all, p);
+		p = base; p.renderpass_key = vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM, depth_format, 2); p.state.set_attachment_count(2); p.state.set_color_mask(1, true, true, true, true); run("2 targets", all, p);
+		p = base; p.renderpass_key = vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM, depth_format, 4); p.state.set_attachment_count(4); for (int i = 1; i < 4; i++) p.state.set_color_mask(i, true, true, true, true); run("4 targets", all, p);
+
+		// The same changes with a small shader
+		p = base; p.renderpass_key = vk::get_renderpass_key(VK_FORMAT_R16G16B16A16_SFLOAT, depth_format); run("rgba16f", tex, p);
+		p = base; p.state.set_primitive_type(VK_PRIMITIVE_TOPOLOGY_LINE_LIST); run("lines", tex, p);
+		rsx_log.success("UWP interpreter bench: done");
+	}
+
 	void shader_interpreter::uwp_stop_worker()
 	{
 		m_uwp_worker.reset();
@@ -740,6 +811,11 @@ namespace vk
 			{
 				u32 made = 0;
 
+				if (g_uwp_interp_bench)
+				{
+					uwp_bench();
+				}
+
 				while (thread_ctrl::state() != thread_state::aborting)
 				{
 					for (auto&& job : m_uwp_jobs.pop_all())
@@ -762,8 +838,12 @@ namespace vk
 							vk::pipe_compiler::COMPILE_INLINE | vk::pipe_compiler::SEPARATE_SHADER_OBJECTS, {}, vs->uniforms, fs->uniforms);
 
 						const u64 t2 = get_system_time();
-						rsx_log.success("UWP interpreter pipeline %u%s: options 0x%x, shaders %.0f ms, pipeline %.0f ms, asked %.0f ms ago",
-							++made, program ? "" : " FAILED", job.key.compiler_opt, (t1 - t0) / 1000., (t2 - t1) / 1000., (t2 - job.queued_at) / 1000.);
+						rsx_log.success("UWP interpreter pipeline %u%s: options 0x%x, shaders %.0f ms, pipeline %.0f ms, asked %.0f ms ago | pass %llx, prim %d, cull %d, depth %d/%d/%d, stencil %d, bias %d, samples %d, mask %x, blend %d %d>%d",
+							++made, program ? "" : " FAILED", job.key.compiler_opt, (t1 - t0) / 1000., (t2 - t1) / 1000., (t2 - job.queued_at) / 1000.,
+							job.key.properties.renderpass_key, static_cast<int>(props.state.ia.topology), static_cast<int>(props.state.rs.cullMode),
+							props.state.ds.depthTestEnable, props.state.ds.depthWriteEnable, static_cast<int>(props.state.ds.depthCompareOp), props.state.ds.stencilTestEnable,
+							props.state.rs.depthBiasEnable, static_cast<int>(props.state.ms.rasterizationSamples), props.state.att_state[0].colorWriteMask,
+							props.state.att_state[0].blendEnable, static_cast<int>(props.state.att_state[0].srcColorBlendFactor), static_cast<int>(props.state.att_state[0].dstColorBlendFactor));
 
 						std::lock_guard lock(m_program_cache_lock);
 						m_program_cache[job.key] = pipeline_cache_entry_t{ .flags = 0, .program = std::move(program) };

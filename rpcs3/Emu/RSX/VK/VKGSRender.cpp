@@ -39,6 +39,7 @@ namespace vk { bool g_uwp_cb_ring_long = false; } // LocalState/cb_ring_long
 #ifdef RPCS3_UWP
 static u32 g_uwp_tiny_target_wait = 64 * 64; // pixels, see load_program()
 static bool g_uwp_exact_bias = false; // test switch exact_bias: depth bias not rounded
+namespace vk { extern bool g_uwp_interp_bench; } // VKShaderInterpreter.cpp
 static bool g_uwp_near_pipe = true; // test switch near_off: a draw whose pipeline is not ready is always skipped
 
 // How much the state of another pipeline of the same programs differs; negative = it cannot stand in.
@@ -603,6 +604,7 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	rsx_log.notice("UWP: driver shader optimization: %s", no_shader_opt ? "off" : "on");
 	{
 		g_uwp_exact_bias = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "exact_bias");
+		vk::g_uwp_interp_bench = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_bench");
 		g_uwp_near_pipe = g_uwp_rsx_flag_dir.empty() || !fs::is_file(g_uwp_rsx_flag_dir + "near_off");
 		// Another size in pixels for the test switch tiny_wait (0 = off)
 		if (fs::file f; !g_uwp_rsx_flag_dir.empty() && f.open(g_uwp_rsx_flag_dir + "tiny_wait"))

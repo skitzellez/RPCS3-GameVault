@@ -36,6 +36,10 @@ void uwp_spin_wait(u32& i); // vm.cpp: gives up the core after a moment
 namespace vk { bool g_uwp_cb_ring_long = false; } // LocalState/cb_ring_long
 #endif
 
+#ifdef RPCS3_UWP
+static u32 g_uwp_tiny_target_wait = 64 * 64; // pixels, see load_program()
+#endif
+
 namespace vk
 {
 	// A flush request: a game thread touches memory that a GPU copy owns, asks the RSX thread to submit its work and
@@ -558,6 +562,12 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 #endif
 	rsx_log.notice("UWP: driver shader optimization: %s", no_shader_opt ? "off" : "on");
 	{
+		// Another size in pixels for the test switch tiny_wait (0 = off)
+		if (fs::file f; !g_uwp_rsx_flag_dir.empty() && f.open(g_uwp_rsx_flag_dir + "tiny_wait"))
+		{
+			g_uwp_tiny_target_wait = static_cast<u32>(std::strtoul(f.to_string().c_str(), nullptr, 10));
+		}
+		rsx_log.notice("UWP: draws wait for their pipeline in targets up to %u pixels", g_uwp_tiny_target_wait);
 		extern bool g_uwp_lean_fs, g_uwp_lean_vs;
 		g_uwp_lean_fs = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "lean_fs");
 		g_uwp_lean_vs = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "lean_vs");
@@ -2407,8 +2417,30 @@ bool VKGSRender::load_program()
 
 		// Load current program from cache
 		// The shader interpreter does not emulate the depth range; compile those programs synchronously instead
-		const bool allow_async = shadermode != shader_mode::recompiler &&
+		bool allow_async = shadermode != shader_mode::recompiler &&
 			!(fragment_program.ctrl & RSX_SHADER_CONTROL_EMULATE_DEPTH_RANGE);
+
+#ifdef RPCS3_UWP
+		// RPCS3 for Game Vault: a draw into a tiny target is not skipped while its pipeline is built. These are mostly
+		// average brightness / exposure steps whose result is used again in the next frame: one skipped draw leaves garbage
+		// in them for good and the whole 3D picture stays black (Ken's Rage, upstream #13707). They are few, so the wait is
+		// short; waiting for every pipeline ("Legacy Recompiler") stands still for 11 s there and the console closes the
+		// app. At most 4 s of waiting in any 8 s (a long stop ends the app), and never again after 3 that did not get ready.
+		static u64 s_wait_window = 0, s_waited = 0;
+		static u32 s_wait_failed = 0;
+		const bool must_draw = allow_async && g_uwp_tiny_target_wait && m_draw_fbo &&
+			m_draw_fbo->width() * m_draw_fbo->height() <= g_uwp_tiny_target_wait && s_wait_failed < 3;
+		const u64 wait_t0 = must_draw ? get_system_time() : 0;
+		if (must_draw)
+		{
+			if (wait_t0 - s_wait_window > 8'000'000)
+			{
+				s_wait_window = wait_t0;
+				s_waited = 0;
+			}
+			allow_async = s_waited >= 4'000'000;
+		}
+#endif
 
 #ifdef RPCS3_UWP
 		const u64 uwp_t0 = g_uwp_handoff ? get_system_time() : 0;
@@ -2420,6 +2452,22 @@ bool VKGSRender::load_program()
 			m_pipeline_properties,
 			allow_async, true);
 #ifdef RPCS3_UWP
+		if (must_draw)
+		{
+			// Already in the queue of the background workers: wait for them
+			while (!m_program && !allow_async && !Emu.IsStopped() && get_system_time() - wait_t0 + s_waited < 4'000'000)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				std::tie(m_program, m_vertex_prog, m_fragment_prog) = m_prog_buffer->get_graphics_pipeline(
+					&m_ctx->program.cache_hint, vertex_program, fragment_program, m_pipeline_properties, false, true);
+			}
+			if (const u64 took = get_system_time() - wait_t0; took > 1000)
+			{
+				s_wait_failed += !m_program;
+				s_waited += took;
+				rsx_log.notice("UWP: waited %.0f ms for the pipeline of a %ux%u target%s", took / 1000., m_draw_fbo->width(), m_draw_fbo->height(), m_program ? "" : " (not ready, skipped)");
+			}
+		}
 		if (uwp_t0)
 			uwp_handoff_rsx_program(get_system_time() - uwp_t0);
 #endif

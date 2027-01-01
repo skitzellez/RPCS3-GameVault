@@ -1,0 +1,37 @@
+--- a/src/microsoft/compiler/nir_to_dxil.c
++++ b/src/microsoft/compiler/nir_to_dxil.c
+@@ -1891,6 +1891,12 @@
+    if (ctx->opts->disable_math_refactoring)
+       flags |= (1 << 1);
+ 
++   /* RPCS3 for Game Vault: bit 0 = "disable shader optimizations". The Xbox driver needs 0.5 s of CPU time
++    * for an average pipeline; games that wait for the CPU rather than the GPU can trade shader speed for it. */
++   const char *no_opt = getenv("DZN_NO_SHADER_OPT");
++   if (no_opt && no_opt[0])
++      flags |= (1 << 0);
++
+    /* Work around https://github.com/microsoft/DirectXShaderCompiler/issues/4616
+     * When targeting SM6.7 and with at least one UAV, if no other flags are present,
+     * set the resources-may-not-alias flag, or else the DXIL validator may end up
+--- a/src/microsoft/vulkan/dzn_pipeline.c
++++ b/src/microsoft/vulkan/dzn_pipeline.c
+@@ -891,6 +891,9 @@
+       _mesa_blake3_init(&pipeline_hash_ctx);
+       _mesa_blake3_update(&pipeline_hash_ctx, &device->bindless, sizeof(device->bindless));
+       _mesa_blake3_update(&pipeline_hash_ctx, attribs_hash, sizeof(attribs_hash));
++      const char *no_opt = getenv("DZN_NO_SHADER_OPT"); /* see get_module_flags: other DXIL, other cache entries */
++      if (no_opt && no_opt[0])
++         _mesa_blake3_update(&pipeline_hash_ctx, "noopt", 5);
+       _mesa_blake3_update(&pipeline_hash_ctx, &yz_flip_mode, sizeof(yz_flip_mode));
+       _mesa_blake3_update(&pipeline_hash_ctx, &y_flip_mask, sizeof(y_flip_mask));
+       _mesa_blake3_update(&pipeline_hash_ctx, &z_flip_mask, sizeof(z_flip_mask));
+@@ -1056,6 +1059,9 @@
+ 
+          _mesa_blake3_init(&dxil_hash_ctx);
+          _mesa_blake3_update(&dxil_hash_ctx, stages[stage].nir_hash, sizeof(stages[stage].nir_hash));
++         const char *no_opt = getenv("DZN_NO_SHADER_OPT"); /* see get_module_flags: other DXIL, other cache entries */
++         if (no_opt && no_opt[0])
++            _mesa_blake3_update(&dxil_hash_ctx, "noopt", 5);
+          _mesa_blake3_update(&dxil_hash_ctx, stages[stage].spirv_hash, sizeof(stages[stage].spirv_hash));
+          _mesa_blake3_update(&dxil_hash_ctx, stages[stage].link_hashes[0], sizeof(stages[stage].link_hashes[0]));
+          _mesa_blake3_update(&dxil_hash_ctx, stages[stage].link_hashes[1], sizeof(stages[stage].link_hashes[1]));

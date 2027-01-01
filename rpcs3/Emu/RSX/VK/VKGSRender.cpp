@@ -549,6 +549,14 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	_putenv_s("DZN_PSO_LIBRARY", pso_library.c_str()); // empty removes it (also from the process environment)
 #endif
 	rsx_log.notice("UWP: D3D12 PSO library: %s", pso_library.empty() ? "off" : pso_library);
+
+	// LocalState/no_shader_opt: shaders marked "do not optimize" (Dozen, get_module_flags), for the time the Xbox driver
+	// needs to compile them
+	const bool no_shader_opt = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "no_shader_opt");
+#ifdef _WIN32
+	_putenv_s("DZN_NO_SHADER_OPT", no_shader_opt ? "1" : "");
+#endif
+	rsx_log.notice("UWP: driver shader optimization: %s", no_shader_opt ? "off" : "on");
 #endif
 	// Initialize dependencies
 	g_fxo->need<rsx::dma_manager>();

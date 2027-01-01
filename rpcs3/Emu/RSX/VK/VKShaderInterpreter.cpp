@@ -673,6 +673,9 @@ namespace vk
 		base.state.set_depth_mask(true);
 		base.renderpass_key = vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM, depth_format);
 
+		// The driver forgets a shader with its last pipeline
+		std::vector<std::unique_ptr<glsl::program>> keep;
+
 		const auto run = [&](const char* name, u64 opt, const vk::pipeline_props& props)
 		{
 			if (thread_ctrl::state() == thread_state::aborting)
@@ -681,9 +684,10 @@ namespace vk
 			auto vs = build_vs(opt);
 			auto fs = build_fs(opt);
 			const u64 t = get_system_time();
-			const auto program = vk::get_pipe_compiler()->compile(props, vs->shader.get_handle(), fs->shader.get_handle(),
+			auto program = vk::get_pipe_compiler()->compile(props, vs->shader.get_handle(), fs->shader.get_handle(),
 				vk::pipe_compiler::COMPILE_INLINE | vk::pipe_compiler::SEPARATE_SHADER_OBJECTS, {}, vs->uniforms, fs->uniforms);
 			rsx_log.success("UWP interpreter bench: %s, options 0x%x: %.0f ms%s", name, opt, (get_system_time() - t) / 1000., program ? "" : " FAILED");
+			keep.push_back(std::move(program));
 		};
 
 		const u64 tex = COMPILER_OPT_ENABLE_TEXTURES, pack = COMPILER_OPT_ENABLE_PACKING, kil = COMPILER_OPT_ENABLE_KIL, flow = COMPILER_OPT_ENABLE_FLOW_CTRL, rop = COMPILER_OPT_ENABLE_ROP_REMAP;

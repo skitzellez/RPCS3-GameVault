@@ -424,7 +424,7 @@ namespace vk
 			"	uint shader_control;\n"
 			"	uint texture_control;\n"
 			"	uint reserved1;\n"
-			"	uint reserved2;\n"
+			"	uint program_length;\n"
 			"	uvec4 fp_instructions[];\n"
 			"};\n\n";
 

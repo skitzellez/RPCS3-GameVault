@@ -448,8 +448,13 @@ void main()
 
 	d3.end = false;
 
-	while (current_instruction >= 0 && current_instruction < 544) // NOTE: CEX can hold upto 544 instructions
+	// A program that never ends would hang the GPU
+	int steps_left = 2048;
+
+	while (current_instruction >= 0 && current_instruction < 544 && steps_left > 0) // NOTE: CEX can hold upto 544 instructions
 	{
+		steps_left--;
+
 		if (d3.end)
 		{
 			break;

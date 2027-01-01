@@ -577,8 +577,12 @@ void main()
 	}
 #endif
 
-	while (!inst.end)
+	// A program that never ends would hang the GPU
+	int steps_left = 2048;
+
+	while (!inst.end && steps_left > 0)
 	{
+		steps_left--;
 		ip += inst_length;
 		inst_length = 1;
 
@@ -603,6 +607,14 @@ void main()
 				loop_end_addr = -1;
 				loop_start_addr = -1;
 			}
+		}
+#endif
+
+#ifdef VULKAN
+		// A jump to the end of the program (ENDIF as the last thing in it) is the end
+		if (program_length != 0u && uint(ip) >= program_length)
+		{
+			break;
 		}
 #endif
 

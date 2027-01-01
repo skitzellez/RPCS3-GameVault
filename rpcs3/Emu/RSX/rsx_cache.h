@@ -392,8 +392,6 @@ namespace rsx
 					{
 						entries.resize(room);
 						entry_count = room;
-						dlg->set_limit(0, entry_count);
-						dlg->set_limit(1, entry_count);
 					}
 					rsx_log.notice("UWP: building %u saved pipelines before the game starts (it lost much play time to them before)", entry_count);
 					m_uwp_build_first_until = get_system_time() + 120'000'000;

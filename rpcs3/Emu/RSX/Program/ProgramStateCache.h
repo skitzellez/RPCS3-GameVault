@@ -219,6 +219,11 @@ protected:
 	binary_to_fragment_program m_fragment_shader_cache;
 	std::unordered_map<pipeline_key, pipeline_storage_type, pipeline_key_hash, pipeline_key_compare> m_storage;
 
+#ifdef RPCS3_UWP
+	// Every pipeline asked for, by its two programs (see uwp_find_near)
+	std::unordered_map<u64, std::vector<pipeline_key>> m_uwp_same_programs;
+#endif
+
 	decompiler_callback_t notify_pipeline_compiled;
 
 	vertex_program_type __null_vertex_program;
@@ -362,6 +367,9 @@ public:
 
 			// Insert a placeholder if the key still doesn't exist to avoid re-linking of the same pipeline
 			m_storage[key] = std::move(__null_pipeline_handle);
+#ifdef RPCS3_UWP
+			m_uwp_same_programs[(u64{key.vertex_program_id} << 32) | key.fragment_program_id].push_back(key);
+#endif
 		}
 
 		rsx_log.notice("Add program (vp id = %d, fp id = %d)", vertex_program.id, fragment_program.id);
@@ -439,6 +447,46 @@ public:
 		{
 			m_storage.erase(I);
 		}
+	}
+#endif
+
+#ifdef RPCS3_UWP
+	// A finished pipeline of the same two programs whose state differs least. compare(wanted, other) returns how much
+	// (negative = cannot stand in). nullptr = none; known = how many states of these programs were asked for so far.
+	template <typename Compare>
+	pipeline_type* uwp_find_near(const vertex_program_type& vertex_program, const fragment_program_type& fragment_program, const pipeline_properties& wanted, Compare&& compare, usz& known, int& best)
+	{
+		known = 0;
+		best = -1;
+		pipeline_type* found = nullptr;
+		reader_lock lock(m_pipeline_mutex);
+		const auto list = m_uwp_same_programs.find((u64{vertex_program.id} << 32) | fragment_program.id);
+		if (list == m_uwp_same_programs.end())
+		{
+			return nullptr;
+		}
+		known = list->second.size();
+		// The newest first, and not more than 64: a state that changes every frame can make thousands
+		usz looked = 0;
+		for (auto it = list->second.rbegin(); it != list->second.rend() && looked < 64; ++it, ++looked)
+		{
+			const int diff = compare(wanted, it->properties);
+			if (diff < 0 || (found && diff >= best))
+			{
+				continue;
+			}
+			if (const auto I = m_storage.find(*it); I != m_storage.end() && I->second)
+			{
+				found = I->second.get();
+				best = diff;
+				if (!diff) break;
+			}
+		}
+		if (found)
+		{
+			found->uwp_last_use = get_system_time();
+		}
+		return found;
 	}
 #endif
 

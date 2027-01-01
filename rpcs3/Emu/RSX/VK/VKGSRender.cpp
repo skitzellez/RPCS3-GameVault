@@ -39,6 +39,38 @@ namespace vk { bool g_uwp_cb_ring_long = false; } // LocalState/cb_ring_long
 #ifdef RPCS3_UWP
 static u32 g_uwp_tiny_target_wait = 64 * 64; // pixels, see load_program()
 static bool g_uwp_exact_bias = false; // test switch exact_bias: depth bias not rounded
+static bool g_uwp_near_pipe = true; // test switch near_off: a draw whose pipeline is not ready is always skipped
+
+// How much the state of another pipeline of the same programs differs; negative = it cannot stand in.
+// 1 = only image layouts, 2 = + rasterizer, 4 = + depth/stencil, 8 = + blending
+static int uwp_near_diff(const vk::pipeline_props& a, const vk::pipeline_props& b)
+{
+	if (vk::get_renderpass_format_key(a.renderpass_key) != vk::get_renderpass_format_key(b.renderpass_key) ||
+		vk::renderpass_has_input_attachments(a.renderpass_key) != vk::renderpass_has_input_attachments(b.renderpass_key) ||
+		std::memcmp(&a.state.ia, &b.state.ia, sizeof(a.state.ia)) ||
+		a.state.cs.attachmentCount != b.state.cs.attachmentCount ||
+		a.state.ms.rasterizationSamples != b.state.ms.rasterizationSamples)
+	{
+		return -1;
+	}
+	int diff = a.renderpass_key != b.renderpass_key ? 1 : 0;
+	if (std::memcmp(&a.state.rs, &b.state.rs, sizeof(a.state.rs))) diff |= 2;
+	if (std::memcmp(&a.state.ds, &b.state.ds, sizeof(a.state.ds)))
+	{
+		// Writing depth where the game does not (or the other way around) would hide other things
+		if (a.state.ds.depthWriteEnable != b.state.ds.depthWriteEnable || a.state.ds.depthTestEnable != b.state.ds.depthTestEnable || a.state.ds.stencilTestEnable != b.state.ds.stencilTestEnable)
+			return -1;
+		diff |= 4;
+	}
+	for (u32 i = 0; i < a.state.cs.attachmentCount; i++)
+	{
+		const auto &x = a.state.att_state[i], &y = b.state.att_state[i];
+		if (!std::memcmp(&x, &y, sizeof(x))) continue;
+		if (x.blendEnable != y.blendEnable || x.colorWriteMask != y.colorWriteMask) return -1;
+		diff |= 8;
+	}
+	return diff;
+}
 #endif
 
 namespace vk
@@ -571,6 +603,7 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	rsx_log.notice("UWP: driver shader optimization: %s", no_shader_opt ? "off" : "on");
 	{
 		g_uwp_exact_bias = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "exact_bias");
+		g_uwp_near_pipe = g_uwp_rsx_flag_dir.empty() || !fs::is_file(g_uwp_rsx_flag_dir + "near_off");
 		// Another size in pixels for the test switch tiny_wait (0 = off)
 		if (fs::file f; !g_uwp_rsx_flag_dir.empty() && f.open(g_uwp_rsx_flag_dir + "tiny_wait"))
 		{
@@ -2479,6 +2512,38 @@ bool VKGSRender::load_program()
 		}
 		if (uwp_t0)
 			uwp_handoff_rsx_program(get_system_time() - uwp_t0);
+
+		// Draws whose pipeline is still being built, by what is missing (one line every 10 s)
+		{
+			static u64 s_from = 0;
+			static u32 s_all = 0, s_missing = 0, s_new_pair = 0, s_far = 0, s_near[16]{}, s_tiny = 0;
+			s_all++;
+			if (!m_program && m_vertex_prog && m_fragment_prog)
+			{
+				usz known = 0;
+				int diff = -1;
+				const auto near_pipe = m_prog_buffer->uwp_find_near(*m_vertex_prog, *m_fragment_prog, m_pipeline_properties, uwp_near_diff, known, diff);
+				s_missing++;
+				s_tiny += m_draw_fbo && m_draw_fbo->width() * m_draw_fbo->height() <= 64 * 64;
+				if (near_pipe) s_near[diff & 15]++;
+				else if (known > 1) s_far++;
+				else s_new_pair++;
+				if (near_pipe && g_uwp_near_pipe) m_program = near_pipe;
+			}
+			if (const u64 now = get_system_time(); now - s_from > 10'000'000)
+			{
+				if (s_missing)
+				{
+					u32 raster = s_near[2] + s_near[3], depth = s_near[4] + s_near[5] + s_near[6] + s_near[7], blend = 0;
+					for (u32 i = 8; i < 16; i++) blend += s_near[i];
+					rsx_log.success("UWP missing pipelines: %u of %u programs set (%.2f%%) | new programs %u, other state too different %u | near one ready: layout only %u, raster %u, depth %u, blend %u (%s) | tiny targets %u",
+						s_missing, s_all, 100. * s_missing / s_all, s_new_pair, s_far, s_near[0] + s_near[1], raster, depth, blend, g_uwp_near_pipe ? "used" : "not used", s_tiny);
+				}
+				s_from = now;
+				s_all = s_missing = s_new_pair = s_far = s_tiny = 0;
+				std::memset(s_near, 0, sizeof(s_near));
+			}
+		}
 #endif
 
 		vk::leave_uninterruptible();

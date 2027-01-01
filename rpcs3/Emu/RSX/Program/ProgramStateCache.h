@@ -383,6 +383,10 @@ public:
 
 				std::lock_guard lock(m_pipeline_mutex);
 				auto& pipe_result = m_storage[key];
+#ifdef RPCS3_UWP
+				// Built by uwp_build_now meanwhile: that one may be in use, the caller drops this one
+				if (!pipe_result)
+#endif
 				pipe_result = std::move(pipeline);
 #ifdef RPCS3_UWP
 				pipe_result->uwp_last_use = get_system_time();
@@ -401,6 +405,10 @@ public:
 
 				std::lock_guard lock(m_pipeline_mutex);
 				auto& pipe_result = m_storage[key];
+#ifdef RPCS3_UWP
+				// Built by uwp_build_now meanwhile: that one may be in use, the caller drops this one
+				if (!pipe_result)
+#endif
 				pipe_result = std::move(pipeline);
 #ifdef RPCS3_UWP
 				pipe_result->uwp_last_use = get_system_time();
@@ -419,6 +427,20 @@ public:
 
 		return { result, &vertex_program, &fragment_program };
 	}
+
+#ifdef RPCS3_UWP
+	// The pipeline of these two programs still waits in the queue of the background workers: the next
+	// get_graphics_pipeline() builds it itself
+	void uwp_build_now(const vertex_program_type& vertex_program, const fragment_program_type& fragment_program, const pipeline_properties& properties)
+	{
+		const pipeline_key key = { vertex_program.id, fragment_program.id, properties };
+		std::lock_guard lock(m_pipeline_mutex);
+		if (const auto I = m_storage.find(key); I != m_storage.end() && !I->second)
+		{
+			m_storage.erase(I);
+		}
+	}
+#endif
 
 	void fill_fragment_constants_buffer(std::span<f32> dst_buffer, const fragment_program_type& fragment_program, const RSXFragmentProgram& rsx_prog, bool sanitize = false) const
 	{

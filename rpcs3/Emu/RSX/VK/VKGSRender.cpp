@@ -2434,7 +2434,7 @@ bool VKGSRender::load_program()
 		// average brightness / exposure steps whose result is used again in the next frame: one skipped draw leaves garbage
 		// in them for good and the whole 3D picture stays black (Ken's Rage, upstream #13707). They are few, so the wait is
 		// short; waiting for every pipeline ("Legacy Recompiler") stands still for 11 s there and the console closes the
-		// app. At most 4 s of waiting in any 8 s (a long stop ends the app), and never again after 3 that did not get ready.
+		// app. At most about 3 s of waiting in any 8 s (a long stop ends the app), and never again after 3 that did not get ready.
 		static u64 s_wait_window = 0, s_waited = 0;
 		static u32 s_wait_failed = 0;
 		const bool must_draw = allow_async && g_uwp_tiny_target_wait && m_draw_fbo &&
@@ -2447,7 +2447,7 @@ bool VKGSRender::load_program()
 				s_wait_window = wait_t0;
 				s_waited = 0;
 			}
-			allow_async = s_waited >= 4'000'000;
+			allow_async = s_waited >= 2'500'000;
 		}
 #endif
 
@@ -2463,10 +2463,10 @@ bool VKGSRender::load_program()
 #ifdef RPCS3_UWP
 		if (must_draw)
 		{
-			// Already in the queue of the background workers: wait for them
-			while (!m_program && !allow_async && !Emu.IsStopped() && get_system_time() - wait_t0 + s_waited < 4'000'000)
+			// Already in the queue of the background workers, which can take many seconds: build it here
+			if (!m_program && !allow_async && m_vertex_prog && m_fragment_prog)
 			{
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				m_prog_buffer->uwp_build_now(*m_vertex_prog, *m_fragment_prog, m_pipeline_properties);
 				std::tie(m_program, m_vertex_prog, m_fragment_prog) = m_prog_buffer->get_graphics_pipeline(
 					&m_ctx->program.cache_hint, vertex_program, fragment_program, m_pipeline_properties, false, true);
 			}

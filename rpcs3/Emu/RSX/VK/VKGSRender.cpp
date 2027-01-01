@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "../Overlays/overlay_compile_notification.h"
 #include "../Overlays/Shaders/shader_loading_dialog_native.h"
+#include <unordered_set>
 
 #include "VKAsyncScheduler.h"
 #include "VKCommandStream.h"
@@ -38,7 +39,28 @@ namespace vk { bool g_uwp_cb_ring_long = false; } // LocalState/cb_ring_long
 
 #ifdef RPCS3_UWP
 static u32 g_uwp_tiny_target_wait = 0; // pixels, see load_program()
-static bool g_uwp_exact_bias = true; // test switch round_bias: depth bias rounded (fewer pipelines, but black pieces of terrain)
+static bool g_uwp_exact_bias = true; // false = depth bias rounded: after many different values (uwp_note_bias), or test switch round_bias
+static bool g_uwp_never_round_bias = false; // test switch exact_bias
+static std::unordered_set<u64> g_uwp_biases; // the different ones of this game
+
+// Depth bias is pipeline state here. Most games use a few values, those stay exact. A game that changes it a little every
+// frame (shadows in Ken's Rage) would need new pipelines without end, so from the 65th value on it is rounded.
+static void uwp_note_bias(f32 bias, f32 scale)
+{
+	if (!g_uwp_exact_bias || g_uwp_never_round_bias)
+	{
+		return;
+	}
+
+	g_uwp_biases.insert(u64{std::bit_cast<u32>(bias)} << 32 | std::bit_cast<u32>(scale));
+
+	if (g_uwp_biases.size() > 64)
+	{
+		g_uwp_exact_bias = false;
+		g_uwp_biases.clear();
+		rsx_log.success("UWP: many different depth biases, rounded from now on");
+	}
+}
 namespace vk { extern bool g_uwp_interp_bench; } // VKShaderInterpreter.cpp
 static bool g_uwp_near_pipe = true; // test switch near_off: a draw whose pipeline is not ready is always skipped
 
@@ -55,7 +77,23 @@ static int uwp_near_diff(const vk::pipeline_props& a, const vk::pipeline_props& 
 		return -1;
 	}
 	int diff = a.renderpass_key != b.renderpass_key ? 1 : 0;
-	if (std::memcmp(&a.state.rs, &b.state.rs, sizeof(a.state.rs))) diff |= 2;
+	int bias = 0;
+	if (std::memcmp(&a.state.rs, &b.state.rs, sizeof(a.state.rs)))
+	{
+		auto rs = a.state.rs;
+		rs.depthBiasConstantFactor = b.state.rs.depthBiasConstantFactor;
+		rs.depthBiasSlopeFactor = b.state.rs.depthBiasSlopeFactor;
+		if (std::memcmp(&rs, &b.state.rs, sizeof(rs)))
+		{
+			diff |= 2;
+		}
+		else
+		{
+			// Only another depth bias: how far apart, in 1/256
+			const auto apart = [](f32 x, f32 y) { return x == y ? 0.f : std::min(std::abs(x - y) / std::max(std::abs(x), std::abs(y)), 1.f); };
+			bias = 1 + static_cast<int>(254.f * std::max(apart(a.state.rs.depthBiasConstantFactor, b.state.rs.depthBiasConstantFactor), apart(a.state.rs.depthBiasSlopeFactor, b.state.rs.depthBiasSlopeFactor)));
+		}
+	}
 	if (std::memcmp(&a.state.ds, &b.state.ds, sizeof(a.state.ds)))
 	{
 		// Writing depth where the game does not (or the other way around) would hide other things
@@ -70,7 +108,8 @@ static int uwp_near_diff(const vk::pipeline_props& a, const vk::pipeline_props& 
 		if (x.blendEnable != y.blendEnable || x.colorWriteMask != y.colorWriteMask) return -1;
 		diff |= 8;
 	}
-	return diff;
+	// 0 to 1023 = the same but for layouts and the depth bias (bits 4 and up), from 4096 on other states differ
+	return (diff > 1 ? 4096 : 0) + (bias << 4) + diff;
 }
 #endif
 
@@ -382,6 +421,8 @@ namespace vk
 		// Depth bias is pipeline state here (VKPipelineCompiler.cpp), as vkCmdSetDepthBias would set it.
 		if (g_uwp_static_pipeline_state && raster.poly_offset_fill_enabled)
 		{
+			uwp_note_bias(raster.poly_offset_bias, raster.poly_offset_scale);
+
 			// Rounded to 16 steps per power of two (at most 3% off, the usual values stay as they are): a game that
 			// changes it a little every frame (shadows in Ken's Rage) made a new pipeline each time, 1749 in one fight,
 			// and the draw was skipped until it was built.
@@ -604,6 +645,8 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	rsx_log.notice("UWP: driver shader optimization: %s", no_shader_opt ? "off" : "on");
 	{
 		g_uwp_exact_bias = g_uwp_rsx_flag_dir.empty() || !fs::is_file(g_uwp_rsx_flag_dir + "round_bias");
+		g_uwp_never_round_bias = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "exact_bias");
+		g_uwp_biases.clear();
 		vk::g_uwp_interp_bench = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_bench");
 		g_uwp_near_pipe = g_uwp_rsx_flag_dir.empty() || !fs::is_file(g_uwp_rsx_flag_dir + "near_off");
 		// Another size in pixels for the test switch tiny_wait (0 = off)
@@ -2539,7 +2582,7 @@ bool VKGSRender::load_program()
 		// Draws whose pipeline is still being built, by what is missing (one line every 10 s)
 		{
 			static u64 s_from = 0;
-			static u32 s_all = 0, s_missing = 0, s_new_pair = 0, s_far = 0, s_near[16]{}, s_tiny = 0;
+			static u32 s_all = 0, s_missing = 0, s_new_pair = 0, s_far = 0, s_near[16]{}, s_tiny = 0, s_bias = 0;
 			s_all++;
 			if (!m_program && m_vertex_prog && m_fragment_prog)
 			{
@@ -2548,11 +2591,12 @@ bool VKGSRender::load_program()
 				const auto near_pipe = m_prog_buffer->uwp_find_near(*m_vertex_prog, *m_fragment_prog, m_pipeline_properties, uwp_near_diff, known, diff);
 				s_missing++;
 				s_tiny += m_draw_fbo && m_draw_fbo->width() * m_draw_fbo->height() <= 64 * 64;
-				if (near_pipe) s_near[diff & 15]++;
+				if (near_pipe && diff > 15 && diff < 4096) s_bias++;
+				else if (near_pipe) s_near[diff & 15]++;
 				else if (known > 1) s_far++;
 				else s_new_pair++;
-				// Only other image layouts: the same pipeline in all that matters
-				if (near_pipe && diff <= 1 && g_uwp_near_pipe) m_program = near_pipe;
+				// Only other image layouts (the same pipeline in all that matters), or a depth bias at most a quarter off
+				if (near_pipe && diff < (64 << 4) && g_uwp_near_pipe) m_program = near_pipe;
 			}
 			if (const u64 now = get_system_time(); now - s_from > 10'000'000)
 			{
@@ -2560,11 +2604,11 @@ bool VKGSRender::load_program()
 				{
 					u32 raster = s_near[2] + s_near[3], depth = s_near[4] + s_near[5] + s_near[6] + s_near[7], blend = 0;
 					for (u32 i = 8; i < 16; i++) blend += s_near[i];
-					rsx_log.success("UWP missing pipelines: %u of %u programs set (%.2f%%) | new programs %u, other state too different %u | near one ready: layout only %u, raster %u, depth %u, blend %u (%s) | tiny targets %u",
-						s_missing, s_all, 100. * s_missing / s_all, s_new_pair, s_far, s_near[0] + s_near[1], raster, depth, blend, g_uwp_near_pipe ? "used" : "not used", s_tiny);
+					rsx_log.success("UWP missing pipelines: %u of %u programs set (%.2f%%) | new programs %u, other state too different %u | near one ready: layout only %u, depth bias only %u, raster %u, depth %u, blend %u (%s) | tiny targets %u",
+						s_missing, s_all, 100. * s_missing / s_all, s_new_pair, s_far, s_near[0] + s_near[1], s_bias, raster, depth, blend, g_uwp_near_pipe ? "used" : "not used", s_tiny);
 				}
 				s_from = now;
-				s_all = s_missing = s_new_pair = s_far = s_tiny = 0;
+				s_all = s_missing = s_new_pair = s_far = s_tiny = s_bias = 0;
 				std::memset(s_near, 0, sizeof(s_near));
 			}
 		}

@@ -1049,6 +1049,11 @@ namespace vk
 		key.compiler_opt = COMPILER_OPT_ENABLE_TEXTURES | COMPILER_OPT_ENABLE_KIL | COMPILER_OPT_ENABLE_ROP_REMAP | COMPILER_OPT_ENABLE_FLOW_CTRL | COMPILER_OPT_ENABLE_PACKING;
 		key.properties = properties;
 		key.properties.state.cs.pAttachments = nullptr;
+
+		// Close is good enough for the moment it is used
+		const auto rounded = [](f32 value) { return std::bit_cast<f32>((std::bit_cast<u32>(value) + (1u << 18)) & ~((1u << 19) - 1)); };
+		key.properties.state.rs.depthBiasConstantFactor = rounded(properties.state.rs.depthBiasConstantFactor);
+		key.properties.state.rs.depthBiasSlopeFactor = rounded(properties.state.rs.depthBiasSlopeFactor);
 		key.properties.renderpass_key = vk::get_renderpass_format_key(properties.renderpass_key);
 
 		if (fp_ctrl & RSX_SHADER_CONTROL_ALPHA_TEST)

@@ -135,7 +135,7 @@ extern bool g_uwp_deferred_shader_compile; // VKProgramPipeline.cpp
 extern u32 g_uwp_pipeline_limit; // VKPresent.cpp
 extern bool g_uwp_static_pipeline_state; // VKPipelineCompiler.cpp
 extern std::string g_uwp_rsx_flag_dir; // VKPipelineCompiler.cpp
-namespace vk { void uwp_quick_save_pipeline_cache(); } // VKPipelineCompiler.cpp
+namespace vk { void uwp_quick_save_pipeline_cache(unsigned int max_wait_ms); } // VKPipelineCompiler.cpp
 extern bool g_uwp_pso_library; // VKPipelineCompiler.cpp
 extern bool g_uwp_shader_bg_load; extern u32 g_uwp_shader_bg_workers; // VKPipelineCompiler.cpp, used in rsx_cache.h
 extern bool g_uwp_shader_bg_yield, g_uwp_shader_bg_cap, g_uwp_shader_demand_first; // VKPipelineCompiler.cpp
@@ -3256,7 +3256,7 @@ namespace
 			CloseHandle(CreateThread(nullptr, 1024 * 1024, xaml_render_thread, nullptr, 0, nullptr));
 		};
 		h.poll_overlay = [](uwp_xaml::overlay_state& ov) { fill_overlay_state(ov); };
-		h.suspending = []() { uwp_frontend::suspend_game(); vk::uwp_quick_save_pipeline_cache(); uwp_telemetry::on_suspend(); };
+		h.suspending = []() { uwp_frontend::suspend_game(); vk::uwp_quick_save_pipeline_cache(1500); uwp_telemetry::on_suspend(); };
 		h.resuming = []() { uwp_frontend::resume_game(); uwp_telemetry::on_resume(); };
 		// An empty LocalState/system_styles file keeps the standard (Windows 10) control styles.
 		h.winui_styles = !fs::is_file(get_local_state_dir() + "system_styles");

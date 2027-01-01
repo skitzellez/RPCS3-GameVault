@@ -146,41 +146,100 @@ namespace vk
 		return {};
 	}
 
-	// Any thread, also while the console suspends the app
-	void uwp_quick_save_pipeline_cache()
+	static atomic_t<bool> g_uwp_quick_writing{false}; // one quick save at a time; its file is written without any lock
+
+	// In pieces, each one on the drive before the next: one write of 8 MB and more took minutes on the Xbox, on the console's own
+	// drive as well (323 s in WipEout HD Fury, never done in Bad Company 2, 12-31), and a stuck one also keeps the app from ending.
+	static bool uwp_write_in_pieces(const fs::file& out, const std::vector<u8>& data, u64& slowest)
 	{
-		std::lock_guard lock(g_uwp_cache_use);
+		constexpr usz piece = 256 * 1024;
 
-		const u64 count = g_uwp_pipelines_created;
-		if (!g_pipeline_cache || g_uwp_pipeline_cache_path.empty() || count == g_uwp_pipelines_quick_saved || count == g_uwp_pipelines_saved)
-			return;
+		for (usz at = 0; at < data.size(); at += piece)
+		{
+			const u64 start = get_system_time();
+			const usz size = std::min(piece, data.size() - at);
+			if (out.write(data.data() + at, size) != size)
+				return false;
+			out.sync();
+			slowest = std::max(slowest, get_system_time() - start);
+		}
 
+		return true;
+	}
+
+	// Any thread, also while the console suspends the app. The file is written by a thread of its own and nobody waits longer
+	// than max_wait_ms for it: in 0.1.35.1889 a close waited for a stuck write and RPCS3 hung.
+	void uwp_quick_save_pipeline_cache(u32 max_wait_ms)
+	{
 		const u64 start = get_system_time();
-		const std::string path = g_uwp_pipeline_cache_local.empty() ? g_uwp_pipeline_cache_path : g_uwp_pipeline_cache_local;
-		const std::string tmp = path + ".new";
-		const std::vector<u8> data = uwp_get_pipeline_cache_data();
+		const auto wait = [&]()
+		{
+			while (g_uwp_quick_writing && get_system_time() - start < max_wait_ms * 1000ull)
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		};
+
+		if (g_uwp_quick_writing.exchange(true))
+		{
+			wait();
+			return;
+		}
+
+		u64 count = 0;
+		std::string path;
+		std::vector<u8> data;
+		bool is_cache_file = false;
+		{
+			std::lock_guard lock(g_uwp_cache_use);
+
+			count = g_uwp_pipelines_created;
+			if (g_pipeline_cache && !g_uwp_pipeline_cache_path.empty() && count != g_uwp_pipelines_quick_saved && count != g_uwp_pipelines_saved)
+			{
+				is_cache_file = g_uwp_pipeline_cache_local.empty();
+				path = is_cache_file ? g_uwp_pipeline_cache_path : g_uwp_pipeline_cache_local;
+				data = uwp_get_pipeline_cache_data();
+			}
+		}
+
 		if (data.empty())
-			return;
-
-		bool written = false;
-		if (fs::file out{tmp, fs::rewrite})
 		{
-			written = out.write(data.data(), data.size()) == data.size();
-		}
-
-		if (written && fs::rename(tmp, path, true))
-		{
-			g_uwp_pipelines_quick_saved = count;
-			if (g_uwp_pipeline_cache_local.empty())
-				g_uwp_pipelines_saved = count;
-			rsx_log.notice("UWP: quick save of the pipeline cache (%u KB, %u pipelines made this session) in %.0f ms", data.size() >> 10, count, (get_system_time() - start) / 1000.);
+			g_uwp_quick_writing = false;
 			return;
 		}
 
-		fs::remove_file(tmp);
-		static atomic_t<u32> s_said = 0;
-		if (s_said++ < 3)
-			rsx_log.warning("UWP: quick save of the pipeline cache failed (%s)", fs::g_tls_error);
+		std::thread([data = std::move(data), count, start, path, is_cache_file]()
+		{
+			const std::string tmp = path + ".new";
+			u64 slowest = 0;
+			bool written = false;
+			if (fs::file out{tmp, fs::rewrite})
+			{
+				written = uwp_write_in_pieces(out, data, slowest);
+			}
+
+			// A full save may have overtaken this one
+			const bool old = g_uwp_pipelines_saved >= count;
+			if (written && !old && fs::rename(tmp, path, true))
+			{
+				g_uwp_pipelines_quick_saved = count;
+				if (is_cache_file)
+					g_uwp_pipelines_saved = count;
+				const u64 took = get_system_time() - start;
+				(took >= 5'000'000 ? rsx_log.warning : rsx_log.notice)("UWP: quick save of the pipeline cache (%u KB, %u pipelines made this session) in %.0f ms, slowest piece %.0f ms",
+					data.size() >> 10, count, took / 1000., slowest / 1000.);
+			}
+			else
+			{
+				const fs::error why = fs::g_tls_error;
+				fs::remove_file(tmp);
+				static atomic_t<u32> s_said = 0;
+				if (!old && s_said++ < 3)
+					rsx_log.warning("UWP: quick save of the pipeline cache failed (%s)", why);
+			}
+
+			g_uwp_quick_writing = false;
+		}).detach();
+
+		wait();
 	}
 
 	static void uwp_write_pipeline_cache(const std::vector<u8>& data, u64 count, u64 start, u64 got, const std::string& path)
@@ -191,7 +250,8 @@ namespace vk
 		bool written = false;
 		if (fs::file out{tmp, fs::rewrite})
 		{
-			written = out.write(data.data(), data.size()) == data.size();
+			u64 slowest = 0;
+			written = uwp_write_in_pieces(out, data, slowest);
 		}
 		if (!written)
 		{
@@ -743,7 +803,7 @@ namespace vk
 
 						if (const u64 since = get_system_time() - last_quick; now_count != g_uwp_pipelines_quick_saved && ((quiet && since >= 60'000'000) || since >= 180'000'000))
 						{
-							uwp_quick_save_pipeline_cache();
+							uwp_quick_save_pipeline_cache(0);
 							last_quick = get_system_time();
 						}
 
@@ -814,7 +874,10 @@ namespace vk
 #ifdef RPCS3_UWP
 		if (g_uwp_cache_saver)
 		{
-			uwp_quick_save_pipeline_cache();
+			uwp_quick_save_pipeline_cache(1500);
+			const bool quick_stuck = g_uwp_quick_writing && g_uwp_pipeline_cache_local.empty();
+			if (g_uwp_quick_writing)
+				rsx_log.warning("UWP: the quick save of the pipeline cache is slow to write; the stop goes on and it finishes in the background");
 			const u64 stop_start = get_system_time();
 			const u32 phase = g_uwp_saver_phase;
 			rsx_log.notice("UWP: stopping the pipeline cache saver (%s for %.0f ms)", uwp_saver_phase_name(phase), (stop_start - g_uwp_saver_phase_since) / 1000.);
@@ -846,7 +909,7 @@ namespace vk
 
 			// Not again when the saver already wrote everything: the stop waits for this save. Not either
 			// while a write still hangs: this one would wait on the same drive.
-			if (!left_running && g_pipeline_cache && g_uwp_pipelines_created != g_uwp_pipelines_saved)
+			if (!left_running && !quick_stuck && g_pipeline_cache && g_uwp_pipelines_created != g_uwp_pipelines_saved)
 				uwp_save_pipeline_cache(true);
 		}
 #endif

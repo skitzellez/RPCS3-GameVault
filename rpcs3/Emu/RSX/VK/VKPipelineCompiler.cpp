@@ -27,6 +27,8 @@ bool g_uwp_static_pipeline_state = true;
 
 // Game Vault draw-state test switches (VKPipelineCompiler.h)
 std::string g_uwp_rsx_flag_dir;
+bool g_uwp_lean_fs = false; // test: pixel shaders without the texture format code (wrong colours)
+bool g_uwp_lean_vs = false; // vertex inputs read in one loop instead of one copy of the code per input
 bool g_gv_nocull = false, g_gv_nodepth = false, g_gv_noclamp = false;
 
 // Dozen keeps the SPIR-V -> DXIL translation of every pipeline in the VkPipelineCache, which RPCS3

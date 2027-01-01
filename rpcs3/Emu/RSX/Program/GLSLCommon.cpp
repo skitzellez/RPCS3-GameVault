@@ -7,6 +7,10 @@
 #include "Emu/RSX/gcm_enums.h"
 #include "Utilities/StrFmt.h"
 
+#ifdef RPCS3_UWP
+extern bool g_uwp_lean_fs; // VKPipelineCompiler.cpp
+#endif
+
 namespace program_common
 {
 	template <typename T>
@@ -516,7 +520,11 @@ namespace glsl
 				enabled_options.push_back("_ENABLE_TEXTURE_ALPHA_KILL");
 			}
 
+#ifdef RPCS3_UWP
+			if (props.require_color_format_convert && !g_uwp_lean_fs)
+#else
 			if (props.require_color_format_convert)
+#endif
 			{
 				enabled_options.push_back("_ENABLE_FORMAT_CONVERSION");
 			}

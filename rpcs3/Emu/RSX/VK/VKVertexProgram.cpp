@@ -81,6 +81,9 @@ void VKVertexDecompilerThread::insertHeader(std::stringstream& OS)
 		"#extension GL_EXT_scalar_block_layout : require\n"
 		"#extension GL_EXT_uniform_buffer_unsized_array : require\n"
 		"#extension GL_ARB_separate_shader_objects : enable\n\n";
+#ifdef RPCS3_UWP
+	OS << "#extension GL_EXT_control_flow_attributes : require\n\n"; // [[dont_unroll]]
+#endif
 
 	// When ARB_shader_draw_paramaters is available, repurpose the instance base index register to carry the draw parameters index
 	const bool use_base_instance = vk::g_render_device->get_shader_draw_parameters_support();
@@ -439,6 +442,29 @@ void VKVertexDecompilerThread::insertMainStart(std::stringstream& OS)
 		}
 	}
 
+#ifdef RPCS3_UWP
+	// RPCS3 for Game Vault: read_location is a lot of code and the Xbox driver compiles slowly, so it is in the shader once
+	std::string uwp_names, uwp_locations;
+	int uwp_count = 0;
+	if (g_uwp_lean_vs)
+	{
+		for (const ParamType& PT : m_parr.params[PF_PARAM_IN])
+		{
+			for (const ParamItem& PI : PT.items)
+			{
+				fmt::append(uwp_names, "	vec4 %s = uwp_in[%d];\n", PI.name, uwp_count);
+				fmt::append(uwp_locations, "%s%d", uwp_count++ ? ", " : "", PI.location);
+			}
+		}
+	}
+	if (uwp_count > 1)
+	{
+		OS << fmt::format("	const int uwp_locations[%d] = int[%d](%s);\n	vec4 uwp_in[%d];\n"
+			"	[[dont_unroll]] for (int uwp_i = 0; uwp_i < %d; uwp_i++) uwp_in[uwp_i] = read_location(uwp_locations[uwp_i]);\n",
+			uwp_count, uwp_count, uwp_locations, uwp_count, uwp_count) << uwp_names;
+	}
+	else
+#endif
 	for (const ParamType& PT : m_parr.params[PF_PARAM_IN])
 	{
 		for (const ParamItem& PI : PT.items)

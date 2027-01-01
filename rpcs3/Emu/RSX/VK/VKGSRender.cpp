@@ -557,6 +557,12 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	_putenv_s("DZN_NO_SHADER_OPT", no_shader_opt ? "1" : "");
 #endif
 	rsx_log.notice("UWP: driver shader optimization: %s", no_shader_opt ? "off" : "on");
+	{
+		extern bool g_uwp_lean_fs, g_uwp_lean_vs;
+		g_uwp_lean_fs = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "lean_fs");
+		g_uwp_lean_vs = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "lean_vs");
+		rsx_log.notice("UWP: lean shaders: pixel %d, vertex %d", g_uwp_lean_fs, g_uwp_lean_vs);
+	}
 #endif
 	// Initialize dependencies
 	g_fxo->need<rsx::dma_manager>();

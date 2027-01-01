@@ -801,6 +801,33 @@ void uwp_append_game_patches(patch_engine& engine, const std::string& title_id)
 			level >= 2 ? "motion blur and depth of field" : "motion blur", ::size32(words));
 	}
 
+	// LocalState/tm_postfx_skip (test): hex mask of the SpuPostFX thread's stage calls (0x657d1c-0x657d94) that always get
+	// 0 = "nothing new this frame" instead of the flag in r28 ("ori r4,r28,0" -> "li r4,0"); bit 0 = first call
+	if (fs::file f{g_uwp_chain_dir + "tm_postfx_skip"})
+	{
+		const u32 mask = std::strtoul(f.to_string().c_str(), nullptr, 16);
+		static constexpr u32 calls[] = {0x657d20, 0x657d30, 0x657d3c, 0x657d48, 0x657d54, 0x657d60, 0x657d6c, 0x657d78, 0x657d84, 0x657d90};
+		patch_engine::patch_info info;
+		info.description = "Game Vault: post-processing stages skipped (test)";
+		info.author = "Game Vault";
+		info.patch_version = "1.0";
+		info.titles["Twisted Metal"][title_id]["All"].enabled = true;
+		for (u32 i = 0; i < std::size(calls); i++)
+		{
+			if (!(mask >> i & 1))
+				continue;
+			patch_engine::patch_data data;
+			data.type = patch_type::be32;
+			data.offset = calls[i];
+			data.original_offset = fmt::format("0x%08x", calls[i]);
+			data.original_value = "0x38800000";
+			data.value.long_value = 0x38800000;
+			info.data_list.push_back(std::move(data));
+		}
+		sys_log.always()("UWP: Twisted Metal: PostFx stages skipped, mask 0x%x", mask);
+		engine.append_builtin(title_id + "-PPU-424b7d9815818fceff287387f84a8f92e27a1230", std::move(info));
+	}
+
 	// LocalState/tm_postfx_lite holding 1 (test, off by default): the largest post-processing pass that is always on runs
 	// every second frame. The SpuPostFX thread calls ten stages a frame; with level 2 above, sampling showed the rest of
 	// the SPU time in these (share of all post-processing SPU time before the blur was removed): 0x654b18 18% (job

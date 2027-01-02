@@ -419,6 +419,7 @@ namespace vk
 
 			using bits = rsx::texture_control_bits;
 			builder << "#define WITH_TEXEL_CONVERSION\n"
+				"#define CLAMP_COORDS_BIT " << static_cast<u32>(bits::CLAMP_TEXCOORDS_BIT) << "\n"
 				"#define TEXEL_GAMMA_BIT " << static_cast<u32>(bits::GAMMA_A) << "\n"
 				"#define TEXEL_EXPAND_BIT " << static_cast<u32>(bits::EXPAND_A) << "\n"
 				"#define TEXEL_SEXT_BIT " << static_cast<u32>(bits::SEXT_A) << "\n"
@@ -433,7 +434,7 @@ namespace vk
 			"{\n"
 			"	uint shader_control;\n"
 			"	uint texture_control;\n"
-			"	uint reserved1;\n"
+			"	uint debug_show;\n" // the textures in use, top bit = test switch interp_show
 			"	uint program_length;\n"
 			"	uvec4 fp_instructions[];\n"
 			"};\n\n";

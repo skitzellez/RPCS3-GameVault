@@ -2893,6 +2893,8 @@ void VKGSRender::load_program_env()
 			auto fp_buf = static_cast<u8*>(m_fragment_instructions_buffer.map(fp_mapping, fp_block_length));
 
 			RSX(m_ctx)->draw_processor()->fill_interpreter_fragment_header(fp_buf);
+			static const bool s_show = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_show");
+			if (s_show && m_ctx->program.fragment_program.ucode_length >= 150 * 16) reinterpret_cast<u32*>(fp_buf)[2] |= 0x80000000;
 			reinterpret_cast<u32*>(fp_buf)[3] = m_ctx->program.fragment_program.ucode_length / 16;
 
 			std::memcpy(fp_buf + 16, m_ctx->program.fragment_program.get_data(), m_ctx->program.fragment_program.ucode_length);

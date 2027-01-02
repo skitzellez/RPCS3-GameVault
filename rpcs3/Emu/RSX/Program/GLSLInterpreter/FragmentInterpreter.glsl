@@ -314,8 +314,9 @@ bool check_cond()
 #define RSX_SAMPLE_TEXTURE_CUBE 2
 #define RSX_SAMPLE_TEXTURE_3D   3
 
-// FIXME: Remove when codegen is unified
-#define CLAMP_COORDS_BIT 17
+#ifndef CLAMP_COORDS_BIT
+#define CLAMP_COORDS_BIT 21 // rsx::texture_control_bits::CLAMP_TEXCOORDS_BIT
+#endif
 
 float _texcoord_xform(const in float coord, const in sampler_info params)
 {
@@ -1003,6 +1004,18 @@ void main()
 
 #ifdef WITH_DEPTH_EXPORT
 	gl_FragDepth = regs32[1].z;
+#endif
+
+#ifdef VULKAN
+	if ((debug_show & 0x80000000u) != 0u)
+	{
+		// Test switch interp_show: why is it black
+		if (steps_left <= 0) ocol0 = vec4(1., 0., 0., 1.);
+		else if (any(isnan(ocol0)) || any(isinf(ocol0))) ocol0 = vec4(1., 0., 1., 1.);
+		else if (dot(abs(ocol0.rgb), vec3(1.)) < 0.00001) ocol0 = vec4(0., 1., 0., 1.);
+		else if (dot(abs(ocol0.rgb), vec3(1.)) < 0.01) ocol0 = vec4(0., 1., 1., 1.);
+		else ocol0 = vec4(1., 1., 0., 1.);
+	}
 #endif
 
 // Typically an application will pick one strategy and stick with it

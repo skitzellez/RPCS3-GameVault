@@ -161,7 +161,8 @@ struct instruction_t
 	bool end;
 };
 
-const float modifier_scale[] = {1.f, 2.f, 4.f, 8.f, 1.f, 0.5f, 0.25f, 0.125f};
+// 1, 2, 4, 8, 1, 1/2, 1/4, 1/8
+#define modifier_scale(index) (((index) & 4u) == 0u ? float(1u << ((index) & 3u)) : 1. / float(1u << ((index) & 3u)))
 
 // Plain variables and not an array: on Xbox an array the shader indexes can read back as zero.
 // Full registers first, half registers from HALF_REGS.
@@ -199,6 +200,19 @@ void set_reg(const in uint index, const in vec4 value)
 	case 6u: switch (index & 3u) { case 0u: rh8 = value; break; case 1u: rh9 = value; break; case 2u: rh10 = value; break; case 3u: rh11 = value; break; } break;
 	case 7u: switch (index & 3u) { case 0u: rh12 = value; break; case 1u: rh13 = value; break; case 2u: rh14 = value; break; case 3u: rh15 = value; break; } break;
 	}
+}
+
+vec4 get_input(const in uint index)
+{
+	vec4 result = vec4(0.);
+	switch (index >> 2u)
+	{
+	case 0u: switch (index & 3u) { case 0u: result = in_regs[0]; break; case 1u: result = in_regs[1]; break; case 2u: result = in_regs[2]; break; case 3u: result = in_regs[3]; break; } break;
+	case 1u: switch (index & 3u) { case 0u: result = in_regs[4]; break; case 1u: result = in_regs[5]; break; case 2u: result = in_regs[6]; break; case 3u: result = in_regs[7]; break; } break;
+	case 2u: switch (index & 3u) { case 0u: result = in_regs[8]; break; case 1u: result = in_regs[9]; break; case 2u: result = in_regs[10]; break; case 3u: result = in_regs[11]; break; } break;
+	case 3u: switch (index & 3u) { case 0u: result = in_regs[12]; break; case 1u: result = in_regs[13]; break; case 2u: result = in_regs[14]; break; case 3u: result = in_regs[15]; break; } break;
+	}
+	return result;
 }
 
 vec4 cc0;
@@ -255,7 +269,7 @@ vec4 read_src(const in int index)
 			vr0 = gl_FrontFacing? vr_one : -vr_one; break;
 		default:
 			ur1 += 3;
-			vr0 = in_regs[ur1]; break;
+			vr0 = get_input(ur1); break;
 		}
 
 		break;
@@ -566,7 +580,7 @@ void write_dst(const in vec4 value)
 	bvr0 = bvec4(uvr0 & inst.words.xxxx);
 
 	ur1 = GET_INST_BITS(2, 28, 3);
-	sr0 = modifier_scale[ur1];
+	sr0 = modifier_scale(ur1);
 	vr0 = value * sr0;
 
 	if (TEST_INST_BIT(0, 31)) // SAT

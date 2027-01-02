@@ -218,18 +218,79 @@ bvec4 test_cond(const in vec4 cond, const in uint mode)
 
 // Local registers
 uvec4 instr;
-vec4 temp[32];
-ivec4 a[2] = { ivec4(0), ivec4(0) };
-vec4 cc[2] = { vec4(0), vec4(0) };
+// Plain variables and not arrays: on Xbox an array the shader indexes can read back as zero
+vec4 tr0, tr1, tr2, tr3, tr4, tr5, tr6, tr7, tr8, tr9, tr10, tr11, tr12, tr13, tr14, tr15, tr16, tr17, tr18, tr19, tr20, tr21, tr22, tr23, tr24, tr25, tr26, tr27, tr28, tr29, tr30, tr31;
+vec4 vo0, vo1, vo2, vo3, vo4, vo5, vo6, vo7, vo8, vo9, vo10, vo11, vo12, vo13, vo14, vo15;
+ivec4 a0 = ivec4(0), a1 = ivec4(0);
+vec4 cc0 = vec4(0), cc1 = vec4(0);
+
+vec4 get_temp(const in uint index)
+{
+	vec4 result = vec4(0.);
+	switch (index >> 2u)
+	{
+	case 0u: switch (index & 3u) { case 0u: result = tr0; break; case 1u: result = tr1; break; case 2u: result = tr2; break; case 3u: result = tr3; break; } break;
+	case 1u: switch (index & 3u) { case 0u: result = tr4; break; case 1u: result = tr5; break; case 2u: result = tr6; break; case 3u: result = tr7; break; } break;
+	case 2u: switch (index & 3u) { case 0u: result = tr8; break; case 1u: result = tr9; break; case 2u: result = tr10; break; case 3u: result = tr11; break; } break;
+	case 3u: switch (index & 3u) { case 0u: result = tr12; break; case 1u: result = tr13; break; case 2u: result = tr14; break; case 3u: result = tr15; break; } break;
+	case 4u: switch (index & 3u) { case 0u: result = tr16; break; case 1u: result = tr17; break; case 2u: result = tr18; break; case 3u: result = tr19; break; } break;
+	case 5u: switch (index & 3u) { case 0u: result = tr20; break; case 1u: result = tr21; break; case 2u: result = tr22; break; case 3u: result = tr23; break; } break;
+	case 6u: switch (index & 3u) { case 0u: result = tr24; break; case 1u: result = tr25; break; case 2u: result = tr26; break; case 3u: result = tr27; break; } break;
+	case 7u: switch (index & 3u) { case 0u: result = tr28; break; case 1u: result = tr29; break; case 2u: result = tr30; break; case 3u: result = tr31; break; } break;
+	}
+	return result;
+}
+
+void set_temp(const in uint index, const in vec4 value)
+{
+	switch (index >> 2u)
+	{
+	case 0u: switch (index & 3u) { case 0u: tr0 = value; break; case 1u: tr1 = value; break; case 2u: tr2 = value; break; case 3u: tr3 = value; break; } break;
+	case 1u: switch (index & 3u) { case 0u: tr4 = value; break; case 1u: tr5 = value; break; case 2u: tr6 = value; break; case 3u: tr7 = value; break; } break;
+	case 2u: switch (index & 3u) { case 0u: tr8 = value; break; case 1u: tr9 = value; break; case 2u: tr10 = value; break; case 3u: tr11 = value; break; } break;
+	case 3u: switch (index & 3u) { case 0u: tr12 = value; break; case 1u: tr13 = value; break; case 2u: tr14 = value; break; case 3u: tr15 = value; break; } break;
+	case 4u: switch (index & 3u) { case 0u: tr16 = value; break; case 1u: tr17 = value; break; case 2u: tr18 = value; break; case 3u: tr19 = value; break; } break;
+	case 5u: switch (index & 3u) { case 0u: tr20 = value; break; case 1u: tr21 = value; break; case 2u: tr22 = value; break; case 3u: tr23 = value; break; } break;
+	case 6u: switch (index & 3u) { case 0u: tr24 = value; break; case 1u: tr25 = value; break; case 2u: tr26 = value; break; case 3u: tr27 = value; break; } break;
+	case 7u: switch (index & 3u) { case 0u: tr28 = value; break; case 1u: tr29 = value; break; case 2u: tr30 = value; break; case 3u: tr31 = value; break; } break;
+	}
+}
+
+vec4 get_out(const in uint index)
+{
+	vec4 result = vec4(0.);
+	switch (index >> 2u)
+	{
+	case 0u: switch (index & 3u) { case 0u: result = vo0; break; case 1u: result = vo1; break; case 2u: result = vo2; break; case 3u: result = vo3; break; } break;
+	case 1u: switch (index & 3u) { case 0u: result = vo4; break; case 1u: result = vo5; break; case 2u: result = vo6; break; case 3u: result = vo7; break; } break;
+	case 2u: switch (index & 3u) { case 0u: result = vo8; break; case 1u: result = vo9; break; case 2u: result = vo10; break; case 3u: result = vo11; break; } break;
+	case 3u: switch (index & 3u) { case 0u: result = vo12; break; case 1u: result = vo13; break; case 2u: result = vo14; break; case 3u: result = vo15; break; } break;
+	}
+	return result;
+}
+
+void set_out(const in uint index, const in vec4 value)
+{
+	switch (index >> 2u)
+	{
+	case 0u: switch (index & 3u) { case 0u: vo0 = value; break; case 1u: vo1 = value; break; case 2u: vo2 = value; break; case 3u: vo3 = value; break; } break;
+	case 1u: switch (index & 3u) { case 0u: vo4 = value; break; case 1u: vo5 = value; break; case 2u: vo6 = value; break; case 3u: vo7 = value; break; } break;
+	case 2u: switch (index & 3u) { case 0u: vo8 = value; break; case 1u: vo9 = value; break; case 2u: vo10 = value; break; case 3u: vo11 = value; break; } break;
+	case 3u: switch (index & 3u) { case 0u: vo12 = value; break; case 1u: vo13 = value; break; case 2u: vo14 = value; break; case 3u: vo15 = value; break; } break;
+	}
+}
 
 D0 d0;
 D1 d1;
 D2 d2;
 D3 d3;
 
+)"
+
+R"(
 vec4 get_cond()
 {
-	return shuffle(cc[d0.cond_reg_sel_1], d0.swizzle);
+	return shuffle(d0.cond_reg_sel_1 == 0u ? cc0 : cc1, d0.swizzle);
 }
 
 void write_sca(in vec4 value)
@@ -246,7 +307,7 @@ void write_sca(in vec4 value)
 	if (write_gpr_reg)
 	{
 		// Write to GPR. Most likely scenario.
-		reg_mov(temp[d3.sca_dst_tmp], value, d3.sca_mask);
+		set_temp(d3.sca_dst_tmp, select(get_temp(d3.sca_dst_tmp), value, d3.sca_mask));
 		return;
 	}
 
@@ -254,14 +315,15 @@ void write_sca(in vec4 value)
 	{
 		if (d3.dst < 16)
 		{
-			reg_mov(dest[d3.dst], value, d3.sca_mask);
+			set_out(d3.dst, select(get_out(d3.dst), value, d3.sca_mask));
 		}
 
 		return;
 	}
 
 	// Not writing to temp or out register. Update CC
-	reg_mov(cc[d0.cond_reg_sel_1], value, d3.sca_mask);
+	if (d0.cond_reg_sel_1 == 0u) { reg_mov(cc0, value, d3.sca_mask); }
+	else { reg_mov(cc1, value, d3.sca_mask); }
 }
 
 void write_vec(in vec4 value)
@@ -281,7 +343,7 @@ void write_vec(in vec4 value)
 	if (d0.dst_tmp != 0x3f)
 	{
 		// GPR write
-		reg_mov(temp[d0.dst_tmp], value, write_mask);
+		set_temp(d0.dst_tmp, select(get_temp(d0.dst_tmp), value, write_mask));
 
 		if (!d0.vec_result)
 		{
@@ -295,14 +357,15 @@ void write_vec(in vec4 value)
 	{
 		if (d3.dst < 16)
 		{
-			reg_mov(dest[d3.dst], value, write_mask);
+			set_out(d3.dst, select(get_out(d3.dst), value, write_mask));
 		}
 
 		return;
 	}
 
 	// Writes to neither GPR nor OUT reg. Update CC
-	reg_mov(cc[d0.cond_reg_sel_1], value, write_mask);
+	if (d0.cond_reg_sel_1 == 0u) { reg_mov(cc0, value, write_mask); }
+	else { reg_mov(cc1, value, write_mask); }
 
 }
 
@@ -310,7 +373,7 @@ void write_output(const in int oid, const in int mask_bit)
 {
 	if (!attribute_enabled(1 << mask_bit))
 	{
-		dest[oid] = vec4(0., 0., 0., 1.);
+		set_out(uint(oid), vec4(0., 0., 0., 1.));
 	}
 }
 
@@ -323,7 +386,7 @@ void write_output(const in int oid, const in int mask_bit)
 
 ivec4 read_addr_reg()
 {
-	return a[d0.addr_reg_sel_1];
+	return d0.addr_reg_sel_1 == 0u ? a0 : a1;
 }
 
 int branch_addr()
@@ -384,7 +447,7 @@ vec4 read_src(const in int index)
 	switch (reg_type)
 	{
 	case RSX_VP_REGISTER_TYPE_TEMP:
-		value = temp[tmp_src];
+		value = get_temp(tmp_src);
 		break;
 
 	case RSX_VP_REGISTER_TYPE_INPUT:
@@ -395,7 +458,7 @@ vec4 read_src(const in int index)
 		uint const_id = d1.const_src;
 		if (d3.index_const)
 		{
-			const_id = (const_id + ref(a[d0.addr_reg_sel_1], d0.addr_swz)) & 511;
+			const_id = (const_id + ref(read_addr_reg(), d0.addr_swz)) & 511;
 		}
 
 		if (d3.index_const || const_id < 468)
@@ -437,12 +500,10 @@ vec4 read_src(const in int index)
 void main()
 {
 	// Initialize output registers
-	for (int i = 0; i < 16; ++i)
-	{
-		dest[i] = vec4(0., 0., 0., 1.);
-	}
+	vo0 = vo1 = vo2 = vo3 = vo4 = vo5 = vo6 = vo7 = vo8 = vo9 = vo10 = vo11 = vo12 = vo13 = vo14 = vo15 = vec4(0., 0., 0., 1.);
+	tr0 = tr1 = tr2 = tr3 = tr4 = tr5 = tr6 = tr7 = tr8 = tr9 = tr10 = tr11 = tr12 = tr13 = tr14 = tr15 = tr16 = tr17 = tr18 = tr19 = tr20 = tr21 = tr22 = tr23 = tr24 = tr25 = tr26 = tr27 = tr28 = tr29 = tr30 = tr31 = vec4(0.);
 
-	int callstack[MAX_STACK_DEPTH];
+	ivec4 calls0 = ivec4(0), calls1 = ivec4(0); // The newest in calls0.x; not indexed either
 	int stack_ptr = 0;
 	int current_instruction = int(entry - base_address);
 
@@ -501,7 +562,7 @@ void main()
 
 		if (vec_opcode == RSX_VEC_OPCODE_ARL)
 		{
-			a[d0.dst_tmp & 0x1u] = ivec4(src0);
+			if ((d0.dst_tmp & 1u) == 0u) a0 = ivec4(src0); else a1 = ivec4(src0);
 		}
 		else if (vec_opcode != RSX_VEC_OPCODE_NOP)
 		{
@@ -569,7 +630,7 @@ void main()
 				if (dynamic_branch())
 				{
 					if (stack_ptr == MAX_STACK_DEPTH) { d3.end = true; continue; }
-					callstack[stack_ptr] = current_instruction; // Already incremented, points to next
+					calls1 = ivec4(calls0.w, calls1.xyz); calls0 = ivec4(current_instruction, calls0.xyz); // Already incremented, points to next
 					stack_ptr++;
 					current_instruction = branch_addr();
 				}
@@ -582,7 +643,7 @@ void main()
 				if (dynamic_branch())
 				{
 					if (stack_ptr == 0) { d3.end = true; continue; } // The end of the program; the outputs are still to be written
-					current_instruction = callstack[--stack_ptr];
+					stack_ptr--; current_instruction = calls0.x; calls0 = ivec4(calls0.yzw, calls1.x); calls1 = ivec4(calls1.yzw, 0);
 				}
 				continue;
 			case RSX_SCA_OPCODE_BRB:
@@ -597,7 +658,7 @@ void main()
 				if (static_branch())
 				{
 					if (stack_ptr == MAX_STACK_DEPTH) { d3.end = true; continue; }
-					callstack[stack_ptr] = current_instruction;
+					calls1 = ivec4(calls0.w, calls1.xyz); calls0 = ivec4(current_instruction, calls0.xyz);
 					stack_ptr++;
 					current_instruction = branch_addr();
 				}
@@ -622,8 +683,8 @@ void main()
 	// Conditionally update COLOR1 and SPECULAR1 depending on 2-sided mask
 	if ((control & 1u) == 0u)
 	{
-		dest[3] = dest[1];
-		dest[4] = dest[2];
+		vo3 = vo1;
+		vo4 = vo2;
 	}
 	else
 	{
@@ -634,24 +695,24 @@ void main()
 
 	if (!attribute_enabled(1 << 4))
 	{
-		dest[5].x = 0;
+		vo5.x = 0;
 	}
 
 	if (attribute_enabled(1 << 5))
 	{
-		gl_PointSize = dest[6].x;
+		gl_PointSize = vo6.x;
 	}
 	else
 	{
 		gl_PointSize = point_size;
 	}
 
-	write_clip_distance(0, 6, is_user_clip_enabled(0), dest[5].y * user_clip_factor(0));
-	write_clip_distance(1, 7, is_user_clip_enabled(1), dest[5].z * user_clip_factor(1));
-	write_clip_distance(2, 8, is_user_clip_enabled(2), dest[5].w * user_clip_factor(2));
-	write_clip_distance(3, 9, is_user_clip_enabled(3), dest[6].y * user_clip_factor(3));
-	write_clip_distance(4, 10, is_user_clip_enabled(4), dest[6].z * user_clip_factor(4));
-	write_clip_distance(5, 11, is_user_clip_enabled(5), dest[6].w * user_clip_factor(5));
+	write_clip_distance(0, 6, is_user_clip_enabled(0), vo5.y * user_clip_factor(0));
+	write_clip_distance(1, 7, is_user_clip_enabled(1), vo5.z * user_clip_factor(1));
+	write_clip_distance(2, 8, is_user_clip_enabled(2), vo5.w * user_clip_factor(2));
+	write_clip_distance(3, 9, is_user_clip_enabled(3), vo6.y * user_clip_factor(3));
+	write_clip_distance(4, 10, is_user_clip_enabled(4), vo6.z * user_clip_factor(4));
+	write_clip_distance(5, 11, is_user_clip_enabled(5), vo6.w * user_clip_factor(5));
 
 	write_output(15, 12);
 	write_output(6, 13);
@@ -664,7 +725,7 @@ void main()
 	write_output(13, 20);
 	write_output(14, 21);
 
-	vec4 pos = dest[0] * scale_offset_mat;
+	vec4 pos = vo0 * scale_offset_mat;
 
 #ifdef Z_NEGATIVE_ONE_TO_ONE
 	pos.z = (pos.z + pos.z) - pos.w;
@@ -677,6 +738,23 @@ void main()
 
 	gl_Position = pos;
 
+	dest[0] = vo0;
+	dest[1] = vo1;
+	dest[2] = vo2;
+	dest[3] = vo3;
+	dest[4] = vo4;
+	dest[5] = vo5;
+	dest[6] = vo6;
+	dest[7] = vo7;
+	dest[8] = vo8;
+	dest[9] = vo9;
+	dest[10] = vo10;
+	dest[11] = vo11;
+	dest[12] = vo12;
+	dest[13] = vo13;
+	dest[14] = vo14;
+	dest[15] = vo15;
+
 	if ((control & 0x40000000u) != 0u)
 	{
 		// Test switch interp_why: a small triangle on the top row says what is wrong with this draw
@@ -684,7 +762,7 @@ void main()
 		if (any(isnan(pos)) || any(isinf(pos))) why = 0;
 		else if (dot(abs(_fetch_constant(0)) + abs(_fetch_constant(1)) + abs(_fetch_constant(2)) + abs(_fetch_constant(3)), vec4(1.)) == 0.) why = 1;
 		else if (dot(abs(read_location(0).xyz), vec3(1.)) == 0.) why = 2;
-		else if (dot(abs(dest[0].xyz), vec3(1.)) == 0.) why = 3;
+		else if (dot(abs(vo0.xyz), vec3(1.)) == 0.) why = 3;
 		else if (pos.w <= 0.) why = 4;
 
 		const int corner = gl_VertexIndex % 3;

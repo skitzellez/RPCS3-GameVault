@@ -1074,7 +1074,7 @@ namespace vk
 			static const bool s_noss = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_noss");
 			static const bool s_front = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_front");
 			if (s_noss) props.state.ms.sampleShadingEnable = VK_FALSE;
-			if (s_front && props.state.ms.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) props.state.ds.depthTestEnable = VK_FALSE, props.state.ds.stencilTestEnable = VK_FALSE;
+			if (s_front && props.state.ms.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) props.state.ds.depthTestEnable = VK_FALSE, props.state.ds.stencilTestEnable = VK_FALSE, props.state.rs.cullMode = VK_CULL_MODE_NONE;
 
 			if (!known)
 			{

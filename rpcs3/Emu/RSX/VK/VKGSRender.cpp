@@ -2916,6 +2916,8 @@ void VKGSRender::load_program_env()
 			auto vp_buf = static_cast<u8*>(m_vertex_instructions_buffer.map(vp_mapping, vp_block_length));
 
 			RSX(m_ctx)->draw_processor()->fill_interpreter_vertex_header(vp_buf);
+			static const bool s_why = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_why");
+			if (s_why && m_pipeline_properties.state.ms.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT && m_pipeline_properties.state.att_state[0].colorWriteMask) reinterpret_cast<u32*>(vp_buf)[3] |= 0x40000000;
 
 			std::memcpy(vp_buf + 16, m_ctx->program.vertex_program.data.data(), m_ctx->program.vp_metadata.ucode_length);
 			m_vertex_instructions_buffer.unmap();

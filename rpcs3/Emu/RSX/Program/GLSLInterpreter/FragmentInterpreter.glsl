@@ -265,7 +265,7 @@ vec4 read_src(const in int index)
 			vr0 = gl_FrontFacing? vr_one : -vr_one; break;
 		default:
 			ur1 += 3;
-			vr0 = get_input(ur1); if (ip == 0) dbg_input = vr0; break;
+			vr0 = get_input(ur1); break;
 		}
 
 		break;
@@ -1039,7 +1039,6 @@ void main()
 #ifdef VULKAN
 	// Test switch interp_show: strip k = what write k gave
 	if ((debug_show & 0x80000000u) != 0u && (program_info & 0xFFFFu) == 66u) ocol0 = vec4(any(isnan(dbg_value)) ? vec3(1., 0., 1.) : any(isinf(dbg_value)) ? vec3(1., 1., 0.) : abs(dbg_value.rgb), 1.);
-	if ((debug_show & 0x80000000u) != 0u && (program_info & 0xFFFFu) == 66u && gl_FragCoord.y >= 656.) ocol0 = gl_FragCoord.y < 688. ? vec4(in_regs[7].xy, 0.2, 1.) : vec4(dbg_input.xy, 0.5, 1.);
 #endif
 
 // Typically an application will pick one strategy and stick with it

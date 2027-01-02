@@ -307,7 +307,7 @@ void write_sca(in vec4 value)
 	if (write_gpr_reg)
 	{
 		// Write to GPR. Most likely scenario.
-		set_temp(d3.sca_dst_tmp, select(get_temp(d3.sca_dst_tmp), value, d3.sca_mask));
+		set_temp(d3.sca_dst_tmp, mix(get_temp(d3.sca_dst_tmp), value, d3.sca_mask));
 		return;
 	}
 
@@ -315,7 +315,7 @@ void write_sca(in vec4 value)
 	{
 		if (d3.dst < 16)
 		{
-			set_out(d3.dst, select(get_out(d3.dst), value, d3.sca_mask));
+			set_out(d3.dst, mix(get_out(d3.dst), value, d3.sca_mask));
 		}
 
 		return;
@@ -343,7 +343,7 @@ void write_vec(in vec4 value)
 	if (d0.dst_tmp != 0x3f)
 	{
 		// GPR write
-		set_temp(d0.dst_tmp, select(get_temp(d0.dst_tmp), value, write_mask));
+		set_temp(d0.dst_tmp, mix(get_temp(d0.dst_tmp), value, write_mask));
 
 		if (!d0.vec_result)
 		{
@@ -357,7 +357,7 @@ void write_vec(in vec4 value)
 	{
 		if (d3.dst < 16)
 		{
-			set_out(d3.dst, select(get_out(d3.dst), value, write_mask));
+			set_out(d3.dst, mix(get_out(d3.dst), value, write_mask));
 		}
 
 		return;

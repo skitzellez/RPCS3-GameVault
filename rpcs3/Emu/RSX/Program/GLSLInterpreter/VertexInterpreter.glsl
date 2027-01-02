@@ -676,13 +676,6 @@ void main()
 #endif
 
 	gl_Position = pos;
-
-	if ((control & 0x80000000u) != 0u)
-	{
-		// Test switch interp_full: every triangle covers the screen
-		const int corner = gl_VertexIndex % 3;
-		gl_Position = vec4(corner == 1 ? 3. : -1., corner == 2 ? 3. : -1., 0.5, 1.);
-	}
 }
 
 )"

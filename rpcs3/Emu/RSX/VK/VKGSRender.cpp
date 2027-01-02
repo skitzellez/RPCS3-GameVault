@@ -2667,6 +2667,18 @@ bool VKGSRender::load_program()
 						m_draw_fbo ? m_draw_fbo->width() : 0, m_draw_fbo ? m_draw_fbo->height() : 0, hex);
 				}
 
+				if (static std::unordered_set<u32> s_dumped_vp; s_dump && m_program && m_vertex_prog && s_dumped_vp.insert(m_vertex_prog->id).second)
+				{
+					const auto& vp = m_ctx->program.vertex_program;
+					std::string hex;
+					for (const u32 word : vp.data) fmt::append(hex, "%08x", word);
+					const auto& st = m_pipeline_properties.state;
+					rsx_log.success("VPDUMP id %u base %u entry %u out %x in %x consts %u samples %d bias %f/%f clamp %d front %d poly %d zrange %f-%f viewport %f+%f code %s", m_vertex_prog->id, vp.base_address, vp.entry, vp.output_mask,
+						m_ctx->program.vp_metadata.referenced_inputs_mask, ::size32(m_vertex_prog->constant_ids), static_cast<int>(st.ms.rasterizationSamples), st.rs.depthBiasConstantFactor, st.rs.depthBiasSlopeFactor,
+						st.rs.depthClampEnable, static_cast<int>(st.rs.frontFace), static_cast<int>(st.rs.polygonMode), REGS(m_ctx)->clip_min(), REGS(m_ctx)->clip_max(),
+						REGS(m_ctx)->viewport_scale_z(), REGS(m_ctx)->viewport_offset_z(), hex);
+				}
+
 				static u64 s_from = 0;
 				static u32 s_drawn = 0, s_left_out = 0;
 				(m_program ? s_drawn : s_left_out)++;
@@ -2904,8 +2916,6 @@ void VKGSRender::load_program_env()
 			auto vp_buf = static_cast<u8*>(m_vertex_instructions_buffer.map(vp_mapping, vp_block_length));
 
 			RSX(m_ctx)->draw_processor()->fill_interpreter_vertex_header(vp_buf);
-			static const bool s_full = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_full");
-			if (s_full && m_pipeline_properties.state.ms.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT && m_pipeline_properties.state.att_state[0].colorWriteMask) reinterpret_cast<u32*>(vp_buf)[3] |= 0x80000000;
 
 			std::memcpy(vp_buf + 16, m_ctx->program.vertex_program.data.data(), m_ctx->program.vp_metadata.ucode_length);
 			m_vertex_instructions_buffer.unmap();

@@ -2670,9 +2670,31 @@ bool VKGSRender::load_program()
 				static u64 s_from = 0;
 				static u32 s_drawn = 0, s_left_out = 0;
 				(m_program ? s_drawn : s_left_out)++;
+
+				// With the test switch interp_dump: who was left out, most often first
+				static std::unordered_map<u64, std::pair<u32, std::string>> s_who;
+				if (s_dump && m_vertex_prog && m_fragment_prog)
+				{
+					auto& who = s_who[u64{m_vertex_prog->id} << 33 | u64{m_fragment_prog->id} << 1 | (m_program ? 1 : 0)];
+					if (!who.first++)
+					{
+						who.second = fmt::format("%s vp %u fp %u fplen %u vtex %x ctrl %x target %ux%u depth %d/%d/%d mask %x", m_program ? "DRAWN" : "LEFT", m_vertex_prog->id, m_fragment_prog->id,
+							m_ctx->program.fragment_program.ucode_length / 16, m_ctx->program.vp_metadata.referenced_textures_mask, m_ctx->program.fragment_program.ctrl,
+							m_draw_fbo ? m_draw_fbo->width() : 0, m_draw_fbo ? m_draw_fbo->height() : 0, m_pipeline_properties.state.ds.depthTestEnable, m_pipeline_properties.state.ds.depthWriteEnable,
+							static_cast<int>(m_pipeline_properties.state.ds.depthCompareOp), m_pipeline_properties.state.att_state[0].colorWriteMask);
+					}
+				}
 				if (const u64 now = get_system_time(); now - s_from > 10'000'000)
 				{
 					rsx_log.success("UWP interpreter: %u programs set with the interpreter, %u still left out", s_drawn, s_left_out);
+					if (!s_who.empty())
+					{
+						std::vector<std::pair<u32, std::string>> list;
+						for (auto& [id, who] : s_who) list.push_back(who);
+						std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+						for (usz i = 0; i < list.size() && i < 40; i++) rsx_log.success("INTERPWHO %u x %s", list[i].first, list[i].second);
+						s_who.clear();
+					}
 					s_from = now;
 					s_drawn = s_left_out = 0;
 				}
@@ -2894,7 +2916,7 @@ void VKGSRender::load_program_env()
 
 			RSX(m_ctx)->draw_processor()->fill_interpreter_fragment_header(fp_buf);
 			static const bool s_show = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_show");
-			if (s_show && m_ctx->program.fragment_program.ucode_length >= 150 * 16) reinterpret_cast<u32*>(fp_buf)[2] |= 0x80000000;
+			if (s_show) reinterpret_cast<u32*>(fp_buf)[2] |= 0x80000000;
 			reinterpret_cast<u32*>(fp_buf)[3] = m_ctx->program.fragment_program.ucode_length / 16;
 
 			std::memcpy(fp_buf + 16, m_ctx->program.fragment_program.get_data(), m_ctx->program.fragment_program.ucode_length);

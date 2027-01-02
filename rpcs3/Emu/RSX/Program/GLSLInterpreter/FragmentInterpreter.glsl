@@ -207,15 +207,24 @@ void set_reg(const in uint index, const in vec4 value)
 }
 //REGS_END
 
+int steps_left = 2048; // A program that never ends would hang the GPU
+
+#ifdef VULKAN
+// The offset is always 0, but the compiler cannot know: it would read all 16 before the loop and keep them in 64 registers
+#define READ_INPUT(i) interpolateAtOffset(in_regs[i], vec2(float(steps_left >> 16)))
+#else
+#define READ_INPUT(i) in_regs[i]
+#endif
+
 vec4 get_input(const in uint index)
 {
 	vec4 result = vec4(0.);
 	switch (index >> 2u)
 	{
-	case 0u: switch (index & 3u) { case 0u: result = in_regs[0]; break; case 1u: result = in_regs[1]; break; case 2u: result = in_regs[2]; break; case 3u: result = in_regs[3]; break; } break;
-	case 1u: switch (index & 3u) { case 0u: result = in_regs[4]; break; case 1u: result = in_regs[5]; break; case 2u: result = in_regs[6]; break; case 3u: result = in_regs[7]; break; } break;
-	case 2u: switch (index & 3u) { case 0u: result = in_regs[8]; break; case 1u: result = in_regs[9]; break; case 2u: result = in_regs[10]; break; case 3u: result = in_regs[11]; break; } break;
-	case 3u: switch (index & 3u) { case 0u: result = in_regs[12]; break; case 1u: result = in_regs[13]; break; case 2u: result = in_regs[14]; break; case 3u: result = in_regs[15]; break; } break;
+	case 0u: switch (index & 3u) { case 0u: result = READ_INPUT(0); break; case 1u: result = READ_INPUT(1); break; case 2u: result = READ_INPUT(2); break; case 3u: result = READ_INPUT(3); break; } break;
+	case 1u: switch (index & 3u) { case 0u: result = READ_INPUT(4); break; case 1u: result = READ_INPUT(5); break; case 2u: result = READ_INPUT(6); break; case 3u: result = READ_INPUT(7); break; } break;
+	case 2u: switch (index & 3u) { case 0u: result = READ_INPUT(8); break; case 1u: result = READ_INPUT(9); break; case 2u: result = READ_INPUT(10); break; case 3u: result = READ_INPUT(11); break; } break;
+	case 3u: switch (index & 3u) { case 0u: result = READ_INPUT(12); break; case 1u: result = READ_INPUT(13); break; case 2u: result = READ_INPUT(14); break; case 3u: result = READ_INPUT(15); break; } break;
 	}
 	return result;
 }
@@ -297,13 +306,13 @@ vec4 read_src(const in int index)
 		case 0:
 			vr0 = wpos; break;
 		case 1:
-			vr0 = gl_FrontFacing? in_regs[3] : in_regs[1]; break;
+			vr0 = gl_FrontFacing? READ_INPUT(3) : READ_INPUT(1); break;
 		case 2:
-			vr0 = gl_FrontFacing? in_regs[4] : in_regs[2]; break;
+			vr0 = gl_FrontFacing? READ_INPUT(4) : READ_INPUT(2); break;
 		case 3:
 			vr0 = read_fog(); break;
 		case 13:
-			vr0 = in_regs[6]; break;
+			vr0 = READ_INPUT(6); break;
 		case 14:
 			vr0 = gl_FrontFacing? vr_one : -vr_one; break;
 		default:
@@ -692,9 +701,6 @@ void main()
 		inst.end = true;
 	}
 #endif
-
-	// A program that never ends would hang the GPU
-	int steps_left = 2048;
 
 	while (!inst.end && steps_left > 0)
 	{

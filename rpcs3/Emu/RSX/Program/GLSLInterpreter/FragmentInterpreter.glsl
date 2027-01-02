@@ -164,8 +164,8 @@ struct instruction_t
 const float modifier_scale[] = {1.f, 2.f, 4.f, 8.f, 1.f, 0.5f, 0.25f, 0.125f};
 
 // Full registers first, half registers from HALF_REGS. One array: with two, writes to the full ones got lost on Xbox.
-#define HALF_REGS 48u
-vec4 regs[96];
+#define HALF_REGS 16u
+vec4 regs[32];
 vec4 cc[2];
 int inst_length = 1;
 int ip = -1;
@@ -197,7 +197,7 @@ vec4 read_src(const in int index)
 			ur1 = GET_INST_BITS(3, 2, 6); break;
 		}
 
-		vr0 = regs[min(ur1, 47u) + (TEST_INST_BIT(index + 1, 8) ? HALF_REGS : 0u)];
+		vr0 = regs[min(ur1, HALF_REGS - 1u) + (TEST_INST_BIT(index + 1, 8) ? HALF_REGS : 0u)];
 		break;
 	}
 	case RSX_FP_REGISTER_TYPE_INPUT:
@@ -556,7 +556,7 @@ void write_dst(const in vec4 value)
 	}
 
 	ur1 = GET_INST_BITS(0, 1, 6);
-	ur1 = min(ur1, 47u) + (TEST_INST_BIT(0, 7) ? HALF_REGS : 0u);
+	ur1 = min(ur1, HALF_REGS - 1u) + (TEST_INST_BIT(0, 7) ? HALF_REGS : 0u);
 	if (dbg_write == 0u)
 	{
 		dbg_write = 0x80000000u | (ur1 << 8u) | (bvr0.x ? 1u : 0u) | (bvr0.y ? 2u : 0u) | (bvr0.z ? 4u : 0u) | (bvr0.w ? 8u : 0u) | (uint(ip) << 16u);
@@ -574,12 +574,12 @@ void initialize()
 
 #ifdef VULKAN
 	// Only what the program touches. Games often reserve far more (40 for a plain copy in Just Cause 2).
-	const uint regs32_count = min(GET_BITS(program_info, 16, 8), 48u);
-	const uint regs16_count = min(GET_BITS(program_info, 24, 8), 48u);
+	const uint regs32_count = min(GET_BITS(program_info, 16, 8), HALF_REGS);
+	const uint regs16_count = min(GET_BITS(program_info, 24, 8), HALF_REGS);
 #else
 	const uint register_count = GET_BITS(shader_control, 24, 6);
-	const uint regs32_count = min(register_count, 48u);
-	const uint regs16_count = min(register_count << 1u, 48u);
+	const uint regs32_count = min(register_count, HALF_REGS);
+	const uint regs16_count = min(register_count << 1u, HALF_REGS);
 #endif
 
 	ur0 = regs32_count;

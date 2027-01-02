@@ -898,7 +898,8 @@ bool VKGSRender::bind_interpreter_texture_env()
 		vk::image_view* base,
 		const rsx::texture_channel_remap_t& decoded_remap,
 		bool is_msaa,
-		bool is_redirected) -> vk::image_view*
+		bool is_redirected,
+		[[maybe_unused]] u32 unit) -> vk::image_view*
 	{
 		if (!is_msaa && !is_redirected)
 		{
@@ -920,10 +921,12 @@ bool VKGSRender::bind_interpreter_texture_env()
 		static std::unordered_map<u64, u32> s_seen;
 		if (const u64 what = (u64{m_fragment_prog ? m_fragment_prog->id : 0} << 32) | (u32{base->image()->format()} << 4) | (is_msaa ? 1 : 0) | (is_redirected ? 2 : 0); s_seen.size() < 200 && s_seen[what]++ < 1)
 		{
-			rsx_log.success("INTERPDECAY fp %u target %ux%u | image %ux%u format %d samples %d layout %d msaa_flags %x aspect %x%s%s rtt %d cyclic %d remap %x",
+			rsx_log.success("INTERPDECAY fp %u target %ux%u | image %ux%u format %d samples %d layout %d msaa_flags %x aspect %x%s%s rtt %d cyclic %d remap %x | unit %u flags %x scale %f %f bias %f %f shader_control %x",
 				m_fragment_prog ? m_fragment_prog->id : 0, m_draw_fbo ? m_draw_fbo->width() : 0, m_draw_fbo ? m_draw_fbo->height() : 0,
 				image->width(), image->height(), static_cast<int>(image->format()), static_cast<int>(image->samples()), static_cast<int>(image->current_layout),
-				rtt ? static_cast<u32>(rtt->msaa_flags) : 0, base->info.subresourceRange.aspectMask, is_msaa ? " MSAA" : "", is_redirected ? " REDIRECT" : "", !!rtt, desc->is_cyclic_reference, decoded_remap.encoded);
+				rtt ? static_cast<u32>(rtt->msaa_flags) : 0, base->info.subresourceRange.aspectMask, is_msaa ? " MSAA" : "", is_redirected ? " REDIRECT" : "", !!rtt, desc->is_cyclic_reference, decoded_remap.encoded,
+				unit, m_ctx->program.fragment_program.texture_params[unit].control, m_ctx->program.fragment_program.texture_params[unit].scale[0], m_ctx->program.fragment_program.texture_params[unit].scale[1],
+				m_ctx->program.fragment_program.texture_params[unit].bias[0], m_ctx->program.fragment_program.texture_params[unit].bias[1], REGS(m_ctx)->shader_control());
 		}
 #endif
 
@@ -1004,7 +1007,8 @@ bool VKGSRender::bind_interpreter_texture_env()
 					view,
 					tex.decoded_remap(),
 					is_msaa,
-					is_redirected);
+					is_redirected,
+					i);
 
 				if (!view)
 				{

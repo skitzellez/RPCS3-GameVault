@@ -635,6 +635,7 @@ R"(
 
 vec2 dbg_coord = vec2(0.);
 vec4 dbg_raw = vec4(0.);
+vec4 dbg_conv = vec4(0.);
 
 void main()
 {
@@ -1000,6 +1001,7 @@ void main()
 				return;
 			}
 #endif
+			dbg_conv += abs(vrr);
 		}
 #endif
 		write_dst(vrr);
@@ -1042,7 +1044,14 @@ void main()
 				{
 					if (program_length != 2u) ocol0 = vec4(0.5, 0., 1., 1.);
 					else if (any(isnan(at))) ocol0 = vec4(1., 0., 0.5, 1.);
-					else if (dot(dbg_raw.rgb, vec3(1.)) > 0.) ocol0 = vec4(0.6, 0.3, 0., 1.);
+					else if (dot(dbg_raw.rgb, vec3(1.)) > 0.)
+					{
+						const uint flags0 = texture_parameters[texture_base_index].flags;
+						if (dot(dbg_raw.rgb, vec3(1.)) < 0.001) ocol0 = vec4(0.6, 0.3, 0., 1.);
+						else if (dot(dbg_conv.rgb, vec3(1.)) < 0.00001) ocol0 = vec4(0.5, (flags0 & 0xFu) != 0u ? 1. : 0., (flags0 & 0x3FC0u) != 0u ? 1. : 0., 1.);
+						else if (dot(abs(regs32[0].rgb), vec3(1.)) < 0.00001) ocol0 = vec4(0., 0.3, 1., 1.);
+						else ocol0 = vec4(1., 0.6, 0.8, 1.);
+					}
 					else if (dot(textureLod(SAMPLER2D(0), vec2(0.5), 0.).rgb, vec3(1.)) > 0.) ocol0 = vec4(0., 0.5, 0.5, 1.);
 					else ocol0 = vec4(1.);
 				}

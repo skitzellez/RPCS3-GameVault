@@ -163,8 +163,9 @@ struct instruction_t
 
 const float modifier_scale[] = {1.f, 2.f, 4.f, 8.f, 1.f, 0.5f, 0.25f, 0.125f};
 
-vec4 regs16[48];
-vec4 regs32[48];
+// Full registers first, half registers from HALF_REGS. One array: with two, writes to the full ones got lost on Xbox.
+#define HALF_REGS 48u
+vec4 regs[96];
 vec4 cc[2];
 int inst_length = 1;
 int ip = -1;
@@ -196,14 +197,7 @@ vec4 read_src(const in int index)
 			ur1 = GET_INST_BITS(3, 2, 6); break;
 		}
 
-		if (TEST_INST_BIT(index + 1, 8))
-		{
-			vr0 = regs16[ur1];
-		}
-		else
-		{
-			vr0 = regs32[ur1];
-		}
+		vr0 = regs[min(ur1, 47u) + (TEST_INST_BIT(index + 1, 8) ? HALF_REGS : 0u)];
 		break;
 	}
 	case RSX_FP_REGISTER_TYPE_INPUT:
@@ -558,14 +552,8 @@ void write_dst(const in vec4 value)
 	}
 
 	ur1 = GET_INST_BITS(0, 1, 6);
-	if (TEST_INST_BIT(0, 7))
-	{
-		reg_mov(regs16[ur1], vr0, bvr0);
-	}
-	else
-	{
-		reg_mov(regs32[ur1], vr0, bvr0);
-	}
+	ur1 = min(ur1, 47u) + (TEST_INST_BIT(0, 7) ? HALF_REGS : 0u);
+	reg_mov(regs[ur1], vr0, bvr0);
 }
 
 void initialize()
@@ -586,12 +574,12 @@ void initialize()
 
 	ur0 = regs32_count;
 	while (ur0 > 0) {
-		regs32[--ur0] = vr_zero;
+		regs[--ur0] = vr_zero;
 	}
 
 	ur0 = regs16_count;
 	while (ur0 > 0) {
-		regs16[--ur0] = vr_zero;
+		regs[HALF_REGS + --ur0] = vr_zero;
 	}
 
 	// Fog coord
@@ -1014,19 +1002,19 @@ void main()
 	}
 
 #ifdef WITH_HALF_OUTPUT_REGISTER
-		ocol0 = regs16[0];
-		ocol1 = regs16[4];
-		ocol2 = regs16[6];
-		ocol3 = regs16[8];
+		ocol0 = regs[HALF_REGS + 0u];
+		ocol1 = regs[HALF_REGS + 4u];
+		ocol2 = regs[HALF_REGS + 6u];
+		ocol3 = regs[HALF_REGS + 8u];
 #else
-		ocol0 = regs32[0];
-		ocol1 = regs32[2];
-		ocol2 = regs32[3];
-		ocol3 = regs32[4];
+		ocol0 = regs[0];
+		ocol1 = regs[2];
+		ocol2 = regs[3];
+		ocol3 = regs[4];
 #endif
 
 #ifdef WITH_DEPTH_EXPORT
-	gl_FragDepth = regs32[1].z;
+	gl_FragDepth = regs[1].z;
 #endif
 
 #ifdef VULKAN
@@ -1055,7 +1043,7 @@ void main()
 						const uint flags0 = texture_parameters[texture_base_index].flags;
 						if (dot(dbg_raw.rgb, vec3(1.)) < 0.001) ocol0 = vec4(0.6, 0.3, 0., 1.);
 						else if (dot(dbg_conv.rgb, vec3(1.)) < 0.00001) ocol0 = vec4(0.5, (flags0 & 0xFu) != 0u ? 1. : 0., (flags0 & 0x3FC0u) != 0u ? 1. : 0., 1.);
-						else if (dot(abs(regs32[0].rgb), vec3(1.)) < 0.00001) ocol0 = vec4(0., 0.3, 1., 1.);
+						else if (dot(abs(regs[0].rgb), vec3(1.)) < 0.00001) ocol0 = vec4(0., 0.3, 1., 1.);
 						else ocol0 = vec4(1., 0.6, 0.8, 1.);
 					}
 					else if (dot(textureLod(SAMPLER2D(0), vec2(0.5), 0.).rgb, vec3(1.)) > 0.) ocol0 = vec4(0., 0.5, 0.5, 1.);

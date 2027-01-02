@@ -6,6 +6,8 @@
 #include <unordered_map>
 #ifdef RPCS3_UWP
 #include <unordered_set>
+#include <deque>
+#include <mutex>
 #include "Utilities/Thread.h"
 #include "Utilities/lockless.h"
 #endif
@@ -91,7 +93,18 @@ namespace vk
 
 		lf_queue<uwp_job> m_uwp_jobs;
 		std::unordered_set<pipeline_key, key_hasher> m_uwp_asked; // RSX thread only
-		std::unique_ptr<named_thread<std::function<void()>>> m_uwp_worker;
+		std::unique_ptr<named_thread<std::function<void()>>> m_uwp_workers[2];
+
+		// Shared by the two workers
+		std::mutex m_uwp_mutex;
+		std::mutex m_uwp_shader_mutex;
+		std::deque<uwp_job> m_uwp_waiting;
+		std::unordered_set<u64> m_uwp_kinds;      // built
+		std::unordered_set<u64> m_uwp_building;   // being built now
+		std::vector<uwp_job> m_uwp_needed;        // the slow ones this game asked for
+		bool m_uwp_needed_changed = false;
+		u32 m_uwp_made = 0;
+		void uwp_work(bool first);
 		void uwp_bench();
 		static u64 uwp_kind(const pipeline_key& key);
 		std::vector<uwp_job> uwp_common_pipelines() const;

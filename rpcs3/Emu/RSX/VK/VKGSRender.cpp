@@ -38,7 +38,7 @@ namespace vk { bool g_uwp_cb_ring_long = false; } // LocalState/cb_ring_long
 #endif
 
 #ifdef RPCS3_UWP
-static u32 g_uwp_tiny_target_wait = 0; // pixels, see load_program()
+static u32 g_uwp_tiny_target_wait = 64 * 64; // pixels, see load_program()
 static bool g_uwp_exact_bias = true; // false = depth bias rounded: after many different values (uwp_note_bias), or test switch round_bias
 static bool g_uwp_never_round_bias = false; // test switch exact_bias
 static std::unordered_set<u64> g_uwp_biases; // the different ones of this game

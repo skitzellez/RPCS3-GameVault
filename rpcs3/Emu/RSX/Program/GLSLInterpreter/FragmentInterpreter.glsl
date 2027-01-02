@@ -168,7 +168,11 @@ struct instruction_t
 // Full registers first, half registers from FULL_REGS.
 #define FULL_REGS 8u
 #define HALF_REGS 16u
-vec4 rf0, rf1, rf2, rf3, rf4, rf5, rf6, rf7, rh0, rh1, rh2, rh3, rh4, rh5, rh6, rh7, rh8, rh9, rh10, rh11, rh12, rh13, rh14, rh15;
+vec4 rf0, rf1, rf2, rf3, rf4, rf5, rf6, rf7;
+uvec2 rh0, rh1, rh2, rh3, rh4, rh5, rh6, rh7, rh8, rh9, rh10, rh11, rh12, rh13, rh14, rh15; // two values in each, as half floats
+
+#define load_half(r) vec4(unpackHalf2x16(r.x), unpackHalf2x16(r.y))
+#define store_half(v) uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw))
 
 vec4 get_reg(const in uint index)
 {
@@ -177,10 +181,10 @@ vec4 get_reg(const in uint index)
 	{
 	case 0u: switch (index & 3u) { case 0u: result = rf0; break; case 1u: result = rf1; break; case 2u: result = rf2; break; case 3u: result = rf3; break; } break;
 	case 1u: switch (index & 3u) { case 0u: result = rf4; break; case 1u: result = rf5; break; case 2u: result = rf6; break; case 3u: result = rf7; break; } break;
-	case 2u: switch (index & 3u) { case 0u: result = rh0; break; case 1u: result = rh1; break; case 2u: result = rh2; break; case 3u: result = rh3; break; } break;
-	case 3u: switch (index & 3u) { case 0u: result = rh4; break; case 1u: result = rh5; break; case 2u: result = rh6; break; case 3u: result = rh7; break; } break;
-	case 4u: switch (index & 3u) { case 0u: result = rh8; break; case 1u: result = rh9; break; case 2u: result = rh10; break; case 3u: result = rh11; break; } break;
-	case 5u: switch (index & 3u) { case 0u: result = rh12; break; case 1u: result = rh13; break; case 2u: result = rh14; break; case 3u: result = rh15; break; } break;
+	case 2u: switch (index & 3u) { case 0u: result = load_half(rh0); break; case 1u: result = load_half(rh1); break; case 2u: result = load_half(rh2); break; case 3u: result = load_half(rh3); break; } break;
+	case 3u: switch (index & 3u) { case 0u: result = load_half(rh4); break; case 1u: result = load_half(rh5); break; case 2u: result = load_half(rh6); break; case 3u: result = load_half(rh7); break; } break;
+	case 4u: switch (index & 3u) { case 0u: result = load_half(rh8); break; case 1u: result = load_half(rh9); break; case 2u: result = load_half(rh10); break; case 3u: result = load_half(rh11); break; } break;
+	case 5u: switch (index & 3u) { case 0u: result = load_half(rh12); break; case 1u: result = load_half(rh13); break; case 2u: result = load_half(rh14); break; case 3u: result = load_half(rh15); break; } break;
 	}
 	return result;
 }
@@ -191,10 +195,10 @@ void set_reg(const in uint index, const in vec4 value)
 	{
 	case 0u: switch (index & 3u) { case 0u: rf0 = value; break; case 1u: rf1 = value; break; case 2u: rf2 = value; break; case 3u: rf3 = value; break; } break;
 	case 1u: switch (index & 3u) { case 0u: rf4 = value; break; case 1u: rf5 = value; break; case 2u: rf6 = value; break; case 3u: rf7 = value; break; } break;
-	case 2u: switch (index & 3u) { case 0u: rh0 = value; break; case 1u: rh1 = value; break; case 2u: rh2 = value; break; case 3u: rh3 = value; break; } break;
-	case 3u: switch (index & 3u) { case 0u: rh4 = value; break; case 1u: rh5 = value; break; case 2u: rh6 = value; break; case 3u: rh7 = value; break; } break;
-	case 4u: switch (index & 3u) { case 0u: rh8 = value; break; case 1u: rh9 = value; break; case 2u: rh10 = value; break; case 3u: rh11 = value; break; } break;
-	case 5u: switch (index & 3u) { case 0u: rh12 = value; break; case 1u: rh13 = value; break; case 2u: rh14 = value; break; case 3u: rh15 = value; break; } break;
+	case 2u: switch (index & 3u) { case 0u: rh0 = store_half(value); break; case 1u: rh1 = store_half(value); break; case 2u: rh2 = store_half(value); break; case 3u: rh3 = store_half(value); break; } break;
+	case 3u: switch (index & 3u) { case 0u: rh4 = store_half(value); break; case 1u: rh5 = store_half(value); break; case 2u: rh6 = store_half(value); break; case 3u: rh7 = store_half(value); break; } break;
+	case 4u: switch (index & 3u) { case 0u: rh8 = store_half(value); break; case 1u: rh9 = store_half(value); break; case 2u: rh10 = store_half(value); break; case 3u: rh11 = store_half(value); break; } break;
+	case 5u: switch (index & 3u) { case 0u: rh12 = store_half(value); break; case 1u: rh13 = store_half(value); break; case 2u: rh14 = store_half(value); break; case 3u: rh15 = store_half(value); break; } break;
 	}
 }
 
@@ -615,8 +619,8 @@ void initialize()
 {
 	// Initialize registers
 	rf0 = rf1 = rf2 = rf3 = rf4 = rf5 = rf6 = rf7 = vr_zero;
-	rh0 = rh1 = rh2 = rh3 = rh4 = rh5 = rh6 = rh7 = vr_zero;
-	rh8 = rh9 = rh10 = rh11 = rh12 = rh13 = rh14 = rh15 = vr_zero;
+	rh0 = rh1 = rh2 = rh3 = rh4 = rh5 = rh6 = rh7 = uvec2(0u);
+	rh8 = rh9 = rh10 = rh11 = rh12 = rh13 = rh14 = rh15 = uvec2(0u);
 
 	// Fog coord
 	fogc = in_regs[5];
@@ -1021,10 +1025,10 @@ void main()
 	}
 
 #ifdef WITH_HALF_OUTPUT_REGISTER
-		ocol0 = rh0;
-		ocol1 = rh4;
-		ocol2 = rh6;
-		ocol3 = rh8;
+		ocol0 = load_half(rh0);
+		ocol1 = load_half(rh4);
+		ocol2 = load_half(rh6);
+		ocol3 = load_half(rh8);
 #else
 		ocol0 = rf0;
 		ocol1 = rf2;

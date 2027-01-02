@@ -2648,11 +2648,22 @@ bool VKGSRender::load_program()
 #ifdef RPCS3_UWP
 			if (shadermode == shader_mode::async_with_interpreter)
 			{
+				// Read once per program: length and registers in use
+				u32 fp_info = 0;
+				if (m_fragment_prog)
+				{
+					const auto& fp = m_ctx->program.fragment_program;
+					const auto [it, is_new] = m_uwp_fp_info.try_emplace(u64{m_fragment_prog->id} << 32 | fp.ucode_length);
+					if (is_new) it->second = vk::shader_interpreter::fragment_program_info(fp.get_data(), fp.ucode_length);
+					fp_info = it->second;
+				}
+
 				m_program = m_shader_interpreter.uwp_try_get(
 					m_pipeline_properties,
 					m_ctx->program.vp_metadata,
 					m_ctx->program.vertex_program.ctrl,
-					m_ctx->program.fragment_program.ctrl);
+					m_ctx->program.fragment_program.ctrl,
+					fp_info);
 
 				// Test switch interp_dump: every pixel program the interpreter draws, once
 				static const bool s_dump = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_dump");

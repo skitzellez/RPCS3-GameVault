@@ -141,7 +141,8 @@ namespace vk
 			const vk::pipeline_props& properties,
 			const program_hash_util::vertex_program_utils::vertex_program_metadata& vp_metadata,
 			u32 vp_ctrl,
-			u32 fp_ctrl);
+			u32 fp_ctrl,
+			u32 fp_info); // fragment_program_info
 
 		// Before the pipe compiler and the glslang context go away
 		void uwp_stop_worker();

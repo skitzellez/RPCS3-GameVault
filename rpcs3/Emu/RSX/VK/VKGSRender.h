@@ -67,6 +67,7 @@ private:
 	vk::glsl::program *m_prev_program = nullptr;
 #ifdef RPCS3_UWP
 	bool m_uwp_last_was_interpreter = false; // the last program that could be used (skipped draws in between do not count)
+	std::unordered_map<u64, u32> m_uwp_fp_info; // pixel program id and size -> registers in use
 #endif
 	vk::pipeline_props m_pipeline_properties;           // Decoded pipeline properties cached
 	u32 m_pipeline_properties_ctrl = 0;                 // Fragment program control bits that m_pipeline_properties was decoded with

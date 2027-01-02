@@ -29,6 +29,12 @@ namespace vk
 	using enum program_common::interpreter::compiler_option;
 	using enum program_common::interpreter::cached_pipeline_flags;
 
+#ifdef RPCS3_UWP
+	// Registers of the two kinds of pixel stage. More of them end up in scratch memory, which reads back as zero on this driver.
+	constexpr u32 uwp_small_full = 5, uwp_small_half = 10;
+	constexpr u32 uwp_large_full = 6, uwp_large_half = 12;
+#endif
+
 	class async_pipe_compiler_context
 	{
 		vk::pipeline_props m_properties{};
@@ -534,7 +540,9 @@ namespace vk
 		builder << program_common::interpreter::get_fragment_interpreter();
 		std::string s = builder.str();
 #ifdef RPCS3_UWP
-		const u32 full = uwp_interp_size("interp_fr", 5), half = uwp_interp_size("interp_hr", 10);
+		const bool large = !!(compiler_options & COMPILER_OPT_ENABLE_LARGE_FS);
+		const u32 full = large ? uwp_large_full : uwp_interp_size("interp_fr", uwp_small_full);
+		const u32 half = large ? uwp_large_half : uwp_interp_size("interp_hr", uwp_small_half);
 		rsx_log.success("UWP: stand-in pixel registers %u full, %u half", full, half);
 		uwp_size_fragment_registers(s, full, half);
 #endif
@@ -1201,8 +1209,16 @@ namespace vk
 		const vk::pipeline_props& properties,
 		const program_hash_util::vertex_program_utils::vertex_program_metadata& vp_metadata,
 		u32 vp_ctrl,
-		u32 fp_ctrl)
+		u32 fp_ctrl,
+		u32 fp_info)
 	{
+		// A program with more registers than there is room for would draw wrong colours, and room for all of them does not work here
+		const u32 full = (fp_info >> 16) & 0xFF, half = fp_info >> 24;
+		if (full > uwp_large_full || half > uwp_large_half)
+		{
+			return nullptr;
+		}
+
 		// Not emulated by the interpreter
 		if (vp_metadata.referenced_textures_mask || (fp_ctrl & (RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING | RSX_SHADER_CONTROL_EMULATE_DEPTH_RANGE)))
 		{
@@ -1212,6 +1228,7 @@ namespace vk
 		// Options that may be on without being needed are always on: fewer shaders to build
 		pipeline_key key{};
 		key.compiler_opt = COMPILER_OPT_ENABLE_TEXTURES | COMPILER_OPT_ENABLE_KIL | COMPILER_OPT_ENABLE_ROP_REMAP | COMPILER_OPT_ENABLE_FLOW_CTRL | COMPILER_OPT_ENABLE_PACKING;
+		if (full > uwp_small_full || half > uwp_small_half) key.compiler_opt |= COMPILER_OPT_ENABLE_LARGE_FS;
 		key.properties = properties;
 		key.properties.state.cs.pAttachments = nullptr;
 

@@ -163,10 +163,46 @@ struct instruction_t
 
 const float modifier_scale[] = {1.f, 2.f, 4.f, 8.f, 1.f, 0.5f, 0.25f, 0.125f};
 
-// Full registers first, half registers from HALF_REGS. One array: with two, writes to the full ones got lost on Xbox.
+// Plain variables and not an array: on Xbox an array the shader indexes can read back as zero.
+// Full registers first, half registers from HALF_REGS.
 #define HALF_REGS 16u
-vec4 regs[32];
-vec4 cc[2];
+vec4 rf0, rf1, rf2, rf3, rf4, rf5, rf6, rf7, rf8, rf9, rf10, rf11, rf12, rf13, rf14, rf15;
+vec4 rh0, rh1, rh2, rh3, rh4, rh5, rh6, rh7, rh8, rh9, rh10, rh11, rh12, rh13, rh14, rh15;
+
+vec4 get_reg(const in uint index)
+{
+	vec4 result = vec4(0.);
+	switch (index >> 2u)
+	{
+	case 0u: switch (index & 3u) { case 0u: result = rf0; break; case 1u: result = rf1; break; case 2u: result = rf2; break; case 3u: result = rf3; break; } break;
+	case 1u: switch (index & 3u) { case 0u: result = rf4; break; case 1u: result = rf5; break; case 2u: result = rf6; break; case 3u: result = rf7; break; } break;
+	case 2u: switch (index & 3u) { case 0u: result = rf8; break; case 1u: result = rf9; break; case 2u: result = rf10; break; case 3u: result = rf11; break; } break;
+	case 3u: switch (index & 3u) { case 0u: result = rf12; break; case 1u: result = rf13; break; case 2u: result = rf14; break; case 3u: result = rf15; break; } break;
+	case 4u: switch (index & 3u) { case 0u: result = rh0; break; case 1u: result = rh1; break; case 2u: result = rh2; break; case 3u: result = rh3; break; } break;
+	case 5u: switch (index & 3u) { case 0u: result = rh4; break; case 1u: result = rh5; break; case 2u: result = rh6; break; case 3u: result = rh7; break; } break;
+	case 6u: switch (index & 3u) { case 0u: result = rh8; break; case 1u: result = rh9; break; case 2u: result = rh10; break; case 3u: result = rh11; break; } break;
+	case 7u: switch (index & 3u) { case 0u: result = rh12; break; case 1u: result = rh13; break; case 2u: result = rh14; break; case 3u: result = rh15; break; } break;
+	}
+	return result;
+}
+
+void set_reg(const in uint index, const in vec4 value)
+{
+	switch (index >> 2u)
+	{
+	case 0u: switch (index & 3u) { case 0u: rf0 = value; break; case 1u: rf1 = value; break; case 2u: rf2 = value; break; case 3u: rf3 = value; break; } break;
+	case 1u: switch (index & 3u) { case 0u: rf4 = value; break; case 1u: rf5 = value; break; case 2u: rf6 = value; break; case 3u: rf7 = value; break; } break;
+	case 2u: switch (index & 3u) { case 0u: rf8 = value; break; case 1u: rf9 = value; break; case 2u: rf10 = value; break; case 3u: rf11 = value; break; } break;
+	case 3u: switch (index & 3u) { case 0u: rf12 = value; break; case 1u: rf13 = value; break; case 2u: rf14 = value; break; case 3u: rf15 = value; break; } break;
+	case 4u: switch (index & 3u) { case 0u: rh0 = value; break; case 1u: rh1 = value; break; case 2u: rh2 = value; break; case 3u: rh3 = value; break; } break;
+	case 5u: switch (index & 3u) { case 0u: rh4 = value; break; case 1u: rh5 = value; break; case 2u: rh6 = value; break; case 3u: rh7 = value; break; } break;
+	case 6u: switch (index & 3u) { case 0u: rh8 = value; break; case 1u: rh9 = value; break; case 2u: rh10 = value; break; case 3u: rh11 = value; break; } break;
+	case 7u: switch (index & 3u) { case 0u: rh12 = value; break; case 1u: rh13 = value; break; case 2u: rh14 = value; break; case 3u: rh15 = value; break; } break;
+	}
+}
+
+vec4 cc0;
+vec4 cc1;
 int inst_length = 1;
 int ip = -1;
 instruction_t inst;
@@ -197,7 +233,7 @@ vec4 read_src(const in int index)
 			ur1 = GET_INST_BITS(3, 2, 6); break;
 		}
 
-		vr0 = regs[min(ur1, HALF_REGS - 1u) + (TEST_INST_BIT(index + 1, 8) ? HALF_REGS : 0u)];
+		vr0 = get_reg(min(ur1, HALF_REGS - 1u) + (TEST_INST_BIT(index + 1, 8) ? HALF_REGS : 0u));
 		break;
 	}
 	case RSX_FP_REGISTER_TYPE_INPUT:
@@ -208,13 +244,13 @@ vec4 read_src(const in int index)
 		case 0:
 			vr0 = wpos; break;
 		case 1:
-			vr0 = gl_FrontFacing? in_regs[3] : in_regs[1]; break;
+			vr0 = gl_FrontFacing? in_rf3 : in_rf1; break;
 		case 2:
-			vr0 = gl_FrontFacing? in_regs[4] : in_regs[2]; break;
+			vr0 = gl_FrontFacing? in_rf4 : in_rf2; break;
 		case 3:
 			vr0 = fogc; break;
 		case 13:
-			vr0 = in_regs[6]; break;
+			vr0 = in_rf6; break;
 		case 14:
 			vr0 = gl_FrontFacing? vr_one : -vr_one; break;
 		default:
@@ -258,9 +294,12 @@ vec4 read_src(const in int index)
 	return (TEST_INST_BIT(index + 1, 17))? -vr0 : vr0;
 }
 
+)"
+
+R"(
 vec4 read_cond()
 {
-	return shuffle(cc[GET_INST_BITS(1, 31, 1)], GET_INST_BITS(1, 21, 8));
+	return shuffle(((GET_INST_BITS(1, 31, 1)) == 0u ? cc0 : cc1), GET_INST_BITS(1, 21, 8));
 }
 
 bvec4 decode_cond(const in uint mode, const in vec4 cond)
@@ -547,7 +586,8 @@ void write_dst(const in vec4 value)
 	if (TEST_INST_BIT(0, 8)) // SET COND
 	{
 		ur0 = GET_INST_BITS(1, 30, 1);
-		reg_mov(cc[ur0], vr0, bvr0);
+		if (ur0 == 0u) { reg_mov(cc0, vr0, bvr0); }
+		else { reg_mov(cc1, vr0, bvr0); }
 	}
 
 	if (TEST_INST_BIT(0, 30)) // NO DEST
@@ -562,38 +602,20 @@ void write_dst(const in vec4 value)
 		dbg_write = 0x80000000u | (ur1 << 8u) | (bvr0.x ? 1u : 0u) | (bvr0.y ? 2u : 0u) | (bvr0.z ? 4u : 0u) | (bvr0.w ? 8u : 0u) | (uint(ip) << 16u);
 		dbg_value = vr0;
 	}
-	reg_mov(regs[ur1], vr0, bvr0);
-	if (ip == 0) dbg_after = regs[0];
+	set_reg(ur1, select(get_reg(ur1), vr0, bvr0));
+	if (ip == 0) dbg_after = rf0;
 }
 
 void initialize()
 {
 	// Initialize registers
-	// NOTE: Register count is the number of 'full' registers that will be consumed. Hardware seems to do some renaming.
-	// NOTE: Attempting to zero-initialize all the registers will slow things to a crawl!
-
-#ifdef VULKAN
-	// Only what the program touches. Games often reserve far more (40 for a plain copy in Just Cause 2).
-	const uint regs32_count = min(GET_BITS(program_info, 16, 8), HALF_REGS);
-	const uint regs16_count = min(GET_BITS(program_info, 24, 8), HALF_REGS);
-#else
-	const uint register_count = GET_BITS(shader_control, 24, 6);
-	const uint regs32_count = min(register_count, HALF_REGS);
-	const uint regs16_count = min(register_count << 1u, HALF_REGS);
-#endif
-
-	ur0 = regs32_count;
-	while (ur0 > 0) {
-		regs[--ur0] = vr_zero;
-	}
-
-	ur0 = regs16_count;
-	while (ur0 > 0) {
-		regs[HALF_REGS + --ur0] = vr_zero;
-	}
+	rf0 = rf1 = rf2 = rf3 = rf4 = rf5 = rf6 = rf7 = vr_zero;
+	rf8 = rf9 = rf10 = rf11 = rf12 = rf13 = rf14 = rf15 = vr_zero;
+	rh0 = rh1 = rh2 = rh3 = rh4 = rh5 = rh6 = rh7 = vr_zero;
+	rh8 = rh9 = rh10 = rh11 = rh12 = rh13 = rh14 = rh15 = vr_zero;
 
 	// Fog coord
-	fogc = in_regs[5];
+	fogc = in_rf5;
 	switch(fog_mode)
 	{
 	case 0:
@@ -621,7 +643,7 @@ void initialize()
 		fogc.y = fog_param1 * abs(fogc.x) + (fog_param0 - 1.);
 		break;
 	default:
-		fogc = in_regs[5];
+		fogc = in_rf5;
 	}
 	fogc.y = clamp(fogc.y, 0., 1.);
 
@@ -631,8 +653,8 @@ void initialize()
 	wpos = gl_FragCoord * vr0 + vr1;
 
 	// Other
-	cc[0] = vr_zero;
-	cc[1] = vr_zero;
+	cc0 = vr_zero;
+	cc1 = vr_zero;
 })"
 
 R"(
@@ -1012,19 +1034,19 @@ void main()
 	}
 
 #ifdef WITH_HALF_OUTPUT_REGISTER
-		ocol0 = regs[HALF_REGS + 0u];
-		ocol1 = regs[HALF_REGS + 4u];
-		ocol2 = regs[HALF_REGS + 6u];
-		ocol3 = regs[HALF_REGS + 8u];
+		ocol0 = rh0;
+		ocol1 = rh4;
+		ocol2 = rh6;
+		ocol3 = rh8;
 #else
-		ocol0 = regs[0];
-		ocol1 = regs[2];
-		ocol2 = regs[3];
-		ocol3 = regs[4];
+		ocol0 = rf0;
+		ocol1 = rf2;
+		ocol2 = rf3;
+		ocol3 = rf4;
 #endif
 
 #ifdef WITH_DEPTH_EXPORT
-	gl_FragDepth = regs[1].z;
+	gl_FragDepth = rf1.z;
 #endif
 
 #ifdef VULKAN
@@ -1050,32 +1072,13 @@ void main()
 					{
 						const uvec2 cell = uvec2(gl_FragCoord.xy) / uvec2(32u, 60u);
 						uint word = 0u;
-						uint scan = 0u;
-						for (uint n = 0u; n < 32u; n++) if (dot(abs(regs[n]), vec4(1.)) > 0.) scan |= 1u << n;
-
-						uint tests = 0u;
-						const uint zero = program_info & 1u; // always 0 here, unknown to the compiler
-						if (regs[zero].x > 0.) tests |= 32u;
-						regs[zero] = vec4(0.5);
-						if (regs[0].x > 0.4) tests |= 1u;
-						regs[zero] = mix(regs[zero], vec4(0.7), bvec4(true));
-						if (regs[0].x > 0.6) tests |= 2u;
-						regs[0] = vec4(0.8);
-						if (regs[zero].x > 0.75) tests |= 4u;
-						regs[zero + 1u] = mix(regs[zero + 1u], vec4(0.9), bvec4(true));
-						if (regs[1].x > 0.85) tests |= 8u;
-						regs[zero + HALF_REGS] = mix(regs[zero + HALF_REGS], vec4(0.9), bvec4(true));
-						if (regs[HALF_REGS].x > 0.85) tests |= 16u;
-						regs[zero] = mix(regs[zero], vec4(0.95), bvec4(uvec4(0x200u, 0x400u, 0x800u, 0x1000u) & fp_instructions[0].wwww | uvec4(0x200u)));
-						if (regs[0].x > 0.93) tests |= 64u;
-
 						switch (cell.y)
 						{
 						case 0u: word = packUnorm4x8(clamp(dbg_value, 0., 1.)); break;
 						case 1u: word = packUnorm4x8(clamp(dbg_after, 0., 1.)); break;
 						case 2u: word = dbg_write; break;
-						case 3u: word = scan; break;
-						case 4u: word = tests; break;
+						case 3u: word = packUnorm4x8(clamp(rf0, 0., 1.)); break;
+						case 4u: word = packUnorm4x8(clamp(rh0, 0., 1.)); break;
 						case 5u: word = program_info; break;
 						case 6u: word = uint(steps_left); break;
 						case 7u: word = uint(ip); break;
@@ -1090,7 +1093,7 @@ void main()
 						const uint flags0 = texture_parameters[texture_base_index].flags;
 						if (dot(dbg_raw.rgb, vec3(1.)) < 0.001) ocol0 = vec4(0.6, 0.3, 0., 1.);
 						else if (dot(dbg_conv.rgb, vec3(1.)) < 0.00001) ocol0 = vec4(0.5, (flags0 & 0xFu) != 0u ? 1. : 0., (flags0 & 0x3FC0u) != 0u ? 1. : 0., 1.);
-						else if (dot(abs(regs[0].rgb), vec3(1.)) < 0.00001) ocol0 = vec4(0., 0.3, 1., 1.);
+						else if (dot(abs(rf0.rgb), vec3(1.)) < 0.00001) ocol0 = vec4(0., 0.3, 1., 1.);
 						else ocol0 = vec4(1., 0.6, 0.8, 1.);
 					}
 					else if (dot(textureLod(SAMPLER2D(0), vec2(0.5), 0.).rgb, vec3(1.)) > 0.) ocol0 = vec4(0., 0.5, 0.5, 1.);

@@ -613,7 +613,10 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 	// Per game: the VkPipelineCache file (VKPipelineCompiler.cpp) and Dozen's D3D12 PSO library,
 	// which Dozen opens when the device is created (DZN_PSO_LIBRARY) and saves along with the
 	// pipeline cache. Opt-in with LocalState/pso_library (uwp_main.cpp).
-	if (std::string cache_path = rpcs3::cache::get_ppu_cache(); !cache_path.empty())
+	// Test switch LocalState/first_start: as if the game had never run here, nothing prepared is read or written
+	const bool first_start = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "first_start");
+	if (first_start) rsx_log.success("UWP: first_start: no prepared pipelines are used");
+	if (std::string cache_path = rpcs3::cache::get_ppu_cache(); !cache_path.empty() && !first_start)
 	{
 		fs::create_path(cache_path + "shaders_cache/");
 		g_uwp_pipeline_cache_path = cache_path + "shaders_cache/dzn_pipeline_cache.bin";

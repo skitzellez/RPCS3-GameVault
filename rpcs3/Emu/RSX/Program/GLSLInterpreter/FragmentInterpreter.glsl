@@ -519,6 +519,7 @@ vec4 _convert_texel(vec4 rgba)
 
 uint dbg_write = 0u;
 vec4 dbg_value = vec4(0.);
+vec4 dbg_after = vec4(0.);
 
 void write_dst(const in vec4 value)
 {
@@ -562,7 +563,7 @@ void write_dst(const in vec4 value)
 		dbg_value = vr0;
 	}
 	reg_mov(regs[ur1], vr0, bvr0);
-	if (ur1 == 0u) dbg_write |= (regs[0].x > 0. ? 16u : 0u) | (regs[0].z > 0. ? 32u : 0u);
+	if (ip == 0) dbg_after = regs[0];
 }
 
 void initialize()
@@ -1047,20 +1048,18 @@ void main()
 				{
 					if ((program_info & 0xFFFFu) == 2u)
 					{
-						const uvec2 cell = uvec2(gl_FragCoord.xy) / uvec2(40u, 90u);
-						const uvec4 i0 = ((fp_instructions[0] << 8) & uvec4(0xFF00FF00)) | ((fp_instructions[0] >> 8) & uvec4(0x00FF00FF));
-						const uvec4 i1 = ((fp_instructions[1] << 8) & uvec4(0xFF00FF00)) | ((fp_instructions[1] >> 8) & uvec4(0x00FF00FF));
+						const uvec2 cell = uvec2(gl_FragCoord.xy) / uvec2(32u, 60u);
 						uint word = 0u;
 						switch (cell.y)
 						{
-						case 0u: word = i0.x; break;
-						case 1u: word = i0.y; break;
-						case 2u: word = i0.z; break;
-						case 3u: word = i1.x; break;
-						case 4u: word = i1.y; break;
-						case 5u: word = program_info; break;
-						case 6u: word = dbg_write; break;
-						case 7u: word = packUnorm4x8(clamp(dbg_value, 0., 1.)); break;
+						case 0u: word = packUnorm4x8(clamp(dbg_raw, 0., 1.)); break;
+						case 1u: word = packUnorm4x8(clamp(dbg_conv, 0., 1.)); break;
+						case 2u: word = dbg_write; break;
+						case 3u: word = packUnorm4x8(clamp(dbg_value, 0., 1.)); break;
+						case 4u: word = packUnorm4x8(clamp(dbg_after, 0., 1.)); break;
+						case 5u: word = packUnorm4x8(clamp(regs[0], 0., 1.)); break;
+						case 6u: word = packUnorm4x8(clamp(regs[HALF_REGS], 0., 1.)); break;
+						case 7u: word = uint(steps_left); break;
 						}
 						const bool on = ((word >> (31u - min(cell.x, 31u))) & 1u) != 0u;
 						ocol0 = on ? vec4(1.) : ((cell.x & 1u) != 0u ? vec4(0.3, 0., 0., 1.) : vec4(0., 0., 0.3, 1.));

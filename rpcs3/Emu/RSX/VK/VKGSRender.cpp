@@ -2654,6 +2654,19 @@ bool VKGSRender::load_program()
 					m_ctx->program.vertex_program.ctrl,
 					m_ctx->program.fragment_program.ctrl);
 
+				// Test switch interp_dump: every pixel program the interpreter draws, once
+				static const bool s_dump = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_dump");
+				if (static std::unordered_set<u32> s_dumped; s_dump && m_program && m_fragment_prog && s_dumped.insert(m_fragment_prog->id).second)
+				{
+					const auto& fp = m_ctx->program.fragment_program;
+					const u8* code = static_cast<const u8*>(fp.get_data());
+					std::string hex;
+					for (u32 i = 0; i < fp.ucode_length; i++) fmt::append(hex, "%02x", code[i]);
+					rsx_log.success("INTERPDUMP id %u ctrl %x textures %x dims %x len %u target %ux%u code %s", m_fragment_prog->id, fp.ctrl,
+						m_ctx->program.fp_metadata.referenced_textures_mask, fp.texture_state.texture_dimensions, fp.ucode_length,
+						m_draw_fbo ? m_draw_fbo->width() : 0, m_draw_fbo ? m_draw_fbo->height() : 0, hex);
+				}
+
 				static u64 s_from = 0;
 				static u32 s_drawn = 0, s_left_out = 0;
 				(m_program ? s_drawn : s_left_out)++;

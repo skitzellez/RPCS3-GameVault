@@ -440,6 +440,45 @@ vec4 _textureLod(in vec4 coord, float lod)
 	return vr0;
 }
 
+vec4 _textureGrad(in vec4 coord, const in vec4 dpdx, const in vec4 dpdy)
+{
+	ur0 = GET_INST_BITS(0, 17, 4);
+	if (!IS_TEXTURE_RESIDENT(ur0))
+	{
+		return vr_zero;
+	}
+
+	ur1 = ur0 + ur0;
+	const uint type = GET_BITS(texture_control, int(ur1), 2);
+
+	switch (type)
+	{
+	case RSX_SAMPLE_TEXTURE_1D:
+		coord.x = _texcoord_xform(coord.x, texture_parameters[ur0 + texture_base_index]);
+		vr0 = textureGrad(SAMPLER1D(ur0), coord.x, dpdx.x, dpdy.x);
+		break;
+	case RSX_SAMPLE_TEXTURE_2D:
+		coord.xy = _texcoord_xform(coord.xy, texture_parameters[ur0 + texture_base_index]);
+		vr0 = textureGrad(SAMPLER2D(ur0), coord.xy, dpdx.xy, dpdy.xy);
+		break;
+	case RSX_SAMPLE_TEXTURE_CUBE:
+		coord.xyz = _texcoord_xform(coord.xyz, texture_parameters[ur0 + texture_base_index]);
+		vr0 = textureGrad(SAMPLERCUBE(ur0), coord.xyz, dpdx.xyz, dpdy.xyz);
+		break;
+	case RSX_SAMPLE_TEXTURE_3D:
+		coord.xyz = _texcoord_xform(coord.xyz, texture_parameters[ur0 + texture_base_index]);
+		vr0 = textureGrad(SAMPLER3D(ur0), coord.xyz, dpdx.xyz, dpdy.xyz);
+		break;
+	}
+
+	if (TEST_INST_BIT(0, 21))
+	{
+		vr0 = vr0 * 2. - 1.;
+	}
+
+	return vr0;
+}
+
 #endif
 
 void write_dst(const in vec4 value)
@@ -744,7 +783,8 @@ void main()
 		case RSX_FP_OPCODE_SIN:
 			vrr = sin(s0.xxxx); break;
 		case RSX_FP_OPCODE_NRM:
-			vrr = normalize(s0.xyz).xyzz; break;
+			// As the recompiler does: a zero vector stays zero instead of becoming NaN
+			vrr = (dot(s0.xyz, s0.xyz) > 0.) ? normalize(s0.xyz).xyzz : s0.xyzz; break;
 		case RSX_FP_OPCODE_LIT:
 			vrr = _builtin_lit(s0); break;
 		case RSX_FP_OPCODE_LIF:
@@ -832,13 +872,10 @@ void main()
 				vrr = reflect(s0, s1); break;
 
 #ifdef WITH_TEXTURES
-			//case RSX_FP_OPCODE_TXD:
 			case RSX_FP_OPCODE_TXL:
 				vrr = _textureLod(s0, s1.x); break;
 			case RSX_FP_OPCODE_TXB:
 				vrr = _texture(s0, s1.x); break;
-			//case RSX_FP_OPCODE_TEXBEM:
-			//case RSX_FP_OPCODE_TXPBEM:
 #endif
 			default:
 				handled = false;
@@ -857,6 +894,17 @@ void main()
 				vrr = mix(s2, s1, s0); break;
 			case RSX_FP_OPCODE_DP2A:
 				vrr = dot(s0.xy, s1.xy).xxxx + s2.xxxx; break;
+			case RSX_FP_OPCODE_BEM:
+				vrr = s0.xyxy + s1.xxxx * s2.xzxz + s1.yyyy * s2.ywyw; break;
+#ifdef WITH_TEXTURES
+			case RSX_FP_OPCODE_TXD:
+				vrr = _textureGrad(s0, s1, s2); break;
+			case RSX_FP_OPCODE_TEXBEM:
+				vrr = _texture(s0.xyxy + s1.xxxx * s2.xzxz + s1.yyyy * s2.ywyw, 0.f); break;
+			case RSX_FP_OPCODE_TXPBEM:
+				s0 = s0.xyxy + s1.xxxx * s2.xzxz + s1.yyyy * s2.ywyw;
+				vrr = _texture(vec4(s0.xyz / s0.w, s0.w), 0.f); break;
+#endif
 			default:
 				// Fallback - just write zero
 				vrr = vr_zero;
@@ -864,7 +912,6 @@ void main()
 		}
 #if 0
 		//Other (missing in HW)
-		//case RSX_FP_OPCODE_BEM:
 		//case RSX_FP_OPCODE_BEMLUM:
 		//case RSX_FP_OPCODE_TIMESWTEX:
 #endif

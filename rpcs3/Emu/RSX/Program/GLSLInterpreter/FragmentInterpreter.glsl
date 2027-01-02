@@ -517,6 +517,9 @@ vec4 _convert_texel(vec4 rgba)
 
 #endif
 
+uint dbg_write = 0u;
+vec4 dbg_value = vec4(0.);
+
 void write_dst(const in vec4 value)
 {
 	uvr0 = uvec4(uint(1 << 9), uint(1 << 10), uint(1 << 11), uint(1 << 12));
@@ -553,7 +556,13 @@ void write_dst(const in vec4 value)
 
 	ur1 = GET_INST_BITS(0, 1, 6);
 	ur1 = min(ur1, 47u) + (TEST_INST_BIT(0, 7) ? HALF_REGS : 0u);
+	if (dbg_write == 0u)
+	{
+		dbg_write = 0x80000000u | (ur1 << 8u) | (bvr0.x ? 1u : 0u) | (bvr0.y ? 2u : 0u) | (bvr0.z ? 4u : 0u) | (bvr0.w ? 8u : 0u) | (uint(ip) << 16u);
+		dbg_value = vr0;
+	}
 	reg_mov(regs[ur1], vr0, bvr0);
+	if (ur1 == 0u) dbg_write |= (regs[0].x > 0. ? 16u : 0u) | (regs[0].z > 0. ? 32u : 0u);
 }
 
 void initialize()
@@ -1036,7 +1045,27 @@ void main()
 				else if (any(lessThan(at, vec2(-0.01))) || any(greaterThan(at, vec2(1.01)))) ocol0 = vec4(1., 0.5, 0., 1.);
 				else if (dot(texelFetch(SAMPLER2D(0), size0 / 2, 0).rgb, vec3(1.)) > 0.)
 				{
-					if ((program_info & 0xFFFFu) != 2u) ocol0 = vec4(0.5, 0., 1., 1.);
+					if ((program_info & 0xFFFFu) == 2u)
+					{
+						const uvec2 cell = uvec2(gl_FragCoord.xy) / uvec2(40u, 90u);
+						const uvec4 i0 = ((fp_instructions[0] << 8) & uvec4(0xFF00FF00)) | ((fp_instructions[0] >> 8) & uvec4(0x00FF00FF));
+						const uvec4 i1 = ((fp_instructions[1] << 8) & uvec4(0xFF00FF00)) | ((fp_instructions[1] >> 8) & uvec4(0x00FF00FF));
+						uint word = 0u;
+						switch (cell.y)
+						{
+						case 0u: word = i0.x; break;
+						case 1u: word = i0.y; break;
+						case 2u: word = i0.z; break;
+						case 3u: word = i1.x; break;
+						case 4u: word = i1.y; break;
+						case 5u: word = program_info; break;
+						case 6u: word = dbg_write; break;
+						case 7u: word = packUnorm4x8(clamp(dbg_value, 0., 1.)); break;
+						}
+						const bool on = ((word >> (31u - min(cell.x, 31u))) & 1u) != 0u;
+						ocol0 = on ? vec4(1.) : ((cell.x & 1u) != 0u ? vec4(0.3, 0., 0., 1.) : vec4(0., 0., 0.3, 1.));
+					}
+					else if ((program_info & 0xFFFFu) != 2u) ocol0 = vec4(0.5, 0., 1., 1.);
 					else if (any(isnan(at))) ocol0 = vec4(1., 0., 0.5, 1.);
 					else if (dot(dbg_raw.rgb, vec3(1.)) > 0.)
 					{

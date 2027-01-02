@@ -634,6 +634,7 @@ void initialize()
 R"(
 
 vec2 dbg_coord = vec2(0.);
+vec4 dbg_raw = vec4(0.);
 
 void main()
 {
@@ -989,6 +990,7 @@ void main()
 			default:
 				vrr = _textureGrad(tex_coord, s1, s2); break;
 			}
+			dbg_raw += abs(vrr);
 #ifdef WITH_TEXEL_CONVERSION
 			vrr = _convert_texel(vrr);
 
@@ -1036,7 +1038,14 @@ void main()
 				const vec2 at = _texcoord_xform(dbg_coord, texture_parameters[texture_base_index]);
 				if (size0.x <= 4) ocol0 = vec4(0., 0., 1., 1.);
 				else if (any(lessThan(at, vec2(-0.01))) || any(greaterThan(at, vec2(1.01)))) ocol0 = vec4(1., 0.5, 0., 1.);
-				else if (dot(texelFetch(SAMPLER2D(0), size0 / 2, 0).rgb, vec3(1.)) > 0.) ocol0 = vec4(1.);
+				else if (dot(texelFetch(SAMPLER2D(0), size0 / 2, 0).rgb, vec3(1.)) > 0.)
+				{
+					if (program_length != 2u) ocol0 = vec4(0.5, 0., 1., 1.);
+					else if (any(isnan(at))) ocol0 = vec4(1., 0., 0.5, 1.);
+					else if (dot(dbg_raw.rgb, vec3(1.)) > 0.) ocol0 = vec4(0.6, 0.3, 0., 1.);
+					else if (dot(textureLod(SAMPLER2D(0), vec2(0.5), 0.).rgb, vec3(1.)) > 0.) ocol0 = vec4(0., 0.5, 0.5, 1.);
+					else ocol0 = vec4(1.);
+				}
 			}
 #endif
 		}

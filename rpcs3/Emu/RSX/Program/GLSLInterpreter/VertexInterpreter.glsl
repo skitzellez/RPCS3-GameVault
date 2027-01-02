@@ -680,19 +680,15 @@ void main()
 	if ((control & 0x40000000u) != 0u)
 	{
 		// Test switch interp_why: a small triangle on the top row says what is wrong with this draw
-		int why = -1;
+		int why = 5;
 		if (any(isnan(pos)) || any(isinf(pos))) why = 0;
 		else if (dot(abs(_fetch_constant(0)) + abs(_fetch_constant(1)) + abs(_fetch_constant(2)) + abs(_fetch_constant(3)), vec4(1.)) == 0.) why = 1;
 		else if (dot(abs(read_location(0).xyz), vec3(1.)) == 0.) why = 2;
 		else if (dot(abs(dest[0].xyz), vec3(1.)) == 0.) why = 3;
 		else if (pos.w <= 0.) why = 4;
-		else if ((gl_VertexIndex % 48) < 3) why = 5;
 
-		if (why >= 0)
-		{
-			const int corner = gl_VertexIndex % 3;
-			gl_Position = vec4(-0.6 + 0.2 * float(why) + (corner == 1 ? 0.12 : 0.), -0.9 + (corner == 2 ? 0.2 : 0.), 0.5, 1.);
-		}
+		const int corner = gl_VertexIndex % 3;
+		gl_Position = vec4(-0.6 + 0.2 * float(why) + (corner == 1 ? 0.12 : 0.), -0.9 + (corner == 2 ? 0.2 : 0.), 0.5, 1.);
 	}
 }
 

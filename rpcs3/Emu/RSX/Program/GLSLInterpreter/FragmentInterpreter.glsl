@@ -635,6 +635,15 @@ R"(
 
 void main()
 {
+#ifdef VULKAN
+	if ((debug_show & 0x40000000u) != 0u)
+	{
+		// Test switch interp_why
+		ocol0 = vec4(1., 1., 0., 1.);
+		return;
+	}
+#endif
+
 	initialize();
 
 	inst.end = false;

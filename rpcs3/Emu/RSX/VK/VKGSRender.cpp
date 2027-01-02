@@ -2935,6 +2935,8 @@ void VKGSRender::load_program_env()
 			RSX(m_ctx)->draw_processor()->fill_interpreter_fragment_header(fp_buf);
 			static const bool s_show = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_show");
 			if (s_show) reinterpret_cast<u32*>(fp_buf)[2] |= 0x80000000;
+			static const bool s_why = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_why");
+			if (s_why && m_pipeline_properties.state.ms.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) reinterpret_cast<u32*>(fp_buf)[2] |= 0x40000000;
 			reinterpret_cast<u32*>(fp_buf)[3] = m_ctx->program.fragment_program.ucode_length / 16;
 
 			std::memcpy(fp_buf + 16, m_ctx->program.fragment_program.get_data(), m_ctx->program.fragment_program.ucode_length);

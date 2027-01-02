@@ -2793,6 +2793,14 @@ void VKGSRender::load_program_env()
 	const bool update_vertex_env = m_ctx->draw_state.dirty.test(rsx::draw_state_t::group::vertex_env);
 	const bool update_fragment_env = m_ctx->draw_state.dirty.test(rsx::draw_state_t::group::fragment_env);
 	const bool update_fragment_texture_env = m_ctx->draw_state.dirty.test(rsx::draw_state_t::group::fragment_texture_env);
+#ifdef RPCS3_UWP
+	// The same program in another kind of target: its header changes
+	if (static u32 s_last_ctrl = umax; is_interpreter && s_last_ctrl != m_ctx->program.fragment_program.ctrl)
+	{
+		s_last_ctrl = m_ctx->program.fragment_program.ctrl;
+		m_interpreter_state.set(rsx::draw_state_t::group::fragment_program);
+	}
+#endif
 	const bool update_instruction_buffers = (m_interpreter_state.test(rsx::draw_state_t::group::programs) && is_interpreter);
 	const bool update_raster_env = (m_ctx->draw_state.stipple.enabled && m_ctx->draw_state.dirty.test(rsx::draw_state_t::group::stipple));
 	const bool update_instancing_data = REGS(m_ctx)->current_draw_clause.is_trivial_instanced_draw;
@@ -2940,6 +2948,8 @@ void VKGSRender::load_program_env()
 			auto fp_buf = static_cast<u8*>(m_fragment_instructions_buffer.map(fp_mapping, fp_block_length));
 
 			RSX(m_ctx)->draw_processor()->fill_interpreter_fragment_header(fp_buf);
+			// With what was added to the register for this target (RSX_SHADER_CONTROL_SRGB_FRAMEBUFFER)
+			reinterpret_cast<u32*>(fp_buf)[0] = m_ctx->program.fragment_program.ctrl;
 			static const bool s_show = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_show");
 			if (s_show) reinterpret_cast<u32*>(fp_buf)[2] |= 0x80000000;
 			static const bool s_why = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_why");

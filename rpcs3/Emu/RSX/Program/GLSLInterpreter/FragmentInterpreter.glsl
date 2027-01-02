@@ -165,6 +165,7 @@ struct instruction_t
 #define modifier_scale(index) (((index) & 4u) == 0u ? float(1u << ((index) & 3u)) : 1. / float(1u << ((index) & 3u)))
 
 // Plain variables and not an array: on Xbox an array the shader indexes can read back as zero.
+//REGS_BEGIN
 // Full registers first, half registers from FULL_REGS.
 #define FULL_REGS 8u
 #define HALF_REGS 16u
@@ -201,6 +202,7 @@ void set_reg(const in uint index, const in vec4 value)
 	case 5u: switch (index & 3u) { case 0u: rh12 = store_half(value); break; case 1u: rh13 = store_half(value); break; case 2u: rh14 = store_half(value); break; case 3u: rh15 = store_half(value); break; } break;
 	}
 }
+//REGS_END
 
 vec4 get_input(const in uint index)
 {
@@ -617,10 +619,12 @@ void write_dst(const in vec4 value)
 
 void initialize()
 {
+//REGS_INIT_BEGIN
 	// Initialize registers
 	rf0 = rf1 = rf2 = rf3 = rf4 = rf5 = rf6 = rf7 = vr_zero;
 	rh0 = rh1 = rh2 = rh3 = rh4 = rh5 = rh6 = rh7 = uvec2(0u);
 	rh8 = rh9 = rh10 = rh11 = rh12 = rh13 = rh14 = rh15 = uvec2(0u);
+//REGS_INIT_END
 
 	// Fog coord
 	fogc = in_regs[5];
@@ -1024,6 +1028,7 @@ void main()
 		write_dst(vrr);
 	}
 
+//REGS_OUT_BEGIN
 #ifdef WITH_HALF_OUTPUT_REGISTER
 		ocol0 = load_half(rh0);
 		ocol1 = load_half(rh4);
@@ -1035,6 +1040,7 @@ void main()
 		ocol2 = rf3;
 		ocol3 = rf4;
 #endif
+//REGS_OUT_END
 
 #ifdef WITH_DEPTH_EXPORT
 	gl_FragDepth = rf1.z;

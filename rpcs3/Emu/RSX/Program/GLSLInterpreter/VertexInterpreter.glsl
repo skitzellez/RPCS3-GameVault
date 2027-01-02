@@ -219,11 +219,14 @@ bvec4 test_cond(const in vec4 cond, const in uint mode)
 // Local registers
 uvec4 instr;
 // Plain variables and not arrays: on Xbox an array the shader indexes can read back as zero
+//TEMPS_BEGIN
 vec4 tr0, tr1, tr2, tr3, tr4, tr5, tr6, tr7, tr8, tr9, tr10, tr11;
+//TEMPS_END
 vec4 vo0, vo1, vo2, vo3, vo4, vo5, vo6, vo7, vo8, vo9, vo10, vo11, vo12, vo13, vo14, vo15;
 ivec4 a0 = ivec4(0), a1 = ivec4(0);
 vec4 cc0 = vec4(0), cc1 = vec4(0);
 
+//TEMPS_ACCESS_BEGIN
 vec4 get_temp(const in uint index)
 {
 	vec4 result = vec4(0.);
@@ -245,6 +248,7 @@ void set_temp(const in uint index, const in vec4 value)
 	case 2u: switch (index & 3u) { case 0u: tr8 = value; break; case 1u: tr9 = value; break; case 2u: tr10 = value; break; case 3u: tr11 = value; break; } break;
 	}
 }
+//TEMPS_ACCESS_END
 
 vec4 get_out(const in uint index)
 {
@@ -491,7 +495,9 @@ void main()
 {
 	// Initialize output registers
 	vo0 = vo1 = vo2 = vo3 = vo4 = vo5 = vo6 = vo7 = vo8 = vo9 = vo10 = vo11 = vo12 = vo13 = vo14 = vo15 = vec4(0., 0., 0., 1.);
+//TEMPS_INIT_BEGIN
 	tr0 = tr1 = tr2 = tr3 = tr4 = tr5 = tr6 = tr7 = tr8 = tr9 = tr10 = tr11 = vec4(0.);
+//TEMPS_INIT_END
 
 	ivec4 calls0 = ivec4(0), calls1 = ivec4(0); // The newest in calls0.x; not indexed either
 	int stack_ptr = 0;

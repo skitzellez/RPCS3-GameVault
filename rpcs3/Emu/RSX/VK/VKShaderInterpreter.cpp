@@ -182,6 +182,78 @@ namespace vk
 		return 3;
 	}
 
+#ifdef RPCS3_UWP
+	// Anything a stand-in shader cannot keep in the GPU's own registers is lost on Xbox (spilled values read back as
+	// zero), so its register file is made as small as the programs need.
+	static u32 uwp_interp_size(const char* name, u32 def)
+	{
+		if (const fs::file f{g_uwp_rsx_flag_dir + name}; f && !g_uwp_rsx_flag_dir.empty())
+		{
+			return std::clamp<u32>(std::atoi(f.to_string().c_str()), 1, 48);
+		}
+
+		return def;
+	}
+
+	static void uwp_replace_block(std::string& src, const std::string& name, const std::string& text)
+	{
+		const usz begin = src.find("//" + name + "_BEGIN");
+		const usz end = src.find("//" + name + "_END");
+		ensure(begin != umax && end != umax);
+		src.replace(begin, end - begin, text);
+	}
+
+	static std::string uwp_reg_tree(u32 count, const std::function<std::string(u32)>& op)
+	{
+		std::string out = "	switch (index >> 2u)\n	{\n";
+		for (u32 g = 0; g < count; g += 4)
+		{
+			fmt::append(out, "	case %uu: switch (index & 3u) { ", g / 4);
+			for (u32 k = g; k < std::min(count, g + 4); k++) fmt::append(out, "case %uu: %s; break; ", k - g, op(k));
+			out += "} break;\n";
+		}
+		return out + "	}\n";
+	}
+
+	static std::string uwp_reg_list(const char* name, u32 count, const char* sep)
+	{
+		std::string out;
+		for (u32 i = 0; i < count; i++) fmt::append(out, "%s%s%u", i ? sep : "", name, i);
+		return out;
+	}
+
+	static void uwp_size_fragment_registers(std::string& src, u32 full, u32 half)
+	{
+		const auto get = [&](u32 i) { return i < full ? fmt::format("result = rf%u", i) : fmt::format("result = load_half(rh%u)", i - full); };
+		const auto set = [&](u32 i) { return i < full ? fmt::format("rf%u = value", i) : fmt::format("rh%u = store_half(value)", i - full); };
+
+		uwp_replace_block(src, "REGS", fmt::format("#define FULL_REGS %uu\n#define HALF_REGS %uu\nvec4 %s;\nuvec2 %s;\n"
+			"#define load_half(r) vec4(unpackHalf2x16(r.x), unpackHalf2x16(r.y))\n"
+			"#define store_half(v) uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw))\n\n"
+			"vec4 get_reg(const in uint index)\n{\n	vec4 result = vec4(0.);\n%s	return result;\n}\n\n"
+			"void set_reg(const in uint index, const in vec4 value)\n{\n%s}\n",
+			full, half, uwp_reg_list("rf", full, ", "), uwp_reg_list("rh", half, ", "), uwp_reg_tree(full + half, get), uwp_reg_tree(full + half, set)));
+
+		uwp_replace_block(src, "REGS_INIT", fmt::format("	%s = vr_zero;\n	%s = uvec2(0u);\n", uwp_reg_list("rf", full, " = "), uwp_reg_list("rh", half, " = ")));
+
+		std::string out = "#ifdef WITH_HALF_OUTPUT_REGISTER\n";
+		const u32 half_out[] = { 0, 4, 6, 8 }, full_out[] = { 0, 2, 3, 4 };
+		for (u32 i = 0; i < 4; i++) out += half_out[i] < half ? fmt::format("	ocol%u = load_half(rh%u);\n", i, half_out[i]) : fmt::format("	ocol%u = vr_zero;\n", i);
+		out += "#else\n";
+		for (u32 i = 0; i < 4; i++) out += full_out[i] < full ? fmt::format("	ocol%u = rf%u;\n", i, full_out[i]) : fmt::format("	ocol%u = vr_zero;\n", i);
+		uwp_replace_block(src, "REGS_OUT", out + "#endif\n");
+	}
+
+	static void uwp_size_vertex_temps(std::string& src, u32 count)
+	{
+		uwp_replace_block(src, "TEMPS", "vec4 " + uwp_reg_list("tr", count, ", ") + ";\n");
+		uwp_replace_block(src, "TEMPS_INIT", "	" + uwp_reg_list("tr", count, " = ") + " = vec4(0.);\n");
+		uwp_replace_block(src, "TEMPS_ACCESS", fmt::format("vec4 get_temp(const in uint index)\n{\n	vec4 result = vec4(0.);\n%s	return result;\n}\n\n"
+			"void set_temp(const in uint index, const in vec4 value)\n{\n%s}\n",
+			uwp_reg_tree(count, [](u32 i) { return fmt::format("result = tr%u", i); }), uwp_reg_tree(count, [](u32 i) { return fmt::format("tr%u = value", i); })));
+	}
+#endif
+
 	std::shared_ptr<VKVertexProgram> shader_interpreter::build_vs(u64 compiler_options)
 	{
 		compiler_options &= COMPILER_OPT_ALL_VS_MASK;
@@ -271,7 +343,12 @@ namespace vk
 		comp.insertFSExport(builder);
 
 		builder << program_common::interpreter::get_vertex_interpreter();
-		const std::string s = builder.str();
+		std::string s = builder.str();
+#ifdef RPCS3_UWP
+		const u32 temps = uwp_interp_size("interp_vt", 12);
+		rsx_log.success("UWP: stand-in vertex temps %u", temps);
+		uwp_size_vertex_temps(s, temps);
+#endif
 
 		auto vs = &vk_prog->shader;
 		vs->create(::glsl::program_domain::glsl_vertex_program, s);
@@ -455,7 +532,12 @@ namespace vk
 
 		::glsl::insert_glsl_legacy_function(builder, properties);
 		builder << program_common::interpreter::get_fragment_interpreter();
-		const std::string s = builder.str();
+		std::string s = builder.str();
+#ifdef RPCS3_UWP
+		const u32 full = uwp_interp_size("interp_fr", 8), half = uwp_interp_size("interp_hr", 16);
+		rsx_log.success("UWP: stand-in pixel registers %u full, %u half", full, half);
+		uwp_size_fragment_registers(s, full, half);
+#endif
 
 		auto fs = &vk_prog->shader;
 		fs->create(::glsl::program_domain::glsl_fragment_program, s);

@@ -916,6 +916,17 @@ bool VKGSRender::bind_interpreter_texture_env()
 		auto image = static_cast<vk::viewable_image*>(base->image());
 		auto rtt = vk::try_as_rtt(base->image());
 
+#ifdef RPCS3_UWP
+		static std::unordered_map<u64, u32> s_seen;
+		if (const u64 what = (u64{m_fragment_prog ? m_fragment_prog->id : 0} << 32) | (u32{base->image()->format()} << 4) | (is_msaa ? 1 : 0) | (is_redirected ? 2 : 0); s_seen.size() < 200 && s_seen[what]++ < 1)
+		{
+			rsx_log.success("INTERPDECAY fp %u target %ux%u | image %ux%u format %d samples %d layout %d msaa_flags %x aspect %x%s%s rtt %d cyclic %d remap %x",
+				m_fragment_prog ? m_fragment_prog->id : 0, m_draw_fbo ? m_draw_fbo->width() : 0, m_draw_fbo ? m_draw_fbo->height() : 0,
+				image->width(), image->height(), static_cast<int>(image->format()), static_cast<int>(image->samples()), static_cast<int>(image->current_layout),
+				rtt ? static_cast<u32>(rtt->msaa_flags) : 0, base->info.subresourceRange.aspectMask, is_msaa ? " MSAA" : "", is_redirected ? " REDIRECT" : "", !!rtt, desc->is_cyclic_reference, decoded_remap.encoded);
+		}
+#endif
+
 		if (is_msaa)
 		{
 			// MSAA resolve

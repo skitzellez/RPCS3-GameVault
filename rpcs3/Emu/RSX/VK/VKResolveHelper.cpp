@@ -33,6 +33,11 @@ namespace
 	}
 }
 
+#ifdef RPCS3_UWP
+#include "Utilities/File.h"
+extern std::string g_uwp_rsx_flag_dir;
+#endif
+
 namespace vk
 {
 	std::unordered_map<VkFormat, std::unique_ptr<vk::cs_resolve_task>> g_resolve_helpers;
@@ -67,6 +72,13 @@ namespace vk
 			auto& dev = cmd.get_command_pool().get_owner();
 			std::vector<vk::image*> surface = { dst };
 			auto renderpass = vk::get_renderpass(dev, vk::get_renderpass_key(surface));
+			if (static const bool s_pink = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "resolve_pink"); s_pink && !g_color_resolver_gfx)
+			{
+				// Test switch: the resolve gives one colour, whatever the source holds
+				g_color_resolver_gfx = std::make_unique<vk::color_resolve_gfx>();
+				g_color_resolver_gfx->fs_src = fmt::replace_all(g_color_resolver_gfx->fs_src, "ocol = texelFetch(fs0, in_coord, sample_index);", "ocol = texelFetch(fs0, in_coord, sample_index) * 0.0001 + vec4(1., 0., 1., 1.);");
+				g_color_resolver_gfx->create(dev);
+			}
 			initialize_pass(g_color_resolver_gfx, dev);
 			g_color_resolver_gfx->run(cmd, src, dst, renderpass);
 			return;

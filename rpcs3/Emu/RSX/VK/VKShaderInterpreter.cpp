@@ -416,6 +416,16 @@ namespace vk
 				"#define SAMPLER3D(index) sampler3D_array[index]\n"
 				"#define SAMPLERCUBE(index) samplerCube_array[index]\n"
 				"#define texture_base_index _fs_texture_base_index\n\n";
+
+			using bits = rsx::texture_control_bits;
+			builder << "#define WITH_TEXEL_CONVERSION\n"
+				"#define TEXEL_GAMMA_BIT " << static_cast<u32>(bits::GAMMA_A) << "\n"
+				"#define TEXEL_EXPAND_BIT " << static_cast<u32>(bits::EXPAND_A) << "\n"
+				"#define TEXEL_SEXT_BIT " << static_cast<u32>(bits::SEXT_A) << "\n"
+				"#define TEXEL_ALPHAKILL_BIT " << static_cast<u32>(bits::ALPHAKILL) << "\n"
+				"#define TEXEL_RENORMALIZE_BIT " << static_cast<u32>(bits::RENORMALIZE) << "\n"
+				"#define TEXEL_BIASED_RENORM_BIT " << static_cast<u32>(bits::FF_BIASED_RENORM_BIT) << "\n"
+				"#define TEXEL_16BIT_BIT " << static_cast<u32>(bits::FF_16BIT_CHANNELS_BIT) << "\n\n";
 		}
 
 		builder <<

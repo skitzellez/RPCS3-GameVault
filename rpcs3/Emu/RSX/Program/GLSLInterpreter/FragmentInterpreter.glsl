@@ -391,11 +391,6 @@ vec4 _texture(in vec4 coord, float bias)
 		break;
 	}
 
-	if (TEST_INST_BIT(0, 21))
-	{
-		vr0 = vr0 * 2. - 1.;
-	}
-
 	return vr0;
 }
 
@@ -428,13 +423,6 @@ vec4 _textureLod(in vec4 coord, float lod)
 		coord.xyz = _texcoord_xform(coord.xyz, texture_parameters[ur0 + texture_base_index]);
 		vr0 = textureLod(SAMPLER3D(ur0), coord.xyz, lod);
 		break;
-	}
-
-	if (TEST_INST_BIT(0, 21))
-	{
-		// Normal-expand, v = 2v - 1
-		vr0 += vr0;
-		vr0 -= 1.;
 	}
 
 	return vr0;
@@ -471,13 +459,66 @@ vec4 _textureGrad(in vec4 coord, const in vec4 dpdx, const in vec4 dpdy)
 		break;
 	}
 
-	if (TEST_INST_BIT(0, 21))
-	{
-		vr0 = vr0 * 2. - 1.;
-	}
-
 	return vr0;
 }
+
+#ifdef WITH_TEXEL_CONVERSION
+
+// What the recompiler does in _process_texel (RSXFragmentTextureOps.glsl): alpha kill, sign extension, gamma, expansion
+bool _texel_killed = false;
+
+vec4 _convert_texel(vec4 rgba)
+{
+	ur0 = GET_INST_BITS(0, 17, 4);
+	uint flags = texture_parameters[ur0 + texture_base_index].flags;
+	bool bx2 = false;
+
+	if (TEST_INST_BIT(0, 21) && TEST_BIT(flags, TEXEL_BIASED_RENORM_BIT))
+	{
+		// Normal-expand, v = 2v - 1. Overrides gamma
+		flags &= ~(0xFu << TEXEL_GAMMA_BIT);
+		flags |= GET_BITS(texture_parameters[ur0 + texture_base_index].remap, 16, 4) << TEXEL_EXPAND_BIT;
+		bx2 = true;
+	}
+
+	if (TEST_BIT(flags, TEXEL_ALPHAKILL_BIT) && rgba.a < 0.000001)
+	{
+		_texel_killed = true;
+		return rgba;
+	}
+
+	if (TEST_BIT(flags, TEXEL_RENORMALIZE_BIT))
+	{
+		rgba = floor(rgba * 255.) / 255.;
+	}
+
+	const uvec4 channels = uvec4(2u, 4u, 8u, 1u); // the flags are in the order A R G B
+	const bool wide = TEST_BIT(flags, TEXEL_16BIT_BIT);
+	const uint sext = GET_BITS(flags, TEXEL_SEXT_BIT, 4);
+	const uint gamma = GET_BITS(flags, TEXEL_GAMMA_BIT, 4) & ~sext;
+	const uint expand = GET_BITS(flags, TEXEL_EXPAND_BIT, 4) & ~(sext | gamma);
+
+	if ((sext | expand) != 0u)
+	{
+		const float top = wide ? 65535. : 255.;
+		const float mid = wide ? 32768. : 128.;
+		const vec4 bits = floor(fma(rgba, vec4(top), vec4(0.5)));
+		const vec4 as_signed = select(bits, bits - (top + 1.), greaterThanEqual(bits, vec4(mid))) / (mid - 1.);
+		const vec4 as_biased = bx2 ? (rgba * 2. - 1.) : ((bits - mid) / (mid - 1.));
+		rgba = select(rgba, as_signed, notEqual(uvec4(sext) & channels, uvec4(0u)));
+		rgba = select(rgba, as_biased, notEqual(uvec4(expand) & channels, uvec4(0u)));
+	}
+
+	if (gamma != 0u)
+	{
+		const vec4 linear = select(rgba / 12.92, pow((rgba + 0.055) / 1.055, vec4(2.4)), greaterThan(rgba, vec4(0.04045)));
+		rgba = select(rgba, linear, notEqual(uvec4(gamma) & channels, uvec4(0u)));
+	}
+
+	return rgba;
+}
+
+#endif
 
 #endif
 
@@ -751,6 +792,13 @@ void main()
 #endif
 		}
 
+#ifdef WITH_TEXTURES
+		// Texture reads only note down what they want here, all are done in one place below
+		int tex_op = 0;
+		vec4 tex_coord;
+		float tex_arg;
+#endif
+
 		// Class 2, 1 input
 		s0 = read_src(0);
 		handled = true;
@@ -792,9 +840,9 @@ void main()
 
 #ifdef WITH_TEXTURES
 		case RSX_FP_OPCODE_TEX:
-			vrr = _texture(s0, 0.f); break;
+			tex_op = 1; tex_coord = s0; tex_arg = 0.f; break;
 		case RSX_FP_OPCODE_TXP:
-			vrr = _texture(vec4(s0.xyz / s0.w, s0.w), 0.f); break;
+			tex_op = 1; tex_coord = vec4(s0.xyz / s0.w, s0.w); tex_arg = 0.f; break;
 #endif
 
 #ifdef WITH_PACKING
@@ -873,9 +921,9 @@ void main()
 
 #ifdef WITH_TEXTURES
 			case RSX_FP_OPCODE_TXL:
-				vrr = _textureLod(s0, s1.x); break;
+				tex_op = 2; tex_coord = s0; tex_arg = s1.x; break;
 			case RSX_FP_OPCODE_TXB:
-				vrr = _texture(s0, s1.x); break;
+				tex_op = 1; tex_coord = s0; tex_arg = s1.x; break;
 #endif
 			default:
 				handled = false;
@@ -898,12 +946,12 @@ void main()
 				vrr = s0.xyxy + s1.xxxx * s2.xzxz + s1.yyyy * s2.ywyw; break;
 #ifdef WITH_TEXTURES
 			case RSX_FP_OPCODE_TXD:
-				vrr = _textureGrad(s0, s1, s2); break;
+				tex_op = 3; tex_coord = s0; break;
 			case RSX_FP_OPCODE_TEXBEM:
-				vrr = _texture(s0.xyxy + s1.xxxx * s2.xzxz + s1.yyyy * s2.ywyw, 0.f); break;
+				tex_op = 1; tex_coord = s0.xyxy + s1.xxxx * s2.xzxz + s1.yyyy * s2.ywyw; tex_arg = 0.f; break;
 			case RSX_FP_OPCODE_TXPBEM:
 				s0 = s0.xyxy + s1.xxxx * s2.xzxz + s1.yyyy * s2.ywyw;
-				vrr = _texture(vec4(s0.xyz / s0.w, s0.w), 0.f); break;
+				tex_op = 1; tex_coord = vec4(s0.xyz / s0.w, s0.w); tex_arg = 0.f; break;
 #endif
 			default:
 				// Fallback - just write zero
@@ -914,6 +962,29 @@ void main()
 		//Other (missing in HW)
 		//case RSX_FP_OPCODE_BEMLUM:
 		//case RSX_FP_OPCODE_TIMESWTEX:
+#endif
+#ifdef WITH_TEXTURES
+		if (tex_op != 0)
+		{
+			switch (tex_op)
+			{
+			case 1:
+				vrr = _texture(tex_coord, tex_arg); break;
+			case 2:
+				vrr = _textureLod(tex_coord, tex_arg); break;
+			default:
+				vrr = _textureGrad(tex_coord, s1, s2); break;
+			}
+#ifdef WITH_TEXEL_CONVERSION
+			vrr = _convert_texel(vrr);
+
+			if (_texel_killed)
+			{
+				discard;
+				return;
+			}
+#endif
+		}
 #endif
 		write_dst(vrr);
 	}

@@ -242,12 +242,13 @@ namespace vk
 
 		uwp_replace_block(src, "REGS_INIT", fmt::format("	%s = vr_zero;\n	%s = uvec2(0u);\n", uwp_reg_list("rf", full, " = "), uwp_reg_list("rh", half, " = ")));
 
-		std::string out = "#ifdef WITH_HALF_OUTPUT_REGISTER\n";
+		// CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS
 		const u32 half_out[] = { 0, 4, 6, 8 }, full_out[] = { 0, 2, 3, 4 };
-		for (u32 i = 0; i < 4; i++) out += half_out[i] < half ? fmt::format("	ocol%u = load_half(rh%u);\n", i, half_out[i]) : fmt::format("	ocol%u = vr_zero;\n", i);
-		out += "#else\n";
-		for (u32 i = 0; i < 4; i++) out += full_out[i] < full ? fmt::format("	ocol%u = rf%u;\n", i, full_out[i]) : fmt::format("	ocol%u = vr_zero;\n", i);
-		uwp_replace_block(src, "REGS_OUT", out + "#endif\n");
+		std::string out = "	if ((shader_control & 0x40u) != 0u)\n	{\n";
+		for (u32 i = 0; i < 4; i++) out += full_out[i] < full ? fmt::format("		ocol%u = rf%u;\n", i, full_out[i]) : fmt::format("		ocol%u = vr_zero;\n", i);
+		out += "	}\n	else\n	{\n";
+		for (u32 i = 0; i < 4; i++) out += half_out[i] < half ? fmt::format("		ocol%u = load_half(rh%u);\n", i, half_out[i]) : fmt::format("		ocol%u = vr_zero;\n", i);
+		uwp_replace_block(src, "REGS_OUT", out + "	}\n");
 	}
 
 	static void uwp_size_vertex_temps(std::string& src, u32 count)
@@ -429,6 +430,10 @@ namespace vk
 		"#define fog_mode fs_contexts[_fs_context_offset].fog_mode\n"
 		"#define wpos_scale fs_contexts[_fs_context_offset].wpos_scale\n"
 		"#define wpos_bias fs_contexts[_fs_context_offset].wpos_bias\n\n";
+
+#ifdef RPCS3_UWP
+		builder << "#define WITH_ALPHA_TEST_AT_RUN_TIME\n";
+#endif
 
 		if (compiler_options & COMPILER_OPT_ENABLE_ALPHA_TEST_GE)
 		{
@@ -915,24 +920,36 @@ namespace vk
 			key.properties.state.enable_blend(0, src, src, dst, dst, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD);
 		};
 
+		// What the games looked at so far needed most, those of several games first. Depth, culling and topology do not matter here (uwp_kind).
+		const auto no_depth = [](pipeline_key& key)
+		{
+			key.properties.state.ds.depthTestEnable = VK_FALSE;
+			key.properties.state.ds.depthWriteEnable = VK_FALSE;
+		};
+		const auto with_pass = [&](pipeline_key key, u64 renderpass_key)
+		{
+			key.properties.renderpass_key = vk::get_renderpass_format_key(renderpass_key);
+			add(key, renderpass_key);
+		};
+
 		add(base, pass);
 
+		auto alpha = base;
+		blend(alpha, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+		add(alpha, pass);
+
+		// Full screen passes
+		auto flat = base;
+		no_depth(flat);
+		with_pass(flat, vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED));
+
+		// Shadow maps and depth passes
+		auto depth_only = base;
+		depth_only.properties.state.set_attachment_count(0);
+		with_pass(depth_only, vk::get_renderpass_key(VK_FORMAT_UNDEFINED, depth_format));
+		with_pass(depth_only, vk::get_renderpass_key(VK_FORMAT_UNDEFINED, VK_FORMAT_D16_UNORM));
+
 		auto key = base;
-		blend(key, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-		add(key, pass);
-
-		key = base;
-		key.compiler_opt |= COMPILER_OPT_ENABLE_F32_EXPORT;
-		add(key, pass);
-
-		key = base;
-		key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_G;
-		add(key, pass);
-
-		blend(key, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-		add(key, pass);
-
-		key = base;
 		blend(key, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE);
 		add(key, pass);
 
@@ -940,20 +957,26 @@ namespace vk
 		blend(key, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
 		add(key, pass);
 
+		key = alpha;
+		no_depth(key);
+		with_pass(key, vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED));
+
 		key = base;
-		key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_GE;
+		blend(key, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE);
 		add(key, pass);
 
 		// Games with 2x anti-aliasing
 		const u64 pass_2x = vk::get_renderpass_key(VK_FORMAT_B8G8R8A8_UNORM, depth_format, 1, 2);
-		key = base;
-		key.properties.renderpass_key = vk::get_renderpass_format_key(pass_2x);
-		key.properties.state.set_multisample_state(2, 0xffff, true, false, false);
-		key.properties.state.set_multisample_shading_rate(1.f);
-		add(key, pass_2x);
+		for (pipeline_key key_2x : { base, alpha })
+		{
+			key_2x.properties.state.set_multisample_state(2, 0xffff, true, false, false);
+			key_2x.properties.state.set_multisample_shading_rate(1.f);
+			with_pass(key_2x, pass_2x);
+		}
 
-		blend(key, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-		add(key, pass_2x);
+		// HDR targets
+		with_pass(base, vk::get_renderpass_key(VK_FORMAT_R16G16B16A16_SFLOAT, depth_format));
+		with_pass(flat, vk::get_renderpass_key(VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_UNDEFINED));
 
 		return result;
 	}
@@ -969,7 +992,7 @@ namespace vk
 		struct uwp_kinds_header
 		{
 			u32 magic = 0x4b495647; // GVIK
-			u32 version = 1;
+			u32 version = 2; // 2: one kind for every alpha test and output register
 			u32 entry_size = 0;
 			u32 count = 0;
 			u64 hash = 0;
@@ -1238,23 +1261,8 @@ namespace vk
 		key.properties.state.rs.depthBiasSlopeFactor = rounded(properties.state.rs.depthBiasSlopeFactor);
 		key.properties.renderpass_key = vk::get_renderpass_format_key(properties.renderpass_key);
 
-		if (fp_ctrl & RSX_SHADER_CONTROL_ALPHA_TEST)
-		{
-			switch (m_ctx->draw_state.fragment_env.alpha_func)
-			{
-			case rsx::comparison_function::always: break;
-			case rsx::comparison_function::never: return nullptr;
-			case rsx::comparison_function::greater_or_equal: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_GE; break;
-			case rsx::comparison_function::greater: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_G; break;
-			case rsx::comparison_function::less_or_equal: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_LE; break;
-			case rsx::comparison_function::less: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_L; break;
-			case rsx::comparison_function::equal: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_EQ; break;
-			case rsx::comparison_function::not_equal: key.compiler_opt |= COMPILER_OPT_ENABLE_ALPHA_TEST_NE; break;
-			}
-		}
-
+		// The alpha test and the kind of output register are read by the shader per draw: no kinds of their own.
 		if (fp_ctrl & CELL_GCM_SHADER_CONTROL_DEPTH_EXPORT) key.compiler_opt |= COMPILER_OPT_ENABLE_DEPTH_EXPORT;
-		if (fp_ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) key.compiler_opt |= COMPILER_OPT_ENABLE_F32_EXPORT;
 		if (fp_ctrl & RSX_SHADER_CONTROL_POLYGON_STIPPLE) key.compiler_opt |= COMPILER_OPT_ENABLE_STIPPLING;
 		if (vp_ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS) key.compiler_opt |= COMPILER_OPT_ENABLE_INSTANCING;
 

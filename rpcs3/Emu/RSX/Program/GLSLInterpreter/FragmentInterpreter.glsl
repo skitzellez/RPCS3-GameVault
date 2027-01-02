@@ -1086,6 +1086,27 @@ void main()
 	gl_FragDepth = rf1.z;
 #endif
 
+#ifdef WITH_ALPHA_TEST_AT_RUN_TIME
+	// RSX_SHADER_CONTROL_ALPHA_TEST: the rule is read per draw, so that one shader serves all of them
+	if ((shader_control & 0x00400000u) != 0u)
+	{
+		bool passes;
+		switch (_get_bits(rop_control, ALPHA_TEST_FUNC_OFFSET, ALPHA_TEST_FUNC_LENGTH))
+		{
+		case 0u: passes = false; break;
+		case 1u: passes = ocol0.a < alpha_ref; break;
+		case 2u: passes = ocol0.a == alpha_ref; break;
+		case 3u: passes = ocol0.a <= alpha_ref; break;
+		case 4u: passes = ocol0.a > alpha_ref; break;
+		case 5u: passes = ocol0.a != alpha_ref; break;
+		case 6u: passes = ocol0.a >= alpha_ref; break;
+		default: passes = true; break;
+		}
+
+		if (!passes) discard;
+	}
+#endif
+
 // Typically an application will pick one strategy and stick with it
 #ifdef ALPHA_TEST_GEQUAL
 	if (ocol0.a < alpha_ref) discard; // gequal

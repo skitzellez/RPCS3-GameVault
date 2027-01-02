@@ -244,13 +244,13 @@ vec4 read_src(const in int index)
 		case 0:
 			vr0 = wpos; break;
 		case 1:
-			vr0 = gl_FrontFacing? in_rf3 : in_rf1; break;
+			vr0 = gl_FrontFacing? in_regs[3] : in_regs[1]; break;
 		case 2:
-			vr0 = gl_FrontFacing? in_rf4 : in_rf2; break;
+			vr0 = gl_FrontFacing? in_regs[4] : in_regs[2]; break;
 		case 3:
 			vr0 = fogc; break;
 		case 13:
-			vr0 = in_rf6; break;
+			vr0 = in_regs[6]; break;
 		case 14:
 			vr0 = gl_FrontFacing? vr_one : -vr_one; break;
 		default:
@@ -615,7 +615,7 @@ void initialize()
 	rh8 = rh9 = rh10 = rh11 = rh12 = rh13 = rh14 = rh15 = vr_zero;
 
 	// Fog coord
-	fogc = in_rf5;
+	fogc = in_regs[5];
 	switch(fog_mode)
 	{
 	case 0:
@@ -643,7 +643,7 @@ void initialize()
 		fogc.y = fog_param1 * abs(fogc.x) + (fog_param0 - 1.);
 		break;
 	default:
-		fogc = in_rf5;
+		fogc = in_regs[5];
 	}
 	fogc.y = clamp(fogc.y, 0., 1.);
 

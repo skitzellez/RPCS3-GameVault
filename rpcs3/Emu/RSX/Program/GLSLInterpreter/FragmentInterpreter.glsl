@@ -570,10 +570,6 @@ vec4 _convert_texel(vec4 rgba)
 
 #endif
 
-uint dbg_write = 0u;
-vec4 dbg_value = vec4(0.);
-vec4 dbg_after = vec4(0.);
-
 void write_dst(const in vec4 value)
 {
 	uvr0 = uvec4(uint(1 << 9), uint(1 << 10), uint(1 << 11), uint(1 << 12));
@@ -611,13 +607,7 @@ void write_dst(const in vec4 value)
 
 	ur1 = GET_INST_BITS(0, 1, 6);
 	ur1 = min(ur1, HALF_REGS - 1u) + (TEST_INST_BIT(0, 7) ? HALF_REGS : 0u);
-	if (dbg_write == 0u)
-	{
-		dbg_write = 0x80000000u | (ur1 << 8u) | (bvr0.x ? 1u : 0u) | (bvr0.y ? 2u : 0u) | (bvr0.z ? 4u : 0u) | (bvr0.w ? 8u : 0u) | (uint(ip) << 16u);
-		dbg_value = vr0;
-	}
 	set_reg(ur1, select(get_reg(ur1), vr0, bvr0));
-	if (ip == 0) dbg_after = rf0;
 }
 
 void initialize()
@@ -673,21 +663,8 @@ void initialize()
 
 R"(
 
-vec2 dbg_coord = vec2(0.);
-vec4 dbg_raw = vec4(0.);
-vec4 dbg_conv = vec4(0.);
-
 void main()
 {
-#ifdef VULKAN
-	if ((debug_show & 0x40000000u) != 0u)
-	{
-		// Test switch interp_why
-		ocol0 = vec4(1., 1., 0., 1.);
-		return;
-	}
-#endif
-
 	initialize();
 
 	inst.end = false;
@@ -1020,8 +997,6 @@ void main()
 #ifdef WITH_TEXTURES
 		if (tex_op != 0)
 		{
-			if (GET_INST_BITS(0, 17, 4) == 0u) dbg_coord = tex_coord.xy;
-
 			switch (tex_op)
 			{
 			case 1:
@@ -1031,7 +1006,6 @@ void main()
 			default:
 				vrr = _textureGrad(tex_coord, s1, s2); break;
 			}
-			dbg_raw += abs(vrr);
 #ifdef WITH_TEXEL_CONVERSION
 			vrr = _convert_texel(vrr);
 
@@ -1041,7 +1015,6 @@ void main()
 				return;
 			}
 #endif
-			dbg_conv += abs(vrr);
 		}
 #endif
 		write_dst(vrr);
@@ -1061,64 +1034,6 @@ void main()
 
 #ifdef WITH_DEPTH_EXPORT
 	gl_FragDepth = rf1.z;
-#endif
-
-#ifdef VULKAN
-	if ((debug_show & 0x80000000u) != 0u)
-	{
-		// Test switch interp_show: why is it black
-		if (steps_left <= 0) ocol0 = vec4(1., 0., 0., 1.);
-		else if (any(isnan(ocol0)) || any(isinf(ocol0))) ocol0 = vec4(1., 0., 1., 1.);
-		else if (dot(abs(ocol0.rgb), vec3(1.)) < 0.00001)
-		{
-			ocol0 = vec4(0., 1., 0., 1.);
-#ifdef WITH_TEXTURES
-			if ((debug_show & 1u) == 0u || (texture_control & 3u) != 1u) ocol0 = vec4(0.4, 0.4, 0.4, 1.);
-			else
-			{
-				const ivec2 size0 = textureSize(SAMPLER2D(0), 0);
-				const vec2 at = _texcoord_xform(dbg_coord, texture_parameters[texture_base_index]);
-				if (size0.x <= 4) ocol0 = vec4(0., 0., 1., 1.);
-				else if (any(lessThan(at, vec2(-0.01))) || any(greaterThan(at, vec2(1.01)))) ocol0 = vec4(1., 0.5, 0., 1.);
-				else if (dot(texelFetch(SAMPLER2D(0), size0 / 2, 0).rgb, vec3(1.)) > 0.)
-				{
-					if ((program_info & 0xFFFFu) == 2u)
-					{
-						const uvec2 cell = uvec2(gl_FragCoord.xy) / uvec2(32u, 60u);
-						uint word = 0u;
-						switch (cell.y)
-						{
-						case 0u: word = packUnorm4x8(clamp(dbg_value, 0., 1.)); break;
-						case 1u: word = packUnorm4x8(clamp(dbg_after, 0., 1.)); break;
-						case 2u: word = dbg_write; break;
-						case 3u: word = packUnorm4x8(clamp(rf0, 0., 1.)); break;
-						case 4u: word = packUnorm4x8(clamp(rh0, 0., 1.)); break;
-						case 5u: word = program_info; break;
-						case 6u: word = uint(steps_left); break;
-						case 7u: word = uint(ip); break;
-						}
-						const bool on = ((word >> (31u - min(cell.x, 31u))) & 1u) != 0u;
-						ocol0 = on ? vec4(1.) : ((cell.x & 1u) != 0u ? vec4(0.3, 0., 0., 1.) : vec4(0., 0., 0.3, 1.));
-					}
-					else if ((program_info & 0xFFFFu) != 2u) ocol0 = vec4(0.5, 0., 1., 1.);
-					else if (any(isnan(at))) ocol0 = vec4(1., 0., 0.5, 1.);
-					else if (dot(dbg_raw.rgb, vec3(1.)) > 0.)
-					{
-						const uint flags0 = texture_parameters[texture_base_index].flags;
-						if (dot(dbg_raw.rgb, vec3(1.)) < 0.001) ocol0 = vec4(0.6, 0.3, 0., 1.);
-						else if (dot(dbg_conv.rgb, vec3(1.)) < 0.00001) ocol0 = vec4(0.5, (flags0 & 0xFu) != 0u ? 1. : 0., (flags0 & 0x3FC0u) != 0u ? 1. : 0., 1.);
-						else if (dot(abs(rf0.rgb), vec3(1.)) < 0.00001) ocol0 = vec4(0., 0.3, 1., 1.);
-						else ocol0 = vec4(1., 0.6, 0.8, 1.);
-					}
-					else if (dot(textureLod(SAMPLER2D(0), vec2(0.5), 0.).rgb, vec3(1.)) > 0.) ocol0 = vec4(0., 0.5, 0.5, 1.);
-					else ocol0 = vec4(1.);
-				}
-			}
-#endif
-		}
-		else if (dot(abs(ocol0.rgb), vec3(1.)) < 0.01) ocol0 = vec4(0., 1., 1., 1.);
-		else ocol0 = vec4(1., 1., 0., 1.);
-	}
 #endif
 
 // Typically an application will pick one strategy and stick with it

@@ -548,7 +548,7 @@ void main()
 			case RSX_SCA_OPCODE_MOV: break;
 			case RSX_SCA_OPCODE_RCP: value = 1.0 / value; break;
 			case RSX_SCA_OPCODE_RCC: value = clamp(1.0 / value, 5.42101e-20, 1.884467e19);  break;
-			case RSX_SCA_OPCODE_RSQ: value = 1.0 / sqrt(value); break;
+			case RSX_SCA_OPCODE_RSQ: value = 1.0 / sqrt(max(value, 0.0000000001)); break;
 			case RSX_SCA_OPCODE_EXP: value = exp(value); break;
 			case RSX_SCA_OPCODE_LOG: value = log(value); break;
 			case RSX_SCA_OPCODE_LG2: value = log2(value); break;
@@ -668,6 +668,11 @@ void main()
 
 #ifdef Z_NEGATIVE_ONE_TO_ONE
 	pos.z = (pos.z + pos.z) - pos.w;
+#endif
+
+#if defined(_EMULATE_ZCLIP_XFORM_STANDARD) || defined(_EMULATE_ZCLIP_XFORM_FALLBACK)
+	// As the recompiler does: without it, everything drawn with a depth range other than 0 to 1 has the wrong depth
+	pos = apply_zclip_xform(pos, z_near, z_far);
 #endif
 
 	gl_Position = pos;

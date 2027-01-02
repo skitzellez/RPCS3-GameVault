@@ -193,6 +193,11 @@ namespace vk
 		properties.domain = ::glsl::program_domain::glsl_vertex_program;
 		properties.require_lit_emulation = true;
 		properties.require_clip_plane_functions = true;
+		properties.emulate_zclip_transform = true;
+		properties.emulate_depth_clip_only = vk::get_current_renderer()->get_shader_types_support().allow_float64;
+#ifdef RPCS3_UWP
+		properties.emulate_depth_clip_only = false; // the same as VKVertexProgram.cpp: both must give the same depth
+#endif
 
 		RSXVertexProgram null_prog;
 		std::string shader_str;

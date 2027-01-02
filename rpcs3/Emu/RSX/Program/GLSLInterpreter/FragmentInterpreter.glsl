@@ -662,6 +662,12 @@ void write_dst(const in vec4 value)
 	set_reg(ur1, select(get_reg(ur1), vr0, bvr0));
 }
 
+vec3 to_srgb(const in vec3 linear)
+{
+	const vec3 cl = max(linear, vec3(0.));
+	return clamp(mix(1.055 * pow(cl, vec3(1. / 2.4)) - 0.055, cl * 12.92, lessThan(cl, vec3(0.0031308))), 0., 1.);
+}
+
 void initialize()
 {
 //REGS_INIT_BEGIN
@@ -1060,6 +1066,16 @@ void main()
 		ocol3 = rf4;
 #endif
 //REGS_OUT_END
+
+	// RSX_SHADER_CONTROL_SRGB_FRAMEBUFFER: what the recompiler does in RSXROPEpilogue.glsl. Without it every pass into
+	// such a target comes out too dark, and so does all that is calculated from it (bloom, exposure)
+	if ((shader_control & 0x00100000u) != 0u)
+	{
+		ocol0.rgb = to_srgb(ocol0.rgb);
+		ocol1.rgb = to_srgb(ocol1.rgb);
+		ocol2.rgb = to_srgb(ocol2.rgb);
+		ocol3.rgb = to_srgb(ocol3.rgb);
+	}
 
 #ifdef WITH_DEPTH_EXPORT
 	gl_FragDepth = rf1.z;

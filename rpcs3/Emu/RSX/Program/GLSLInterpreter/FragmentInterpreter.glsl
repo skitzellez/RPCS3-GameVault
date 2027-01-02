@@ -1050,16 +1050,35 @@ void main()
 					{
 						const uvec2 cell = uvec2(gl_FragCoord.xy) / uvec2(32u, 60u);
 						uint word = 0u;
+						uint scan = 0u;
+						for (uint n = 0u; n < 32u; n++) if (dot(abs(regs[n]), vec4(1.)) > 0.) scan |= 1u << n;
+
+						uint tests = 0u;
+						const uint zero = program_info & 1u; // always 0 here, unknown to the compiler
+						if (regs[zero].x > 0.) tests |= 32u;
+						regs[zero] = vec4(0.5);
+						if (regs[0].x > 0.4) tests |= 1u;
+						regs[zero] = mix(regs[zero], vec4(0.7), bvec4(true));
+						if (regs[0].x > 0.6) tests |= 2u;
+						regs[0] = vec4(0.8);
+						if (regs[zero].x > 0.75) tests |= 4u;
+						regs[zero + 1u] = mix(regs[zero + 1u], vec4(0.9), bvec4(true));
+						if (regs[1].x > 0.85) tests |= 8u;
+						regs[zero + HALF_REGS] = mix(regs[zero + HALF_REGS], vec4(0.9), bvec4(true));
+						if (regs[HALF_REGS].x > 0.85) tests |= 16u;
+						regs[zero] = mix(regs[zero], vec4(0.95), bvec4(uvec4(0x200u, 0x400u, 0x800u, 0x1000u) & fp_instructions[0].wwww | uvec4(0x200u)));
+						if (regs[0].x > 0.93) tests |= 64u;
+
 						switch (cell.y)
 						{
-						case 0u: word = packUnorm4x8(clamp(dbg_raw, 0., 1.)); break;
-						case 1u: word = packUnorm4x8(clamp(dbg_conv, 0., 1.)); break;
+						case 0u: word = packUnorm4x8(clamp(dbg_value, 0., 1.)); break;
+						case 1u: word = packUnorm4x8(clamp(dbg_after, 0., 1.)); break;
 						case 2u: word = dbg_write; break;
-						case 3u: word = packUnorm4x8(clamp(dbg_value, 0., 1.)); break;
-						case 4u: word = packUnorm4x8(clamp(dbg_after, 0., 1.)); break;
-						case 5u: word = packUnorm4x8(clamp(regs[0], 0., 1.)); break;
-						case 6u: word = packUnorm4x8(clamp(regs[HALF_REGS], 0., 1.)); break;
-						case 7u: word = uint(steps_left); break;
+						case 3u: word = scan; break;
+						case 4u: word = tests; break;
+						case 5u: word = program_info; break;
+						case 6u: word = uint(steps_left); break;
+						case 7u: word = uint(ip); break;
 						}
 						const bool on = ((word >> (31u - min(cell.x, 31u))) & 1u) != 0u;
 						ocol0 = on ? vec4(1.) : ((cell.x & 1u) != 0u ? vec4(0.3, 0., 0., 1.) : vec4(0., 0., 0.3, 1.));

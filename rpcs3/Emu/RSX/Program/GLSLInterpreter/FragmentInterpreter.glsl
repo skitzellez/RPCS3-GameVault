@@ -570,6 +570,9 @@ vec4 _convert_texel(vec4 rgba)
 
 #endif
 
+uint dbg_writes = 0u;
+vec4 dbg_value = vec4(0.);
+
 void write_dst(const in vec4 value)
 {
 	uvr0 = uvec4(uint(1 << 9), uint(1 << 10), uint(1 << 11), uint(1 << 12));
@@ -607,6 +610,8 @@ void write_dst(const in vec4 value)
 
 	ur1 = GET_INST_BITS(0, 1, 6);
 	ur1 = min(ur1, HALF_REGS - 1u) + (TEST_INST_BIT(0, 7) ? HALF_REGS : 0u);
+	if (dbg_writes == uint(gl_FragCoord.y) / 16u) dbg_value = vr0;
+	dbg_writes++;
 	set_reg(ur1, select(get_reg(ur1), vr0, bvr0));
 }
 
@@ -1034,6 +1039,11 @@ void main()
 
 #ifdef WITH_DEPTH_EXPORT
 	gl_FragDepth = rf1.z;
+#endif
+
+#ifdef VULKAN
+	// Test switch interp_show: strip k = what write k gave
+	if ((debug_show & 0x80000000u) != 0u && (program_info & 0xFFFFu) == 66u) ocol0 = vec4(any(isnan(dbg_value)) ? vec3(1., 0., 1.) : any(isinf(dbg_value)) ? vec3(1., 1., 0.) : abs(dbg_value.rgb), 1.);
 #endif
 
 // Typically an application will pick one strategy and stick with it

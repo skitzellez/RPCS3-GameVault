@@ -838,6 +838,7 @@ namespace vk
 		key = base;
 		key.properties.renderpass_key = vk::get_renderpass_format_key(pass_2x);
 		key.properties.state.set_multisample_state(2, 0xffff, true, false, false);
+		key.properties.state.set_multisample_shading_rate(1.f);
 		add(key, pass_2x);
 
 		blend(key, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);

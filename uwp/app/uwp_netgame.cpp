@@ -80,14 +80,22 @@ namespace uwp_netgame
 		const smb2_api* load_smb2()
 		{
 			static smb2_api api;
-			static std::once_flag once;
+			static std::mutex mutex;
 			static bool ok = false;
-			std::call_once(once, []()
+			std::lock_guard lock(mutex);
+			if (!ok) [&]()
 			{
-				HMODULE m = LoadPackagedLibrary(L"smb2.dll", 0);
+				// Seen once right after the app was closed and started again: the file is there, and the next start could load it.
+				// So it is tried for a while, and a failure is not remembered.
+				HMODULE m = nullptr;
+				for (u32 i = 0; i < 15 && !m; i++)
+				{
+					if (i) Sleep(200);
+					m = LoadPackagedLibrary(L"smb2.dll", 0);
+					if (!m) net_log.error("smb2.dll could not be loaded (%u), try %u", GetLastError(), i + 1);
+				}
 				if (!m)
 				{
-					net_log.error("smb2.dll could not be loaded (%u)", GetLastError());
 					return;
 				}
 				auto get = [&](auto& fn, const char* name)
@@ -110,7 +118,7 @@ namespace uwp_netgame
 				}
 				WSADATA wsa;
 				WSAStartup(MAKEWORD(2, 2), &wsa);
-			});
+			}();
 			return ok ? &api : nullptr;
 		}
 

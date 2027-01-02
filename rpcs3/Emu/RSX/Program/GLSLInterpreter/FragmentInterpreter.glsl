@@ -633,6 +633,8 @@ void initialize()
 
 R"(
 
+vec2 dbg_coord = vec2(0.);
+
 void main()
 {
 #ifdef VULKAN
@@ -976,6 +978,8 @@ void main()
 #ifdef WITH_TEXTURES
 		if (tex_op != 0)
 		{
+			if (GET_INST_BITS(0, 17, 4) == 0u) dbg_coord = tex_coord.xy;
+
 			switch (tex_op)
 			{
 			case 1:
@@ -1021,7 +1025,21 @@ void main()
 		// Test switch interp_show: why is it black
 		if (steps_left <= 0) ocol0 = vec4(1., 0., 0., 1.);
 		else if (any(isnan(ocol0)) || any(isinf(ocol0))) ocol0 = vec4(1., 0., 1., 1.);
-		else if (dot(abs(ocol0.rgb), vec3(1.)) < 0.00001) ocol0 = vec4(0., 1., 0., 1.);
+		else if (dot(abs(ocol0.rgb), vec3(1.)) < 0.00001)
+		{
+			ocol0 = vec4(0., 1., 0., 1.);
+#ifdef WITH_TEXTURES
+			if ((debug_show & 1u) == 0u || (texture_control & 3u) != 1u) ocol0 = vec4(0.4, 0.4, 0.4, 1.);
+			else
+			{
+				const ivec2 size0 = textureSize(SAMPLER2D(0), 0);
+				const vec2 at = _texcoord_xform(dbg_coord, texture_parameters[texture_base_index]);
+				if (size0.x <= 4) ocol0 = vec4(0., 0., 1., 1.);
+				else if (any(lessThan(at, vec2(-0.01))) || any(greaterThan(at, vec2(1.01)))) ocol0 = vec4(1., 0.5, 0., 1.);
+				else if (dot(texelFetch(SAMPLER2D(0), size0 / 2, 0).rgb, vec3(1.)) > 0.) ocol0 = vec4(1.);
+			}
+#endif
+		}
 		else if (dot(abs(ocol0.rgb), vec3(1.)) < 0.01) ocol0 = vec4(0., 1., 1., 1.);
 		else ocol0 = vec4(1., 1., 0., 1.);
 	}

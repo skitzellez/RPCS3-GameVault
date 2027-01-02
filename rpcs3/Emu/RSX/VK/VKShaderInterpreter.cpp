@@ -534,7 +534,7 @@ namespace vk
 		builder << program_common::interpreter::get_fragment_interpreter();
 		std::string s = builder.str();
 #ifdef RPCS3_UWP
-		const u32 full = uwp_interp_size("interp_fr", 8), half = uwp_interp_size("interp_hr", 16);
+		const u32 full = uwp_interp_size("interp_fr", 5), half = uwp_interp_size("interp_hr", 10);
 		rsx_log.success("UWP: stand-in pixel registers %u full, %u half", full, half);
 		uwp_size_fragment_registers(s, full, half);
 #endif

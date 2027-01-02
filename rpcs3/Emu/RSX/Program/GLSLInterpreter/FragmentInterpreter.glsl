@@ -229,6 +229,7 @@ vec4 get_input(const in uint index)
 
 int inst_length = 1;
 int ip = -1;
+bool killed = false;
 instruction_t inst;
 
 #ifdef WITH_FLOW_CTRL
@@ -709,7 +710,7 @@ void main()
 
 	if ((stipple_pattern[uvr0.x][ur0] & ur1) == 0u)
 	{
-		discard;
+		killed = true;
 		inst.end = true;
 	}
 #endif
@@ -849,8 +850,8 @@ void main()
 		case RSX_FP_OPCODE_KIL:
 			if (check_cond())
 			{
-				discard;
-				return;
+				killed = true;
+				inst.end = true;
 			}
 			continue;
 #endif
@@ -1044,14 +1045,18 @@ void main()
 
 			if (_texel_killed)
 			{
-				discard;
-				return;
+				killed = true;
+				inst.end = true;
+				continue;
 			}
 #endif
 		}
 #endif
 		write_dst(vrr);
 	}
+
+	// The only place a pixel of the program is thrown away: never from inside the loop
+	if (killed) discard;
 
 //REGS_OUT_BEGIN
 #ifdef WITH_HALF_OUTPUT_REGISTER

@@ -2698,6 +2698,13 @@ bool VKGSRender::load_program()
 							m_ctx->program.fragment_program.ucode_length / 16, m_ctx->program.vp_metadata.referenced_textures_mask, m_ctx->program.fragment_program.ctrl,
 							m_draw_fbo ? m_draw_fbo->width() : 0, m_draw_fbo ? m_draw_fbo->height() : 0, m_pipeline_properties.state.ds.depthTestEnable, m_pipeline_properties.state.ds.depthWriteEnable,
 							static_cast<int>(m_pipeline_properties.state.ds.depthCompareOp), m_pipeline_properties.state.att_state[0].colorWriteMask, m_ctx->program.vp_metadata.ucode_length / 16, flow);
+						fmt::append(who.second, " at %x reads", m_ctx->fb.surface_info[0].address);
+						for (u32 i = 0; i < 16; i++)
+						{
+							if (!(m_ctx->program.fp_metadata.referenced_textures_mask & (1u << i))) continue;
+							const auto& tex = REGS(m_ctx)->fragment_textures[i];
+							fmt::append(who.second, " %u:%x:%ux%u:%x%s", i, tex.enabled() ? rsx::get_address(m_ctx, tex.offset(), tex.location(), 1) : 0, tex.width(), tex.height(), tex.format(), tex.enabled() ? "" : ":OFF");
+						}
 					}
 				}
 				if (const u64 now = get_system_time(); now - s_from > 10'000'000)
@@ -2708,7 +2715,7 @@ bool VKGSRender::load_program()
 						std::vector<std::pair<u32, std::string>> list;
 						for (auto& [id, who] : s_who) list.push_back(who);
 						std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-						for (usz i = 0; i < list.size() && i < 40; i++) rsx_log.success("INTERPWHO %u x %s", list[i].first, list[i].second);
+						for (usz i = 0; i < list.size() && i < 90; i++) rsx_log.success("INTERPWHO %u x %s", list[i].first, list[i].second);
 						s_who.clear();
 					}
 					s_from = now;

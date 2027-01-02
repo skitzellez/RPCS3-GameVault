@@ -160,6 +160,7 @@ namespace vk
 		// Retrieve the shader components that make up the current interpreter
 		std::pair<std::shared_ptr<VKVertexProgram>, std::shared_ptr<VKFragmentProgram>> get_shaders() const;
 
+		static u32 fragment_program_info(const void* ucode, u32 ucode_length);
 		bool is_interpreter(const glsl::program* prog) const;
 
 		u32 get_vertex_instruction_location() const;

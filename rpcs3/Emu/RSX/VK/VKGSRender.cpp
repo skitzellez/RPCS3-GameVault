@@ -2937,7 +2937,7 @@ void VKGSRender::load_program_env()
 			if (s_show) reinterpret_cast<u32*>(fp_buf)[2] |= 0x80000000;
 			static const bool s_why = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_why");
 			if (s_why && m_pipeline_properties.state.ms.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) reinterpret_cast<u32*>(fp_buf)[2] |= 0x40000000;
-			reinterpret_cast<u32*>(fp_buf)[3] = m_ctx->program.fragment_program.ucode_length / 16;
+			reinterpret_cast<u32*>(fp_buf)[3] = vk::shader_interpreter::fragment_program_info(m_ctx->program.fragment_program.get_data(), m_ctx->program.fragment_program.ucode_length);
 
 			std::memcpy(fp_buf + 16, m_ctx->program.fragment_program.get_data(), m_ctx->program.fragment_program.ucode_length);
 			m_fragment_instructions_buffer.unmap();

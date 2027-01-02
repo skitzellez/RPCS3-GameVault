@@ -574,9 +574,15 @@ void initialize()
 	// NOTE: Register count is the number of 'full' registers that will be consumed. Hardware seems to do some renaming.
 	// NOTE: Attempting to zero-initialize all the registers will slow things to a crawl!
 
+#ifdef VULKAN
+	// Only what the program touches. Games often reserve far more (40 for a plain copy in Just Cause 2).
+	const uint regs32_count = min(GET_BITS(program_info, 16, 8), 48u);
+	const uint regs16_count = min(GET_BITS(program_info, 24, 8), 48u);
+#else
 	const uint register_count = GET_BITS(shader_control, 24, 6);
 	const uint regs32_count = min(register_count, 48u);
 	const uint regs16_count = min(register_count << 1u, 48u);
+#endif
 
 	ur0 = regs32_count;
 	while (ur0 > 0) {
@@ -706,7 +712,7 @@ void main()
 
 #ifdef VULKAN
 		// A jump to the end of the program (ENDIF as the last thing in it) is the end
-		if (program_length != 0u && uint(ip) >= program_length)
+		if (uint(ip) >= (program_info & 0xFFFFu))
 		{
 			break;
 		}
@@ -1042,7 +1048,7 @@ void main()
 				else if (any(lessThan(at, vec2(-0.01))) || any(greaterThan(at, vec2(1.01)))) ocol0 = vec4(1., 0.5, 0., 1.);
 				else if (dot(texelFetch(SAMPLER2D(0), size0 / 2, 0).rgb, vec3(1.)) > 0.)
 				{
-					if (program_length != 2u) ocol0 = vec4(0.5, 0., 1., 1.);
+					if ((program_info & 0xFFFFu) != 2u) ocol0 = vec4(0.5, 0., 1., 1.);
 					else if (any(isnan(at))) ocol0 = vec4(1., 0., 0.5, 1.);
 					else if (dot(dbg_raw.rgb, vec3(1.)) > 0.)
 					{

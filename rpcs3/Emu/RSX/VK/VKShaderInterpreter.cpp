@@ -445,7 +445,7 @@ namespace vk
 			"	uint shader_control;\n"
 			"	uint texture_control;\n"
 			"	uint debug_show;\n" // the textures in use, top bit = test switch interp_show
-			"	uint program_length;\n"
+			"	uint program_info;\n" // length, full and half registers in use (fragment_program_info)
 			"	uvec4 fp_instructions[];\n"
 			"};\n\n";
 
@@ -1191,6 +1191,48 @@ namespace vk
 		return nullptr;
 	}
 #endif
+
+	u32 shader_interpreter::fragment_program_info(const void* ucode, u32 ucode_length)
+	{
+		// The outputs are read at the end whether the program wrote them or not: r0-r4, h0-h8
+		u32 full = 5, half = 9;
+		const u32 length = ucode_length / 16;
+		const auto words = static_cast<const u32*>(ucode);
+
+		const auto use = [&](u32 index, bool is_half) { auto& count = is_half ? half : full; count = std::max(count, index + 1); };
+
+		for (u32 ip = 0; ip < length; ip++)
+		{
+			u32 w[4];
+			for (u32 i = 0; i < 4; i++)
+			{
+				const u32 raw = words[ip * 4 + i];
+				w[i] = ((raw << 8) & 0xFF00FF00) | ((raw >> 8) & 0x00FF00FF);
+			}
+
+			if (w[2] >> 31) // Flow control
+			{
+				continue;
+			}
+
+			if (!(w[0] & (1u << 30)))
+			{
+				use((w[0] >> 1) & 0x3F, !!(w[0] & 0x80));
+			}
+
+			bool has_constant = false;
+			for (u32 i = 1; i < 4; i++)
+			{
+				const u32 type = w[i] & 3;
+				if (type == 0) use((w[i] >> 2) & 0x3F, !!(w[i] & 0x100));
+				has_constant |= (type == 2);
+			}
+
+			ip += has_constant;
+		}
+
+		return (length & 0xFFFF) | (std::min(full, 48u) << 16) | (std::min(half, 48u) << 24);
+	}
 
 	bool shader_interpreter::is_interpreter(const glsl::program* prog) const
 	{

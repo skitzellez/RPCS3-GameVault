@@ -2678,10 +2678,14 @@ bool VKGSRender::load_program()
 					auto& who = s_who[u64{m_vertex_prog->id} << 33 | u64{m_fragment_prog->id} << 1 | (m_program ? 1 : 0)];
 					if (!who.first++)
 					{
-						who.second = fmt::format("%s vp %u fp %u fplen %u vtex %x ctrl %x target %ux%u depth %d/%d/%d mask %x", m_program ? "DRAWN" : "LEFT", m_vertex_prog->id, m_fragment_prog->id,
+						std::string flow;
+						const auto& vp_code = m_ctx->program.vertex_program.data;
+						for (usz i = 1; i < vp_code.size(); i += 4)
+							if (const u32 op = vp_code[i] >> 27; op >= 9 && op <= 19) fmt::append(flow, " %u@%u", op, i / 4);
+						who.second = fmt::format("%s vp %u fp %u fplen %u vtex %x ctrl %x target %ux%u depth %d/%d/%d mask %x vplen %u flow%s", m_program ? "DRAWN" : "LEFT", m_vertex_prog->id, m_fragment_prog->id,
 							m_ctx->program.fragment_program.ucode_length / 16, m_ctx->program.vp_metadata.referenced_textures_mask, m_ctx->program.fragment_program.ctrl,
 							m_draw_fbo ? m_draw_fbo->width() : 0, m_draw_fbo ? m_draw_fbo->height() : 0, m_pipeline_properties.state.ds.depthTestEnable, m_pipeline_properties.state.ds.depthWriteEnable,
-							static_cast<int>(m_pipeline_properties.state.ds.depthCompareOp), m_pipeline_properties.state.att_state[0].colorWriteMask);
+							static_cast<int>(m_pipeline_properties.state.ds.depthCompareOp), m_pipeline_properties.state.att_state[0].colorWriteMask, m_ctx->program.vp_metadata.ucode_length / 16, flow);
 					}
 				}
 				if (const u64 now = get_system_time(); now - s_from > 10'000'000)
@@ -2900,6 +2904,8 @@ void VKGSRender::load_program_env()
 			auto vp_buf = static_cast<u8*>(m_vertex_instructions_buffer.map(vp_mapping, vp_block_length));
 
 			RSX(m_ctx)->draw_processor()->fill_interpreter_vertex_header(vp_buf);
+			static const bool s_full = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_full");
+			if (s_full && m_pipeline_properties.state.ms.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT && m_pipeline_properties.state.att_state[0].colorWriteMask) reinterpret_cast<u32*>(vp_buf)[3] |= 0x80000000;
 
 			std::memcpy(vp_buf + 16, m_ctx->program.vertex_program.data.data(), m_ctx->program.vp_metadata.ucode_length);
 			m_vertex_instructions_buffer.unmap();

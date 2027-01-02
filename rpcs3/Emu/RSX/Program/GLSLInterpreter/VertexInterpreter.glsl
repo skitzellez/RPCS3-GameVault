@@ -568,7 +568,7 @@ void main()
 				// Call immediate
 				if (dynamic_branch())
 				{
-					if (stack_ptr == MAX_STACK_DEPTH) return;
+					if (stack_ptr == MAX_STACK_DEPTH) { d3.end = true; continue; }
 					callstack[stack_ptr] = current_instruction; // Already incremented, points to next
 					stack_ptr++;
 					current_instruction = branch_addr();
@@ -581,7 +581,7 @@ void main()
 				// Return
 				if (dynamic_branch())
 				{
-					if (stack_ptr == 0) return;
+					if (stack_ptr == 0) { d3.end = true; continue; } // The end of the program; the outputs are still to be written
 					current_instruction = callstack[--stack_ptr];
 				}
 				continue;
@@ -596,7 +596,7 @@ void main()
 				// Call by boolean mask
 				if (static_branch())
 				{
-					if (stack_ptr == MAX_STACK_DEPTH) return;
+					if (stack_ptr == MAX_STACK_DEPTH) { d3.end = true; continue; }
 					callstack[stack_ptr] = current_instruction;
 					stack_ptr++;
 					current_instruction = branch_addr();
@@ -620,7 +620,7 @@ void main()
 	write_output(2, 1);
 
 	// Conditionally update COLOR1 and SPECULAR1 depending on 2-sided mask
-	if (control == 0)
+	if ((control & 1u) == 0u)
 	{
 		dest[3] = dest[1];
 		dest[4] = dest[2];
@@ -676,6 +676,13 @@ void main()
 #endif
 
 	gl_Position = pos;
+
+	if ((control & 0x80000000u) != 0u)
+	{
+		// Test switch interp_full: every triangle covers the screen
+		const int corner = gl_VertexIndex % 3;
+		gl_Position = vec4(corner == 1 ? 3. : -1., corner == 2 ? 3. : -1., 0.5, 1.);
+	}
 }
 
 )"

@@ -108,8 +108,11 @@ int ir0;           // GP scalar register (scalar)
 vec4 vrr;          // value return (dst register)
 vec4 s0, s1, s2;   // instruction src (src0, src1, src2)
 
-vec4 wpos;         // window position register WPOS
-vec4 fogc;         // Fog coordinate register FOGC
+// Everything that stays alive from one instruction to the next costs GPU registers, and what does not fit in them is lost
+// on Xbox. So the window position and the fog are worked out when read, and the condition registers keep only what is ever
+// asked of them: 4 bits above zero and 4 bits below zero, for CC0 and then CC1.
+#define wpos (gl_FragCoord * vec4(abs(wpos_scale), wpos_scale, 1., 1.) + vec4(wpos_bias, 0., 0.))
+uint cc_bits;
 
 const vec4 vr_zero = vec4(0.);
 const vec4 vr_one = vec4(1.);
@@ -217,8 +220,6 @@ vec4 get_input(const in uint index)
 	return result;
 }
 
-vec4 cc0;
-vec4 cc1;
 int inst_length = 1;
 int ip = -1;
 instruction_t inst;
@@ -230,6 +231,42 @@ int loop_start_addr = -1;
 int loop_end_addr = -1;
 int counter = 0;
 #endif
+
+vec4 read_fog()
+{
+	vec4 fogc = in_regs[5];
+	switch(fog_mode)
+	{
+	case 0:
+		//linear
+		fogc.y = fog_param1 * fogc.x + (fog_param0 - 1.);
+		break;
+	case 1:
+		//exponential
+		fogc.y = exp(11.084 * (fog_param1 * fogc.x + fog_param0 - 1.5));
+		break;
+	case 2:
+		//exponential2
+		fogc.y = exp(-pow(4.709 * (fog_param1 * fogc.x + fog_param0 - 1.5), 2.));
+		break;
+	case 3:
+		//exponential_abs
+		fogc.y = exp(11.084 * (fog_param1 * abs(fogc.x) + fog_param0 - 1.5));
+		break;
+	case 4:
+		//exponential2_abs
+		fogc.y = exp(-pow(4.709 * (fog_param1 * abs(fogc.x) + fog_param0 - 1.5), 2.));
+		break;
+	case 5:
+		//linear_abs
+		fogc.y = fog_param1 * abs(fogc.x) + (fog_param0 - 1.);
+		break;
+	default:
+		fogc = in_regs[5];
+	}
+	fogc.y = clamp(fogc.y, 0., 1.);
+	return fogc;
+}
 
 vec4 read_src(const in int index)
 {
@@ -264,7 +301,7 @@ vec4 read_src(const in int index)
 		case 2:
 			vr0 = gl_FrontFacing? in_regs[4] : in_regs[2]; break;
 		case 3:
-			vr0 = fogc; break;
+			vr0 = read_fog(); break;
 		case 13:
 			vr0 = in_regs[6]; break;
 		case 14:
@@ -315,7 +352,10 @@ vec4 read_src(const in int index)
 R"(
 vec4 read_cond()
 {
-	return shuffle(((GET_INST_BITS(1, 31, 1)) == 0u ? cc0 : cc1), GET_INST_BITS(1, 21, 8));
+	// 1, 0 or -1 for each
+	const uint bits = cc_bits >> (GET_INST_BITS(1, 31, 1) * 8u);
+	const uvec4 masks = uvec4(1u, 2u, 4u, 8u);
+	return shuffle(vec4(notEqual(uvec4(bits) & masks, uvec4(0u))) - vec4(notEqual(uvec4(bits >> 4u) & masks, uvec4(0u))), GET_INST_BITS(1, 21, 8));
 }
 
 bvec4 decode_cond(const in uint mode, const in vec4 cond)
@@ -572,9 +612,6 @@ vec4 _convert_texel(vec4 rgba)
 
 #endif
 
-uint dbg_writes = 0u;
-vec4 dbg_value = vec4(0.);
-
 void write_dst(const in vec4 value)
 {
 	uvr0 = uvec4(uint(1 << 9), uint(1 << 10), uint(1 << 11), uint(1 << 12));
@@ -601,8 +638,10 @@ void write_dst(const in vec4 value)
 	if (TEST_INST_BIT(0, 8)) // SET COND
 	{
 		ur0 = GET_INST_BITS(1, 30, 1);
-		if (ur0 == 0u) { reg_mov(cc0, vr0, bvr0); }
-		else { reg_mov(cc1, vr0, bvr0); }
+		const uvec4 masks = uvec4(1u, 2u, 4u, 8u) * uvec4(bvr0);
+		const uint above = uint(dot(vec4(masks), vec4(greaterThan(vr0, vr_zero)))), below = uint(dot(vec4(masks), vec4(lessThan(vr0, vr_zero))));
+		ur1 = masks.x | masks.y | masks.z | masks.w;
+		cc_bits = (cc_bits & ~((ur1 * 0x11u) << (ur0 * 8u))) | ((above | (below << 4u)) << (ur0 * 8u));
 	}
 
 	if (TEST_INST_BIT(0, 30)) // NO DEST
@@ -612,8 +651,6 @@ void write_dst(const in vec4 value)
 
 	ur1 = GET_INST_BITS(0, 1, 6);
 	ur1 = (TEST_INST_BIT(0, 7) ? FULL_REGS + min(ur1, HALF_REGS - 1u) : min(ur1, FULL_REGS - 1u));
-	if (dbg_writes == uint(gl_FragCoord.y) / 16u) dbg_value = vr0;
-	dbg_writes++;
 	set_reg(ur1, select(get_reg(ur1), vr0, bvr0));
 }
 
@@ -626,47 +663,7 @@ void initialize()
 	rh8 = rh9 = rh10 = rh11 = rh12 = rh13 = rh14 = rh15 = uvec2(0u);
 //REGS_INIT_END
 
-	// Fog coord
-	fogc = in_regs[5];
-	switch(fog_mode)
-	{
-	case 0:
-		//linear
-		fogc.y = fog_param1 * fogc.x + (fog_param0 - 1.);
-		break;
-	case 1:
-		//exponential
-		fogc.y = exp(11.084 * (fog_param1 * fogc.x + fog_param0 - 1.5));
-		break;
-	case 2:
-		//exponential2
-		fogc.y = exp(-pow(4.709 * (fog_param1 * fogc.x + fog_param0 - 1.5), 2.));
-		break;
-	case 3:
-		//exponential_abs
-		fogc.y = exp(11.084 * (fog_param1 * abs(fogc.x) + fog_param0 - 1.5));
-		break;
-	case 4:
-		//exponential2_abs
-		fogc.y = exp(-pow(4.709 * (fog_param1 * abs(fogc.x) + fog_param0 - 1.5), 2.));
-		break;
-	case 5:
-		//linear_abs
-		fogc.y = fog_param1 * abs(fogc.x) + (fog_param0 - 1.);
-		break;
-	default:
-		fogc = in_regs[5];
-	}
-	fogc.y = clamp(fogc.y, 0., 1.);
-
-	// WPOS
-	vr0 = vec4(abs(wpos_scale), wpos_scale, 1., 1.);
-	vr1 = vec4(wpos_bias, 0., 0.);
-	wpos = gl_FragCoord * vr0 + vr1;
-
-	// Other
-	cc0 = vr_zero;
-	cc1 = vr_zero;
+	cc_bits = 0u;
 })"
 
 R"(
@@ -702,6 +699,13 @@ void main()
 	while (!inst.end && steps_left > 0)
 	{
 		steps_left--;
+
+		// Nothing in these outlives an instruction; said out loud, they need no registers in between
+		vr0 = vr1 = vrr = s0 = s1 = s2 = vr_zero;
+		uvr0 = uvec4(0u);
+		bvr0 = bvr1 = bvec4(false);
+		ur0 = ur1 = 0u;
+		sr0 = 0.;
 		ip += inst_length;
 		inst_length = 1;
 
@@ -1044,11 +1048,6 @@ void main()
 
 #ifdef WITH_DEPTH_EXPORT
 	gl_FragDepth = rf1.z;
-#endif
-
-#ifdef VULKAN
-	// Test switch interp_show: strip k = what write k gave
-	if ((debug_show & 0x80000000u) != 0u && (program_info & 0xFFFFu) == 66u) ocol0 = vec4(any(isnan(dbg_value)) ? vec3(1., 0., 1.) : any(isinf(dbg_value)) ? vec3(1., 1., 0.) : abs(dbg_value.rgb), 1.);
 #endif
 
 // Typically an application will pick one strategy and stick with it

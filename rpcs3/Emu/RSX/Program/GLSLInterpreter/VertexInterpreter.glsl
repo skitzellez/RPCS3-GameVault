@@ -219,7 +219,7 @@ bvec4 test_cond(const in vec4 cond, const in uint mode)
 // Local registers
 uvec4 instr;
 // Plain variables and not arrays: on Xbox an array the shader indexes can read back as zero
-vec4 tr0, tr1, tr2, tr3, tr4, tr5, tr6, tr7, tr8, tr9, tr10, tr11, tr12, tr13, tr14, tr15, tr16, tr17, tr18, tr19, tr20, tr21, tr22, tr23, tr24, tr25, tr26, tr27, tr28, tr29, tr30, tr31;
+vec4 tr0, tr1, tr2, tr3, tr4, tr5, tr6, tr7;
 vec4 vo0, vo1, vo2, vo3, vo4, vo5, vo6, vo7, vo8, vo9, vo10, vo11, vo12, vo13, vo14, vo15;
 ivec4 a0 = ivec4(0), a1 = ivec4(0);
 vec4 cc0 = vec4(0), cc1 = vec4(0);
@@ -231,12 +231,6 @@ vec4 get_temp(const in uint index)
 	{
 	case 0u: switch (index & 3u) { case 0u: result = tr0; break; case 1u: result = tr1; break; case 2u: result = tr2; break; case 3u: result = tr3; break; } break;
 	case 1u: switch (index & 3u) { case 0u: result = tr4; break; case 1u: result = tr5; break; case 2u: result = tr6; break; case 3u: result = tr7; break; } break;
-	case 2u: switch (index & 3u) { case 0u: result = tr8; break; case 1u: result = tr9; break; case 2u: result = tr10; break; case 3u: result = tr11; break; } break;
-	case 3u: switch (index & 3u) { case 0u: result = tr12; break; case 1u: result = tr13; break; case 2u: result = tr14; break; case 3u: result = tr15; break; } break;
-	case 4u: switch (index & 3u) { case 0u: result = tr16; break; case 1u: result = tr17; break; case 2u: result = tr18; break; case 3u: result = tr19; break; } break;
-	case 5u: switch (index & 3u) { case 0u: result = tr20; break; case 1u: result = tr21; break; case 2u: result = tr22; break; case 3u: result = tr23; break; } break;
-	case 6u: switch (index & 3u) { case 0u: result = tr24; break; case 1u: result = tr25; break; case 2u: result = tr26; break; case 3u: result = tr27; break; } break;
-	case 7u: switch (index & 3u) { case 0u: result = tr28; break; case 1u: result = tr29; break; case 2u: result = tr30; break; case 3u: result = tr31; break; } break;
 	}
 	return result;
 }
@@ -247,12 +241,6 @@ void set_temp(const in uint index, const in vec4 value)
 	{
 	case 0u: switch (index & 3u) { case 0u: tr0 = value; break; case 1u: tr1 = value; break; case 2u: tr2 = value; break; case 3u: tr3 = value; break; } break;
 	case 1u: switch (index & 3u) { case 0u: tr4 = value; break; case 1u: tr5 = value; break; case 2u: tr6 = value; break; case 3u: tr7 = value; break; } break;
-	case 2u: switch (index & 3u) { case 0u: tr8 = value; break; case 1u: tr9 = value; break; case 2u: tr10 = value; break; case 3u: tr11 = value; break; } break;
-	case 3u: switch (index & 3u) { case 0u: tr12 = value; break; case 1u: tr13 = value; break; case 2u: tr14 = value; break; case 3u: tr15 = value; break; } break;
-	case 4u: switch (index & 3u) { case 0u: tr16 = value; break; case 1u: tr17 = value; break; case 2u: tr18 = value; break; case 3u: tr19 = value; break; } break;
-	case 5u: switch (index & 3u) { case 0u: tr20 = value; break; case 1u: tr21 = value; break; case 2u: tr22 = value; break; case 3u: tr23 = value; break; } break;
-	case 6u: switch (index & 3u) { case 0u: tr24 = value; break; case 1u: tr25 = value; break; case 2u: tr26 = value; break; case 3u: tr27 = value; break; } break;
-	case 7u: switch (index & 3u) { case 0u: tr28 = value; break; case 1u: tr29 = value; break; case 2u: tr30 = value; break; case 3u: tr31 = value; break; } break;
 	}
 }
 
@@ -501,7 +489,7 @@ void main()
 {
 	// Initialize output registers
 	vo0 = vo1 = vo2 = vo3 = vo4 = vo5 = vo6 = vo7 = vo8 = vo9 = vo10 = vo11 = vo12 = vo13 = vo14 = vo15 = vec4(0., 0., 0., 1.);
-	tr0 = tr1 = tr2 = tr3 = tr4 = tr5 = tr6 = tr7 = tr8 = tr9 = tr10 = tr11 = tr12 = tr13 = tr14 = tr15 = tr16 = tr17 = tr18 = tr19 = tr20 = tr21 = tr22 = tr23 = tr24 = tr25 = tr26 = tr27 = tr28 = tr29 = tr30 = tr31 = vec4(0.);
+	tr0 = tr1 = tr2 = tr3 = tr4 = tr5 = tr6 = tr7 = vec4(0.);
 
 	ivec4 calls0 = ivec4(0), calls1 = ivec4(0); // The newest in calls0.x; not indexed either
 	int stack_ptr = 0;

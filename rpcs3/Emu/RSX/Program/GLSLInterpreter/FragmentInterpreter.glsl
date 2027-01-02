@@ -114,6 +114,14 @@ vec4 s0, s1, s2;   // instruction src (src0, src1, src2)
 #define wpos (gl_FragCoord * vec4(abs(wpos_scale), wpos_scale, 1., 1.) + vec4(wpos_bias, 0., 0.))
 uint cc_bits;
 
+// Of the four colour inputs a pixel uses two (front or back side); those are kept as half floats.
+// Of the fog, x is kept whole (the fog is worked out from it) and the rest as half floats.
+uvec2 in_col0, in_col1;
+float in_fog_x;
+uvec2 in_fog_yzw;
+#define pack_input(v) uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw))
+#define unpack_input(v) vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y))
+
 const vec4 vr_zero = vec4(0.);
 const vec4 vr_one = vec4(1.);
 
@@ -212,8 +220,7 @@ vec4 get_input(const in uint index)
 	vec4 result = vec4(0.);
 	switch (index >> 2u)
 	{
-	case 0u: switch (index & 3u) { case 0u: result = in_regs[0]; break; case 1u: result = in_regs[1]; break; case 2u: result = in_regs[2]; break; case 3u: result = in_regs[3]; break; } break;
-	case 1u: switch (index & 3u) { case 0u: result = in_regs[4]; break; case 1u: result = in_regs[5]; break; case 2u: result = in_regs[6]; break; case 3u: result = in_regs[7]; break; } break;
+	case 1u: switch (index & 3u) { case 3u: result = in_regs[7]; break; } break;
 	case 2u: switch (index & 3u) { case 0u: result = in_regs[8]; break; case 1u: result = in_regs[9]; break; case 2u: result = in_regs[10]; break; case 3u: result = in_regs[11]; break; } break;
 	case 3u: switch (index & 3u) { case 0u: result = in_regs[12]; break; case 1u: result = in_regs[13]; break; case 2u: result = in_regs[14]; break; case 3u: result = in_regs[15]; break; } break;
 	}
@@ -234,7 +241,8 @@ int counter = 0;
 
 vec4 read_fog()
 {
-	vec4 fogc = in_regs[5];
+	vec4 fogc = unpack_input(in_fog_yzw);
+	fogc.x = in_fog_x;
 	switch(fog_mode)
 	{
 	case 0:
@@ -262,7 +270,7 @@ vec4 read_fog()
 		fogc.y = fog_param1 * abs(fogc.x) + (fog_param0 - 1.);
 		break;
 	default:
-		fogc = in_regs[5];
+		break;
 	}
 	fogc.y = clamp(fogc.y, 0., 1.);
 	return fogc;
@@ -297,9 +305,9 @@ vec4 read_src(const in int index)
 		case 0:
 			vr0 = wpos; break;
 		case 1:
-			vr0 = gl_FrontFacing? in_regs[3] : in_regs[1]; break;
+			vr0 = unpack_input(in_col0); break;
 		case 2:
-			vr0 = gl_FrontFacing? in_regs[4] : in_regs[2]; break;
+			vr0 = unpack_input(in_col1); break;
 		case 3:
 			vr0 = read_fog(); break;
 		case 13:
@@ -664,6 +672,13 @@ void initialize()
 //REGS_INIT_END
 
 	cc_bits = 0u;
+
+	const vec4 col0 = gl_FrontFacing ? in_regs[3] : in_regs[1];
+	const vec4 col1 = gl_FrontFacing ? in_regs[4] : in_regs[2];
+	in_col0 = pack_input(col0);
+	in_col1 = pack_input(col1);
+	in_fog_x = in_regs[5].x;
+	in_fog_yzw = pack_input(in_regs[5]);
 })"
 
 R"(

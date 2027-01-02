@@ -1,3 +1,4 @@
+#include "Utilities/File.h"
 #include "stdafx.h"
 
 #include "VKShaderInterpreter.h"
@@ -18,6 +19,10 @@
 #include <deque>
 #include <cstdio>
 #include "Utilities/StrUtil.h"
+
+#ifdef RPCS3_UWP
+extern std::string g_uwp_rsx_flag_dir;
+#endif
 
 namespace vk
 {
@@ -1064,6 +1069,12 @@ namespace vk
 			std::shared_ptr<glsl::program> program;
 			vk::pipeline_props props = job.key.properties;
 			props.renderpass_key = job.renderpass_key;
+
+			// Test switches: interp_noss = no sample shading, interp_front = no depth test
+			static const bool s_noss = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_noss");
+			static const bool s_front = !g_uwp_rsx_flag_dir.empty() && fs::is_file(g_uwp_rsx_flag_dir + "interp_front");
+			if (s_noss) props.state.ms.sampleShadingEnable = VK_FALSE;
+			if (s_front && props.state.ms.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) props.state.ds.depthTestEnable = VK_FALSE, props.state.ds.stencilTestEnable = VK_FALSE;
 
 			if (!known)
 			{
